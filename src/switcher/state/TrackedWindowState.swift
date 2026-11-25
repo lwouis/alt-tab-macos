@@ -621,12 +621,19 @@ struct TrackedWindowState: Equatable {
 
     /// A placeholder represents the same app after its last window disappears. Inherit the existing
     /// evidence rather than inventing a new focus time; a close can land after the user switched away.
-    mutating func inheritWindowlessFocus(_ id: String, replacing removed: [TrackedWindow] = []) {
+    mutating func inheritWindowlessFocus(_ id: String, replacing removed: [TrackedWindow] = [],
+                                        previousWindowlessFocus: TimeInterval = 0) {
         guard let i = windows.firstIndex(where: { $0.id == id && $0.isWindowlessApp }) else { return }
         let pid = windows[i].pid
         let departed = removed.filter { $0.pid == pid && !$0.isWindowlessApp }
         let candidates = departed.isEmpty ? windows.filter { $0.pid == pid && !$0.isWindowlessApp } : departed
-        guard let previous = candidates.min(by: { $0.lastFocusOrder < $1.lastFocusOrder }) else { return }
+        guard let previous = candidates.min(by: { $0.lastFocusOrder < $1.lastFocusOrder }),
+              previous.focusedAt >= previousWindowlessFocus else {
+            guard previousWindowlessFocus > 0 else { return }
+            windows[i].focusedAt = previousWindowlessFocus
+            _ = recomputeFocusRanks()
+            return
+        }
         let removedBefore = departed.isEmpty ? 0 : removed.filter { $0.lastFocusOrder < previous.lastFocusOrder }.count
         // An earlier app replaced during the same bulk close still occupies one slot.
         let restoredBefore = departed.isEmpty ? 0 : windows.filter { w in

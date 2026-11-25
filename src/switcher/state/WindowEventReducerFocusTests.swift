@@ -95,6 +95,46 @@ final class WindowEventReducerFocusTests: XCTestCase {
         XCTAssertEqual(order(s, Self.finderWid), 0)
     }
 
+    func testWindowlessEntryRecoversItsConfirmedFocusAfterAnUnfocusedPreviewCloses() {
+        let preview = window(Self.reaperDialogWid, Self.reaperPid, "Preview", order: 1)
+        var other = window(Self.finderWid, Self.finderPid, "Finder", order: 0)
+        other.focusedAt = 10
+        let entry = placeholder(order: 1)
+        var s = state([other, entry], frontmost: Self.reaperPid)
+        s.inheritWindowlessFocus(entry.id, replacing: [preview], previousWindowlessFocus: 20)
+        XCTAssertEqual(s.windows.first { $0.id == entry.id }?.focusedAt, 20)
+        XCTAssertEqual(s.windows.first { $0.id == entry.id }?.lastFocusOrder, 0)
+        XCTAssertEqual(order(s, Self.finderWid), 1)
+    }
+
+    func testDelayedPreviewCloseKeepsTheWindowlessEntryBetweenNewerAndOlderFocus() {
+        let preview = window(Self.reaperDialogWid, Self.reaperPid, "Preview", order: 2)
+        var newer = window(Self.finderWid, Self.finderPid, "Finder", order: 0)
+        newer.focusedAt = 30
+        var older = window(901, 99, "Older", order: 1)
+        older.focusedAt = 10
+        let entry = placeholder(order: 2)
+        var s = state([newer, older, entry], frontmost: Self.finderPid)
+        s.now = 40
+        s.inheritWindowlessFocus(entry.id, replacing: [preview], previousWindowlessFocus: 20)
+        XCTAssertEqual(s.windows.first { $0.id == entry.id }?.focusedAt, 20)
+        XCTAssertEqual(s.windows.first { $0.id == entry.id }?.lastFocusOrder, 1)
+        XCTAssertEqual(order(s, Self.finderWid), 0)
+        XCTAssertEqual(order(s, 901), 2)
+    }
+
+    func testFocusedPreviewSuppliesNewerTimeThanThePreviousWindowlessEntry() {
+        var preview = window(Self.reaperDialogWid, Self.reaperPid, "Preview", order: 0)
+        preview.focusedAt = 30
+        var other = window(Self.finderWid, Self.finderPid, "Finder", order: 0)
+        other.focusedAt = 20
+        let entry = placeholder(order: 1)
+        var s = state([other, entry], frontmost: Self.reaperPid)
+        s.inheritWindowlessFocus(entry.id, replacing: [preview], previousWindowlessFocus: 10)
+        XCTAssertEqual(s.windows.first { $0.id == entry.id }?.focusedAt, 30)
+        XCTAssertEqual(s.windows.first { $0.id == entry.id }?.lastFocusOrder, 0)
+    }
+
     func testWindowlessEntryKeepsSeededRankThroughBatchRemoval() {
         let earlier = window(900, 99, "Removed earlier", order: 0)
         let closed = window(Self.reaperMainWid, Self.reaperPid, "Closed", order: 2)

@@ -50,10 +50,20 @@ created while all remaining windows are phantom. A confirmed activation of an ap
 that entry updates its focus time and refreshes an open switcher. Display filtering still owns `Hide`
 and `Show at the end`; preserving focus history does not bypass those preferences.
 
+When a window replaces the app entry, keep the entry's last focus time until it returns. Use the newer
+of that time and the replaced window's time. A transient preview can be listed without taking focus,
+so dismissing it must preserve the original activation and any newer focus in another app (#6197).
+
 - **testLastWindowTransfersItsFocusHistoryToTheAppEntry** — closing the most recent window keeps the
   app first; later focus elsewhere moves it behind that window.
 - **testDelayedCloseCannotPromoteTheAppAheadOfANewerFocus** — a close processed after switching away
   retains the earlier focus time.
+- **testWindowlessEntryRecoversItsConfirmedFocusAfterAnUnfocusedPreviewCloses** — the entry returns
+  to its recent position even though the preview never earned one.
+- **testDelayedPreviewCloseKeepsTheWindowlessEntryBetweenNewerAndOlderFocus** — restoring the earlier
+  activation puts the app behind the newly focused app and ahead of older windows.
+- **testFocusedPreviewSuppliesNewerTimeThanThePreviousWindowlessEntry** — a preview that did take
+  focus supplies its own newer time.
 - **testWindowlessEntryKeepsSeededRankThroughBatchRemoval** — cold-start ranks remain dense and preserve
   relative position, including a different app removed earlier in the same batch.
 - **testClosingSeveralWindowsKeepsTheAppsMostRecentPosition** — the most recent of the removed windows

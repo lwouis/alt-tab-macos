@@ -29,6 +29,8 @@ class Application: NSObject {
     private(set) var activationPolicy: NSApplication.ActivationPolicy
     private(set) var isTerminated: Bool
     var focusedWindow: Window? = nil
+    /// A window can replace the app tile without taking focus. Keep the tile's time until it returns.
+    private var replacedWindowlessFocusTime: TimeInterval = 0
     var alreadyRequestedToQuit = false
     /// The tracking pipeline's identity for this process, so a late teardown cannot hit a replacement that
     /// reused the pid (`AxObserverRegistry.processExited`).
@@ -179,8 +181,9 @@ class Application: NSObject {
         let window = Window(self)
         Windows.appendWindow(window)
         var state = TrackedWindowStateBridge.snapshot()
-        state.inheritWindowlessFocus(window.id, replacing: removed)
+        state.inheritWindowlessFocus(window.id, replacing: removed, previousWindowlessFocus: replacedWindowlessFocusTime)
         TrackedWindowStateBridge.apply(state)
+        replacedWindowlessFocusTime = 0
         focusedWindow = nil
         // The add/remove pair is logged because the placeholder's LIFECYCLE was the #5849 bug: it is added
         // while an app's only window looks phantom, and one un-phantom path forgot to remove it, so the app
@@ -201,6 +204,7 @@ class Application: NSObject {
 
     func removeWindowlessAppWindow() {
         guard let windowlessAppWindow = (Windows.list.first { $0.isWindowlessApp == true && $0.application.pid == self.pid }) else { return }
+        replacedWindowlessFocusTime = windowlessAppWindow.focusedAt
         Windows.removeWindows([windowlessAppWindow], false)
         Logger.debug { "windowless - \(self.runningApplication.localizedName ?? "?") pid=\(self.pid)" }
         App.refreshOpenUiAfterExternalEvent([])
