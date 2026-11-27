@@ -347,6 +347,7 @@
 "Window previews" = "ウィンドウプレビュー";
 "Window Title" = "ウインドウタイトル";
 "Window title contains" = "ウインドウタイトルに含まれる";
+"Window title does not contain" = "ウインドウタイトルに含まれない";
 "Windows under the cursor" = "カーソルの下のウインドウ";
 "Windows will show as app icons" = "ウインドウは App アイコンで表示されます";
 "With Pro" = "Proあり";

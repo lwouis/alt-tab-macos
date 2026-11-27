@@ -347,6 +347,7 @@
 "Window previews" = "윈도우 미리보기";
 "Window Title" = "윈도우 제목";
 "Window title contains" = "윈도우 제목 포함";
+"Window title does not contain" = "윈도우 제목에 포함되지 않음";
 "Windows under the cursor" = "커서 아래의 윈도우";
 "Windows will show as app icons" = "윈도우가 앱 아이콘으로 표시됩니다";
 "With Pro" = "Pro 사용";

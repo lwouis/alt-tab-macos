@@ -347,6 +347,7 @@
 "Window previews" = "視窗預覽";
 "Window Title" = "視窗標題";
 "Window title contains" = "視窗標題包含";
+"Window title does not contain" = "視窗標題不包含";
 "Windows under the cursor" = "游標下方的視窗";
 "Windows will show as app icons" = "視窗將顯示為 App 圖像";
 "With Pro" = "使用 Pro";

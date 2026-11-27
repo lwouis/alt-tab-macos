@@ -1065,6 +1065,9 @@
 "Window title contains" = "Window title contains";
 
 /* No comment provided by engineer. */
+"Window title does not contain" = "Window title does not contain";
+
+/* No comment provided by engineer. */
 "Windows under the cursor" = "Windows under the cursor";
 
 /* Permissions window */

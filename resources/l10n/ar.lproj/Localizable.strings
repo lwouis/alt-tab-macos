@@ -347,6 +347,7 @@
 "Window previews" = "معاينات النوافذ";
 "Window Title" = "عنوان النافذة";
 "Window title contains" = "عنوان النافذة يحتوي على";
+"Window title does not contain" = "عنوان النافذة لا يحتوي على";
 "Windows under the cursor" = "النوافذ أسفل المؤشر";
 "Windows will show as app icons" = "ستظهر النوافذ كأيقونات تطبيقات";
 "With Pro" = "مع Pro";

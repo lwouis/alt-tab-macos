@@ -347,6 +347,7 @@
 "Window previews" = "窗口预览";
 "Window Title" = "窗口标题";
 "Window title contains" = "窗口标题包含";
+"Window title does not contain" = "窗口标题不包含";
 "Windows under the cursor" = "光标下方的窗口";
 "Windows will show as app icons" = "窗口将显示为应用图标";
 "With Pro" = "使用 Pro";

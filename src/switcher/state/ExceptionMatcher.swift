@@ -33,8 +33,8 @@ enum ExceptionMatcher {
     ///
     /// `activeAppOverride` is set when the filter is "Active app" and this window's app is the active
     /// one (#5810): the user asked to see this app's windows, which is a stronger intent than the
-    /// Exceptions list, so the blanket `.always` / `.whenNoOpenWindow` hide rules are ignored. The
-    /// narrower `.windowTitleContains` rule still fires, since it only hides *some* windows.
+    /// Exceptions list, so the blanket `.always` / `.whenNoOpenWindow` hide rules are ignored. Title-based
+    /// rules still apply to individual windows.
     static func hidesWindow(_ s: WindowState, _ app: ApplicationState, exceptions: [ExceptionEntry],
                             activeAppOverride: Bool = false) -> Bool {
         guard let id = app.bundleIdentifier else { return false }
@@ -48,9 +48,12 @@ enum ExceptionMatcher {
             case .none: return false
             case .always: return !activeAppOverride
             case .whenNoOpenWindow: return !activeAppOverride && s.isWindowlessApp
-            case .windowTitleContains:
-                guard let patterns = e.windowTitleContains, !patterns.isEmpty else { return false }
-                return patterns.contains { !$0.isEmpty && s.title.contains($0) }
+            case .windowTitleContains, .windowTitleDoesNotContain:
+                guard let patterns = e.windowTitleContains else { return false }
+                for pattern in patterns where !pattern.isEmpty && s.title.contains(pattern) {
+                    return e.hide == .windowTitleContains
+                }
+                return e.hide == .windowTitleDoesNotContain && patterns.contains { !$0.isEmpty }
         }
     }
 

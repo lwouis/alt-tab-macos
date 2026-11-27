@@ -53,6 +53,42 @@ final class ExceptionMatcherTests: XCTestCase {
         XCTAssertFalse(ExceptionMatcher.hideMatches(entry("x", hide: .windowTitleContains, titles: [""]), ws(title: "Main")))
     }
 
+    func testHideWindowTitleDoesNotContain() {
+        XCTAssertTrue(ExceptionMatcher.hideMatches(entry("x", hide: .windowTitleDoesNotContain, titles: ["Inspector"]), ws(title: "Main Window")))
+        XCTAssertFalse(ExceptionMatcher.hideMatches(entry("x", hide: .windowTitleDoesNotContain, titles: ["Inspector"]), ws(title: "Web Inspector")))
+    }
+
+    func testHideWindowTitleDoesNotContainNilOrEmptyPatterns() {
+        XCTAssertFalse(ExceptionMatcher.hideMatches(entry("x", hide: .windowTitleDoesNotContain, titles: nil), ws(title: "Main")))
+        XCTAssertFalse(ExceptionMatcher.hideMatches(entry("x", hide: .windowTitleDoesNotContain, titles: []), ws(title: "Main")))
+        XCTAssertFalse(ExceptionMatcher.hideMatches(entry("x", hide: .windowTitleDoesNotContain, titles: [""]), ws(title: "Main")))
+    }
+
+    func testInverseTitleRuleKeepsAnyMatchingKeywordForTheSelectedApp() {
+        let rule = entry("com.editor", hide: .windowTitleDoesNotContain, titles: ["", "Invoice", "Report"])
+        let editor = appState(bundleId: "com.editor")
+        for title in ["Invoice 01", "Weekly Report"] {
+            XCTAssertFalse(ExceptionMatcher.hidesWindow(ws(title: title), editor, exceptions: [rule]))
+        }
+        for title in ["weekly report", "", "Notes"] {
+            XCTAssertTrue(ExceptionMatcher.hidesWindow(ws(title: title), editor, exceptions: [rule], activeAppOverride: true))
+        }
+        XCTAssertFalse(ExceptionMatcher.hidesWindow(ws(title: "Notes"), appState(bundleId: "com.other"), exceptions: [rule]))
+    }
+
+    func testSavedInverseRuleKeepsTheListReadableByOlderVersions() throws {
+        let rules = [entry("com.notes", hide: .windowTitleContains, titles: ["Draft"]),
+                     entry("com.editor", hide: .windowTitleDoesNotContain, ignore: .whenFullscreen, titles: ["Report"])]
+        let data = try JSONEncoder().encode(rules)
+        let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        XCTAssertEqual(stored.compactMap { $0["hide"] as? String }, ["3", "0"])
+        let restored = try JSONDecoder().decode([ExceptionEntry].self, from: data)
+        XCTAssertEqual(restored.map { $0.bundleIdentifier }, ["com.notes", "com.editor"])
+        XCTAssertEqual(restored.map { $0.hide }, [.windowTitleContains, .windowTitleDoesNotContain])
+        XCTAssertEqual(restored.map { $0.ignore }, [.none, .whenFullscreen])
+        XCTAssertEqual(restored.map { $0.windowTitleContains }, [["Draft"], ["Report"]])
+    }
+
     func testHideAlwaysIgnoredWithActiveAppOverride() {
         XCTAssertFalse(ExceptionMatcher.hideMatches(entry("x", hide: .always), ws(title: "t"), activeAppOverride: true))
     }

@@ -347,6 +347,7 @@
 "Window previews" = "Venstervoorvertoningen";
 "Window Title" = "Venstertitel";
 "Window title contains" = "Venstertitel bevat";
+"Window title does not contain" = "Venstertitel bevat niet";
 "Windows under the cursor" = "Vensters onder de cursor";
 "Windows will show as app icons" = "Vensters worden als app-symbolen getoond";
 "With Pro" = "Met Pro";

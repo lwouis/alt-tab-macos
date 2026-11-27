@@ -347,6 +347,7 @@
 "Window previews" = "ตัวอย่างหน้าต่าง";
 "Window Title" = "ชื่อหน้าต่าง";
 "Window title contains" = "ชื่อหน้าต่างมี";
+"Window title does not contain" = "ชื่อหน้าต่างไม่มี";
 "Windows under the cursor" = "หน้าต่างใต้เคอร์เซอร์";
 "Windows will show as app icons" = "หน้าต่างจะแสดงเป็นไอคอนแอป";
 "With Pro" = "มี Pro";

@@ -347,6 +347,7 @@
 "Window previews" = "Fönsterförhandsvisningar";
 "Window Title" = "Fönstertitel";
 "Window title contains" = "Fönstertitel innehåller";
+"Window title does not contain" = "Fönstertitel innehåller inte";
 "Windows under the cursor" = "Fönster under markören";
 "Windows will show as app icons" = "Fönster visas som appikoner";
 "With Pro" = "Med Pro";

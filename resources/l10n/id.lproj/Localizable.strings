@@ -347,6 +347,7 @@
 "Window previews" = "Pratinjau jendela";
 "Window Title" = "Judul Jendela";
 "Window title contains" = "Judul jendela mengandung";
+"Window title does not contain" = "Judul jendela tidak mengandung";
 "Windows under the cursor" = "Jendela di bawah kursor";
 "Windows will show as app icons" = "Jendela akan ditampilkan sebagai ikon aplikasi";
 "With Pro" = "Dengan Pro";

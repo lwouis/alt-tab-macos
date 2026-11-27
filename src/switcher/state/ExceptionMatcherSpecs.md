@@ -20,10 +20,12 @@ Both share a **bundle-id prefix gate**: an exception applies to an app iff the e
 
 - **Hide rules**: `.none` never hides; `.always` always hides; `.whenNoOpenWindow` hides only the
   windowless placeholder row; `.windowTitleContains` hides when any non-empty pattern is a substring of
-  the window title (nil / empty / empty-string patterns never match).
+  the window title. With `.windowTitleDoesNotContain`, a window is hidden if none of the non-empty
+  patterns occur in its title. Both rules are case-sensitive and leave all windows visible when no
+  non-empty pattern is configured.
 - **Active-app override (#5810)**: when `activeAppOverride` is set (filter is "Active app" and this is
   the active app), the blanket `.always` / `.whenNoOpenWindow` rules are ignored — the shortcut intent
-  beats the Exceptions list. The narrower `.windowTitleContains` still fires (it hides only some windows).
+  beats the Exceptions list. Both title rules still apply to individual windows.
 - **Ignore rules**: `.always` disables shortcuts whenever the app is frontmost; `.whenFullscreen` only
   while the active window is fullscreen; `.none` never.
 - **Gate guards**: an empty exception `bundleIdentifier` must not match every app; a nil app bundle-id
@@ -31,6 +33,13 @@ Both share a **bundle-id prefix gate**: an exception applies to an app iff the e
 - **Fullscreen context**: exact attention uses the named window's state, even when a fullscreen sibling exists.
   App-only, unknown, or an exact identity not yet represented keep the conservative active-window/current-Space
   fallback so a tracking gap cannot re-enable shortcuts inside a fullscreen remote session.
+
+## Saved exceptions
+
+11.10.2 opens the full list and treats the inverse title rule as “Don’t hide”. The keywords
+and shortcut settings stay in the entry. Returning to the newer version restores the inverse
+rule unless 11.10.2 saved edits to the list and dropped the optional field. In that case the
+entry keeps “Don’t hide” and the other rules keep their settings.
 
 ## Test scenarios
 
@@ -43,6 +52,10 @@ Mirrors `ExceptionMatcherTests.swift` 1:1.
 - **testHideWindowTitleContainsMatchesSubstring** — pattern is a substring of the title → matches.
 - **testHideWindowTitleContainsNoMatch** — pattern not in title → no match.
 - **testHideWindowTitleContainsNilOrEmptyPatternsNeverMatch** — nil / empty list / empty-string patterns → never.
+- **testHideWindowTitleDoesNotContain** — keep matching titles and hide other titles.
+- **testHideWindowTitleDoesNotContainNilOrEmptyPatterns** — an unconfigured inverse rule hides nothing.
+- **testInverseTitleRuleKeepsAnyMatchingKeywordForTheSelectedApp** — either keyword keeps a window, empty keywords are ignored, matching is case-sensitive, and app scoping and active-app filtering are preserved.
+- **testSavedInverseRuleKeepsTheListReadableByOlderVersions** — the legacy hide values remain readable, and reopening in the new version restores both rules, their keywords and shortcut settings.
 - **testHideAlwaysIgnoredWithActiveAppOverride** — `.always` + `activeAppOverride` → no hide.
 - **testHideWhenNoOpenWindowIgnoredWithActiveAppOverride** — `.whenNoOpenWindow` + `activeAppOverride` → no hide.
 - **testHideWindowTitleContainsStillFiresWithActiveAppOverride** — `.windowTitleContains` still fires under override.

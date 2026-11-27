@@ -347,6 +347,7 @@
 "Window previews" = "Vistas previas de ventana";
 "Window Title" = "Título de la ventana";
 "Window title contains" = "El título de la ventana contiene";
+"Window title does not contain" = "El título de la ventana no contiene";
 "Windows under the cursor" = "Ventanas bajo el cursor";
 "Windows will show as app icons" = "Las ventanas se mostrarán como iconos de app";
 "With Pro" = "Con Pro";

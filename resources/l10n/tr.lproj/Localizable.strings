@@ -347,6 +347,7 @@
 "Window previews" = "Pencere önizlemeleri";
 "Window Title" = "Pencere Başlığı";
 "Window title contains" = "Pencere başlığı şunu içeriyor";
+"Window title does not contain" = "Pencere başlığı şunu içermiyor";
 "Windows under the cursor" = "İmlecin altındaki pencereler";
 "Windows will show as app icons" = "Pencereler uygulama simgeleri olarak gösterilecek";
 "With Pro" = "Pro ile";

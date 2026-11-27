@@ -339,42 +339,11 @@ final class PreferencesMigrationsTests: XCTestCase {
 // whole prefs/AppKit graph). The declarations below stand in for the symbols those files supply.
 //
 // FAITHFUL stubs (behavior matches production, so the migrations that use them are tested for real):
-//   - ExceptionEntry + ExceptionHide/IgnorePreference: same fields + same String rawValues, so the
-//     JSON produced by `jsonEncode` is byte-identical to production.
 //   - ShowHowPreference.indexAsString: same case order / index values.
 //   - Preferences.jsonEncode: the real JSONEncoder round-trip.
 //   - Preferences.staticShortcutKeys and shortcutFromKeyEquivalent: same keys and parse as production.
 // RECORDING stub: Preferences.shortcutStorage can't archive here (ShortcutRecorder's encoder needs its
 // resource bundle, which the test target doesn't ship), so it records the parsed shortcut's fields instead.
-
-// Faithful: exceptions model (matches src/preferences/Preferences.swift + MacroPreferences.swift)
-
-enum ExceptionHidePreference: String, Codable, CaseIterable {
-    case none = "0"
-    case always = "1"
-    case whenNoOpenWindow = "2"
-    case windowTitleContains = "3"
-}
-
-enum ExceptionIgnorePreference: String, Codable, CaseIterable {
-    case none = "0"
-    case always = "1"
-    case whenFullscreen = "2"
-}
-
-struct ExceptionEntry: Codable, Equatable {
-    var bundleIdentifier: String
-    var hide: ExceptionHidePreference
-    var ignore: ExceptionIgnorePreference
-    var windowTitleContains: [String]?
-
-    init(bundleIdentifier: String, hide: ExceptionHidePreference, ignore: ExceptionIgnorePreference, windowTitleContains: [String]? = nil) {
-        self.bundleIdentifier = bundleIdentifier
-        self.hide = hide
-        self.ignore = ignore
-        self.windowTitleContains = windowTitleContains
-    }
-}
 
 // Faithful: ShowHowPreference index mapping (show=0, hide=1, showAtTheEnd=2)
 

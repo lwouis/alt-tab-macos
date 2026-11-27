@@ -347,6 +347,7 @@
 "Window previews" = "Превью окон";
 "Window Title" = "Заголовок окна";
 "Window title contains" = "Заголовок окна содержит";
+"Window title does not contain" = "Заголовок окна не содержит";
 "Windows under the cursor" = "Окна под курсором";
 "Windows will show as app icons" = "Окна будут показаны как значки приложений";
 "With Pro" = "С Pro";

@@ -347,6 +347,7 @@
 "Window previews" = "Bản xem trước cửa sổ";
 "Window Title" = "Tiêu đề cửa sổ";
 "Window title contains" = "Tiêu đề cửa sổ chứa";
+"Window title does not contain" = "Tiêu đề cửa sổ không chứa";
 "Windows under the cursor" = "Cửa sổ dưới con trỏ";
 "Windows will show as app icons" = "Cửa sổ sẽ hiển thị dưới dạng biểu tượng ứng dụng";
 "With Pro" = "Có Pro";
