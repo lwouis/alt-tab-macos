@@ -38,6 +38,9 @@ one-window-per-app representation consume this statement. Unknown is never inter
 
 - **an attention decision** — a click naming its target, or an app answering which of its windows it
   considers focused (including Cmd+`). The only source that may claim the user moved.
+- An external activation can identify the app before Mission Control identifies the selected window.
+  When the overview or Space membership calls the stored window into question, the order waits for a
+  window named during that visit. Only that window moves ahead of the one just left (#6205).
 - **not AltTab's own switch.** Picking a tile asks the OS to focus a window; the order moves when the OS
   reports that it did (the activation, then the app's answer or the read made after the focus operation).
   A focus that did not take would otherwise leave the order claiming a window the user never reached, and
@@ -108,5 +111,5 @@ every genuine switch by the same amount, against a measured floor of 219ms for t
 Raises spaced wider than the settle commit separately and #5974's shape returns; the live runs watch that limit
 in amber rather than asserting it away.
 
-The factless-activation read has a separate 250ms messaging timeout. It is a blocking-IPC safety bound, not
-an arbitration delay: it runs off-main and only when the model has no per-process fact.
+The activation read has a separate 250ms messaging timeout. It is a blocking-IPC safety bound, not
+an arbitration delay: it runs off-main and only when the current activation lacks a confirmed window and a verification read.

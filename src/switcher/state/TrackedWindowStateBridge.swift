@@ -38,6 +38,7 @@ class TrackedWindowStateBridge {
             effects += WindowEventReducer.reduce(&state, committed)
         }
         apply(state)
+        if case .spacesSynced = input { AttentionEngine.spacesUpdated() }
         execute(effects)
         logDecisions(input, effects)
     }
@@ -235,7 +236,7 @@ class TrackedWindowStateBridge {
                     DispatchQueue.main.async { app.addWindowlessWindowIfNeeded() }
                 }
             case .readFocusedWindowOnActivation(let pid):
-                WindowServerEvents.readFocusedWindowOnActivation(pid)
+                AttentionEngine.readOnActivation(pid)
             case .checkShortcutsForFocusedWindow:
                 if let frontmostPid = Applications.frontmostPid,
                    let frontmostApp = Applications.findOrCreate(frontmostPid),

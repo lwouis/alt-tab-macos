@@ -27,6 +27,18 @@ Once the user moves the highlight, the selected window's id is remembered as the
 refresh the resolver tries to keep the highlight on that same window even as the list reorders — this is
 the #5665 fix (before it, a background app finishing launch could yank the highlight away mid-pick).
 
+### A quick switch before the new app identifies its window
+
+When macOS reports that another app took focus through Mission Control or AltTab, the window we just
+left is already known. If it still heads the visible list, it is the return target until the new app
+identifies its window. A focus request alone leaves the default pick in place, so a refused switch
+can be retried. `testQuickReturnFollowsTheObservedChangeOfApplication` covers both routes.
+
+The first summon can also be the first observation that Mission Control closed. Apply the settled
+selection before sorting the windows. Two quick switches then lead back to the original window and
+back to the one chosen in the overview, even if the app reported that choice before it activated.
+`testTwoQuickSwitchesAfterAnOverviewPickReportedBeforeActivation` exercises both destinations.
+
 ### Actions before a deferred repaint
 
 `Windows.selectedWindow()` resolves the selected identity before focusing, closing, minimizing, hiding,

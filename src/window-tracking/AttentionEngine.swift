@@ -21,6 +21,8 @@ class AttentionEngine {
 
     static var currentUserContext: CurrentUserContext { driver.attention.currentUserContext }
 
+    static var previousWindowWhileConfirming: WindowIdentity? { driver.previousWindowWhileConfirming }
+
     static func lastAttendedWindow(_ pid: pid_t) -> CGWindowID? {
         driver.attention.lastAttendedWindow(pid)?.wid
     }
@@ -56,6 +58,36 @@ class AttentionEngine {
             processGeneration: pid.flatMap { generations[$0] }, source: provider(of: input),
             reason: AttentionDriver.reason(for: input), status: outcome.reason)
         return DispatchOutcome(attention: (target, outcome.observedWid ?? target), readPid: outcome.readPid)
+    }
+
+    /// A change notification normally arrives along with the activation. An overview dismissal or an
+    /// already-settled echo can use the bounded read immediately, before the next shortcut changes focus.
+    static func readOnActivation(_ pid: pid_t, waitForNotification: Bool = true) {
+        let process = ProcessGeneration(pid: pid, generation: generation(of: pid))
+        guard driver.attention.focusedWindow[process] != nil else {
+            return WindowServerEvents.readFocusedWindowOnActivation(pid, retryWhile: {
+                driver.shouldRetryFirstRead(process) && !FocusIntents.shared.isAwaitingAnswer(from: pid)
+            })
+        }
+        guard waitForNotification else { return WindowServerEvents.readFocusedWindowOnActivation(pid) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + AttentionSettlePolicy.userSettle) {
+            guard generations[pid] == process.generation else { return }
+            if driver.shouldSendScheduledRead(process), !FocusIntents.shared.isAwaitingAnswer(from: pid) {
+                WindowServerEvents.readFocusedWindowOnActivation(pid)
+            } else {
+                TrackedWindowStateBridge.dispatch(.axFocusedWindowReadFailed(pid: pid))
+            }
+        }
+    }
+
+    static func windowOverviewEnded() {
+        let outcome = driver.overviewEnded(context: context())
+        if let pid = outcome.readPid { readOnActivation(pid, waitForNotification: false) }
+        if let wid = outcome.wid { commit(wid, observed: outcome.observedWid) }
+    }
+
+    static func spacesUpdated() {
+        if let pid = driver.spacesUpdated(context: context()) { readOnActivation(pid) }
     }
 
     /// Which channel named the window, for telemetry. The reducer's vocabulary says where an input came from,
@@ -145,11 +177,13 @@ class AttentionEngine {
         guard Windows.byWindowId[representativeWid] != nil else {
             return withRepresentedWindow(wid, pid: pid,
                 success: { applySemanticFocus(offer) }) {
+                    if let pid = driver.readAfterUnrepresentedOffer(offer, context: context()) { readOnActivation(pid) }
                     TrackingTelemetryRecorder.attentionRefused(pid: pid, wid: wid,
                         source: .accessibility, reason: "unrepresented")
                 }
         }
         let outcome = driver.decideSemantic(offer, context: context())
+        if let pid = outcome.readPid { readOnActivation(pid, waitForNotification: false) }
         // Only a COMMITTED result is attention. Writing the refused ones as attention too would leave
         // `lastAttention` reporting a window the rules had just declined, which is the opposite of what a
         // reader of that field is asking.
@@ -230,7 +264,9 @@ class AttentionEngine {
         CGSCallScheduler.run {
             guard let observed = WindowServerQuery.query([wid]).first else {
                 return DispatchQueue.main.async {
-                    representationWaiters.removeValue(forKey: wid)?.forEach { $0.failure() }
+                    representationWaiters.removeValue(forKey: wid)?.forEach {
+                        if generations[$0.process.pid] == $0.process.generation { $0.failure() }
+                    }
                 }
             }
             var rows = [observed]
@@ -279,6 +315,13 @@ class AttentionEngine {
                     ?? physicalRepresentative
             },
             frontmostPid: { Applications.frontmostPid },
-            answerPending: { FocusIntents.shared.isAwaitingAnswer(from: $0) })
+            answerPending: { FocusIntents.shared.isAwaitingAnswer(from: $0) },
+            selectionSnapshot: MissionControl.selectionSnapshot,
+            onOtherSpace: { wid in
+                guard let window = Windows.byWindowId[wid], !window.tracked.spaceIsBorrowed,
+                      case let .known(ids) = window.tracked.spaceMembershipObservation,
+                      !ids.isEmpty, !Spaces.visibleSpaces.isEmpty else { return false }
+                return !ids.contains(where: Spaces.visibleSpaces.contains)
+            })
     }
 }

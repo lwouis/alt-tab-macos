@@ -94,6 +94,9 @@ class Windows {
     static func updatesBeforeShowing() -> Bool {
         let missionControl = MissionControl.state()
         if missionControl == .showAllWindows || missionControl == .showFrontWindows { return false }
+        // This summon can be the first observation of dismissal. Apply the settled pick before sorting
+        // the tiles: the user can switch away before the queued dismissal callback gets a turn.
+        AttentionEngine.windowOverviewEnded()
         if list.isEmpty { return true }
         // Space/screen membership is refreshed OFF the hot path now (#5721): reactively on Space change
         // (WindowServerEvents) and screen change (ScreensEvents), and after show in
@@ -286,6 +289,10 @@ class Windows {
             restoreDefaultOnSearchClear: shouldRestoreDefaultSelectionOnSearchClear,
             bestMatchOnSearchChange: shouldSelectBestMatchOnSearchChange,
             currentWindowIsDrawn: currentWindowIsDrawn(),
+            previousWindowWhileConfirming: AttentionEngine.previousWindowWhileConfirming.flatMap { previous in
+                guard let window = byWindowId[previous.wid], window.application.pid == previous.process.pid else { return nil }
+                return window.id
+            },
             removalFallback: session.removalFallback)
     }
 

@@ -23,8 +23,7 @@ final class AttentionModelTests: XCTestCase {
         AttentionModel.reduce(&state, .named(namer, observed: target, representative: target, seq(sequence)))
     }
 
-    /// The two levels are separate: an app answering about itself records a fact, and only activating that app
-    /// makes the fact visible.
+    /// An answer from before activation remains available as history.
     func testAnswerFromABackgroundAppRecordsAFactAndMovesNothing() {
         var state = state()
         _ = AttentionModel.reduce(&state, .frontProcessChanged(p1))
@@ -32,6 +31,8 @@ final class AttentionModelTests: XCTestCase {
         XCTAssertEqual(name(&state, .app, wid(p2, 7), 3), .recorded(wid(p2, 7)))
         XCTAssertEqual(state.visibleFront, wid(p1, 1))
         XCTAssertEqual(AttentionModel.reduce(&state, .frontProcessChanged(p2)), .front(wid(p2, 7)))
+        XCTAssertEqual(state.currentUserContext, .window(wid(p2, 7)))
+        XCTAssertEqual(state.lastAttendedWindow(p2.pid), wid(p2, 7))
     }
 
     /// R6: an activation naming no window is the one hole nothing else fills, so it asks for one read.
@@ -42,11 +43,15 @@ final class AttentionModelTests: XCTestCase {
         XCTAssertEqual(state.currentUserContext, .application(p1))
     }
 
-    /// ...and an activation that already has an answer asks for nothing.
-    func testActivationWithAFactMovesTheFrontWithoutReading() {
+    func testMissionControlSelectionMovesOnlyTheWindowPicked() {
         var state = state()
-        name(&state, .app, wid(p1, 1), 2)
-        XCTAssertEqual(AttentionModel.reduce(&state, .frontProcessChanged(p1)), .front(wid(p1, 1)))
+        let otherTerminal = wid(p2, 8), finder = wid(p1, 1), selected = wid(p2, 7)
+        XCTAssertEqual(name(&state, .click, otherTerminal, 1), .front(otherTerminal))
+        XCTAssertEqual(name(&state, .click, finder, 2), .front(finder))
+        XCTAssertEqual(AttentionModel.reduce(&state, .frontProcessChanged(p2, verifyWindow: true)), .readFocusedWindow(p2))
+        XCTAssertEqual(state.currentUserContext, .application(p2))
+        XCTAssertEqual(name(&state, .app, selected, 4), .front(selected))
+        XCTAssertEqual(name(&state, .activationRead, otherTerminal, 3), .ignored(.staleSequence))
     }
 
     /// A lifecycle edge invalidates a cached answer instead of letting a later activation resurrect a wid
@@ -109,7 +114,8 @@ final class AttentionModelTests: XCTestCase {
         name(&state, .app, wid(p1, 1), 2)
         _ = AttentionModel.reduce(&state, .frontProcessChanged(p1))
         XCTAssertEqual(AttentionModel.reduce(&state, .focusedWindowUnknown(p1)), .none)
-        XCTAssertEqual(state.visibleFront, wid(p1, 1))
+        XCTAssertEqual(state.currentUserContext, .window(wid(p1, 1)))
+        XCTAssertEqual(state.lastAttendedWindow(p1.pid), wid(p1, 1))
     }
 
     /// The front app that has never answered reads as nil, and nil is "nobody has said". A consumer writing
@@ -236,7 +242,7 @@ final class AttentionModelTests: XCTestCase {
         name(&state, .app, wid(p2, 8), 2)
         name(&state, .app, wid(p1, 1), 3)
         _ = AttentionModel.reduce(&state, .frontProcessChanged(p1))
-        XCTAssertEqual(AttentionModel.reduce(&state, .frontProcessChangedAwaitingAnswer(p2)), .none)
+        XCTAssertEqual(AttentionModel.reduce(&state, .frontProcessChanged(p2, answerPending: true)), .none)
         XCTAssertEqual(state.frontProcess, p2)
         XCTAssertEqual(name(&state, .app, wid(p2, 7), 4), .front(wid(p2, 7)))
     }
@@ -248,7 +254,7 @@ final class AttentionModelTests: XCTestCase {
         name(&state, .app, wid(p2, 8), 2)
         name(&state, .app, wid(p1, 1), 3)
         _ = AttentionModel.reduce(&state, .frontProcessChanged(p1))
-        _ = AttentionModel.reduce(&state, .frontProcessChangedAwaitingAnswer(p2))
+        _ = AttentionModel.reduce(&state, .frontProcessChanged(p2, answerPending: true))
         XCTAssertEqual(name(&state, .app, wid(p2, 8), 4), .front(wid(p2, 8)))
         // and the debt is settled: the next repeat of that answer is an ordinary fact again
         XCTAssertEqual(name(&state, .app, wid(p2, 8), 5), .recorded(wid(p2, 8)))

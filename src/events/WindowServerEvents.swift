@@ -252,11 +252,42 @@ class WindowServerEvents {
         }
     }
 
-    /// A plain activation names only a process. When the model has no focused-window fact for it, perform the
-    /// one read that fills that hole. The answer carries the issue sequence allocated by `AttentionDriver`,
-    /// and therefore loses to any app answer that overtook it.
-    static func readFocusedWindowOnActivation(_ pid: pid_t) {
-        readFocusedWindow(pid, key: "pid-\(pid)-activation-focus", viaActivationRead: true)
+    /// A missing activation answer must release the driver's outstanding request, including when the
+    /// activation named a process that was not admitted to the switcher.
+    static func readFocusedWindowOnActivation(_ pid: pid_t, retryWhile: (() -> Bool)? = nil) {
+        guard let app = Applications.list.first(where: { $0.pid == pid }) else {
+            return TrackedWindowStateBridge.dispatch(.axFocusedWindowReadFailed(pid: pid))
+        }
+        let generation = app.trackingGeneration
+        func finish(_ wid: CGWindowID?) {
+            DispatchQueue.main.async {
+                guard Applications.list.contains(where: { $0.pid == pid && $0.trackingGeneration == generation }) else { return }
+                if let wid, wid != 0 {
+                    TrackedWindowStateBridge.dispatch(.axFocusedWindowRead(pid: pid, wid: wid, viaActivationRead: true))
+                } else {
+                    TrackedWindowStateBridge.dispatch(.axFocusedWindowReadFailed(pid: pid))
+                }
+            }
+        }
+        var retrying = false
+        AXCallScheduler.shared.schedule(key: "pid-\(pid)-activation-focus", pid: pid, retryIfBusy: retryWhile != nil, onGiveUp: { finish(nil) }) {
+            // Only a first observation can retry. Check the visit again after backoff, before asking the app.
+            if retrying, let retryWhile, !DispatchQueue.main.sync(execute: retryWhile) {
+                finish(nil)
+                throw AxError.noAnswer
+            }
+            do {
+                let focused = try focusedWindowElement(pid)
+                if let focused { AXUIElementSetMessagingTimeout(focused, 0.25) }
+                finish(try focused?.cgWindowId(pid: pid))
+            } catch AxError.appUnresponsive {
+                retrying = true
+                throw AxError.appUnresponsive
+            } catch {
+                finish(nil)
+                throw AxError.noAnswer
+            }
+        }
     }
 
     /// **AltTab's own switch is heard from the OS, never assumed.** Once the focus operation has run, ask the
@@ -265,43 +296,24 @@ class WindowServerEvents {
     /// says the user moved (`testTwoAltTabsIntoTheSameAppBothMoveTheOrder`). A focus that did not take reads
     /// back the window that kept focus, and the order stays true to the screen (#6055).
     static func readFocusedWindowAfterFocusing(_ pid: pid_t, attempt: Int = 0) {
-        readFocusedWindow(pid, key: "pid-\(pid)-post-focus", viaActivationRead: false, attempt: attempt)
-    }
-
-    /// A dedicated element carries the measured 250ms cap, so a wedged app can occupy one bounded worker but
-    /// never the main thread or the observer runloop. A read the cap cut short is asked again rather than
-    /// answered empty (`FocusIntentPolicy.focusedWindowAnswer`).
-    private static func readFocusedWindow(_ pid: pid_t, key: String, viaActivationRead: Bool, attempt: Int = 0) {
         guard Applications.findOrCreate(pid) != nil else { return }
-        AXCallScheduler.shared.schedule(key: key, pid: pid) {
-            let appAx = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(appAx, 0.25)
-            // Our own windows (e.g. Preferences) are tracked like any app's; both reads use the pid-aware
-            // wrappers so an own-process query runs AppKit on main.
-            let focused = try FocusIntentPolicy.focusedWindowAnswer {
-                try appAx.attributes([kAXFocusedWindowAttribute], pid: pid).focusedWindow
-            }
+        AXCallScheduler.shared.schedule(key: "pid-\(pid)-post-focus", pid: pid) {
+            let focused = try FocusIntentPolicy.focusedWindowAnswer { try focusedWindowElement(pid) }
             let wid = focused.flatMap { try? $0.cgWindowId(pid: pid) }
-            DispatchQueue.main.async { focusedWindowAnswered(pid, wid, viaActivationRead, attempt) }
+            DispatchQueue.main.async {
+                guard !readAgainIfTooEarly(pid, wid, attempt) else { return }
+                FocusIntents.shared.heardBack(pid: pid)
+                if let wid {
+                    TrackedWindowStateBridge.dispatch(.axFocusedWindowRead(pid: pid, wid: wid, viaActivationRead: false))
+                }
+            }
         }
     }
 
-    /// The read came back. The post-focus one is the answer the pending switch was waiting for, whether or
-    /// not the app named a window.
-    private static func focusedWindowAnswered(_ pid: pid_t, _ wid: CGWindowID?, _ viaActivationRead: Bool,
-                                              _ attempt: Int) {
-        if !viaActivationRead {
-            guard !readAgainIfTooEarly(pid, wid, attempt) else { return }
-            FocusIntents.shared.heardBack(pid: pid)
-        }
-        if let wid {
-            return TrackedWindowStateBridge.dispatch(.axFocusedWindowRead(pid: pid, wid: wid,
-                viaActivationRead: viaActivationRead))
-        }
-        // A windowless app, or one refusing the read. The activation read reports it: the model asked for that
-        // read and would otherwise keep waiting on it forever.
-        guard viaActivationRead else { return }
-        TrackedWindowStateBridge.dispatch(.axFocusedWindowReadFailed(pid: pid))
+    private static func focusedWindowElement(_ pid: pid_t) throws -> AXUIElement? {
+        let appAx = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appAx, 0.25)
+        return try appAx.attributes([kAXFocusedWindowAttribute], pid: pid).focusedWindow
     }
 
     /// See `FocusIntentPolicy.answeredTooEarly`.

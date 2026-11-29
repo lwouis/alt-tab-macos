@@ -51,6 +51,7 @@ struct SelectionInputs: Equatable {
     ///
     /// Defaults to `true`: the ordinary case, and what every scenario written before #5941 assumes.
     var currentWindowIsDrawn = true
+    var previousWindowWhileConfirming: String? = nil
     var removalFallback: SelectionRemovalFallback? = nil
 }
 
@@ -155,6 +156,8 @@ enum SelectionResolver {
         if i.list.count >= 2 && i.list[0].isMinimized && i.list[1].isMinimized {
             return i.list[0].visible ? 0 : nil
         }
+        if let previous = i.previousWindowWhileConfirming, let first = i.list.firstIndex(where: { $0.visible }),
+           i.list[first].id == previous { return first }
         return defaultPickIndexAsOfSummon(i.list, i.visibleCountAtSummon, i.currentWindowIsDrawn)
     }
 

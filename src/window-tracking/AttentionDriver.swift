@@ -40,6 +40,8 @@ struct AttentionDriver {
         /// is a `kAXFocusedWindow` answer for this app already on its way, because AltTab asked it to focus a
         /// window and reads back where focus landed (`FocusIntents.awaitedAnswer`)
         let answerPending: (pid_t) -> Bool
+        var selectionSnapshot: () -> (episode: UInt64, isVisible: Bool) = { (0, false) }
+        var onOtherSpace: (CGWindowID) -> Bool = { _ in false }
     }
 
     /// What the model decided, and the window it decided about before the tab mapping was applied.
@@ -50,12 +52,35 @@ struct AttentionDriver {
         var reason = "noInput"
         /// the window the provider NAMED, before the tab mapping — see `ReducerInput.attentionCommitted`
         var observedWid: CGWindowID?
-        /// the one factless activation that needs an off-main `kAXFocusedWindow` read
+        /// the activation that needs an off-main `kAXFocusedWindow` read
         var readPid: pid_t?
     }
 
     private(set) var attention = AttentionModelState()
     private var attentionSequence: UInt64 = 0
+    private var visitStarted = IngressSequence(rawValue: 0)
+    private var selectionEpisode: UInt64 = 0
+    private struct OverviewOrigin {
+        let episode: UInt64
+        let previous: WindowIdentity?
+    }
+    /// An answer still settling when the app leaves can update its background fact, but it cannot
+    /// confirm a return visit.
+    private struct PendingOffer {
+        let offer: SemanticAttentionOffer
+        var left = false
+        var overview: OverviewOrigin?
+        var isSettled = false
+    }
+    private var pendingOffers = [ProcessGeneration: PendingOffer]()
+    private var overviewSelection: (process: ProcessGeneration, visible: Bool, episode: UInt64)?
+    private var awaitingOverview: ProcessGeneration? {
+        overviewSelection?.visible == true ? overviewSelection?.process : nil
+    }
+
+    /// A process change identifies the window we left even while the new app is still answering.
+    private(set) var previousWindowWhileConfirming: WindowIdentity?
+    private var awaitingSpace: WindowIdentity?
     /// When the model asked for a bounded `kAXFocusedWindow` read. The answer is generated at the activation
     /// and lands after whatever the app said in the meantime, so it has to carry the sequence it was ISSUED
     /// at — that is the one place per-process monotonicity has teeth.
@@ -63,17 +88,9 @@ struct AttentionDriver {
 
     /// One reducer dispatch, decided.
     mutating func decide(_ input: ReducerInput, context: Context) -> Outcome {
-        var result = reduceAttention(translate(input, context))
-        let observed = Self.namedWindow(in: input) ?? result.observedWid
-        if case let .appActivated(pid, _) = input, let observed, result.wid != nil {
-            if let representative = context.representativeOf(observed) {
-                result.wid = representative
-            } else if let process = context.generation(pid) {
-                result = reduceAttention([.windowInvalidated(observed), .frontProcessChanged(process)])
-            }
-        }
-        return Outcome(wid: result.wid, reason: result.reason, observedWid: observed,
-            readPid: result.readProcess?.pid)
+        let result = reduceAttention(translate(input, context))
+        return Outcome(wid: result.wid, reason: result.reason,
+            observedWid: Self.namedWindow(in: input) ?? result.observedWid, readPid: result.readProcess?.pid)
     }
 
     /// A click naming its target. The strongest evidence in the system and the earliest: it lands before the
@@ -92,23 +109,65 @@ struct AttentionDriver {
     mutating func offerSemantic(pid: pid_t, wid: CGWindowID, context: Context) -> SemanticAttentionOffer? {
         syncFrontmost(context)
         guard let process = register(pid, context) else { return nil }
-        return SemanticAttentionOffer(process: process, wid: wid, sequence: nextAttention())
+        let offer = SemanticAttentionOffer(process: process, wid: wid, sequence: nextAttention())
+        var pending = PendingOffer(offer: offer)
+        let selection = context.selectionSnapshot()
+        if selection.isVisible, attention.frontProcess != process || awaitingOverview == process {
+            pending.overview = overviewOrigin(process, selection.episode)
+        }
+        pendingOffers[process] = pending
+        return offer
+    }
+
+    /// A background app can report the chosen window before its activation. Its own fact can advance
+    /// in the meantime, so compare successive reports with the window from before this overview.
+    private func overviewOrigin(_ process: ProcessGeneration, _ episode: UInt64) -> OverviewOrigin {
+        if let origin = pendingOffers[process]?.overview, origin.episode == episode { return origin }
+        return OverviewOrigin(episode: episode, previous: attention.focusedWindow[process]?.observed)
     }
 
     /// Reduce the already-stamped answer. A click that arrived during the settle interval has a later
     /// sequence and wins even though this method is called last.
     mutating func decideSemantic(_ offer: SemanticAttentionOffer, context: Context) -> Outcome {
         syncFrontmost(context)
+        guard let pending = pendingOffers[offer.process], pending.offer == offer else {
+            return Outcome(reason: "ignored.staleSequence", observedWid: offer.wid)
+        }
+        if awaitingOverview == offer.process {
+            pendingOffers[offer.process]?.isSettled = true
+            return Outcome(reason: "awaitingOverview", observedWid: offer.wid)
+        }
         guard context.generation(offer.process.pid) == offer.process,
               let identity = identity(offer.wid, offer.process, context) else {
+            pendingOffers[offer.process] = nil
             return Outcome(wid: nil, reason: "unknownProcess", observedWid: offer.wid, readPid: nil)
+        }
+        if attention.frontProcess != offer.process, pending.overview != nil, !pending.left {
+            pendingOffers[offer.process]?.isSettled = true
+        } else {
+            pendingOffers[offer.process] = nil
+            if let origin = pending.overview, attention.frontProcess == offer.process,
+               overviewSelection?.process != offer.process || overviewSelection?.episode != origin.episode ||
+                origin.previous == identity.observed || identity.representative.map({ context.onOtherSpace($0.wid) }) != false {
+                return Outcome(reason: "awaitingOverview", observedWid: offer.wid, readPid: requestConfirmation(offer.process, context))
+            }
         }
         let result = reduceAttention([.named(.app, observed: identity.observed,
             representative: identity.representative, offer.sequence)])
         return Outcome(wid: result.wid, reason: result.reason, observedWid: offer.wid, readPid: nil)
     }
 
+    mutating func readAfterUnrepresentedOffer(_ offer: SemanticAttentionOffer, context: Context) -> pid_t? {
+        guard pendingOffers[offer.process]?.offer == offer else { return nil }
+        pendingOffers[offer.process] = nil
+        return requestConfirmation(offer.process, context)
+    }
+
     mutating func processExited(_ generation: ProcessGeneration) {
+        pendingOffers[generation] = nil
+        if overviewSelection?.process == generation { overviewSelection = nil }
+        if attention.frontProcess == generation || previousWindowWhileConfirming?.process == generation { previousWindowWhileConfirming = nil }
+        if awaitingSpace?.process == generation { awaitingSpace = nil }
         readIssuedAt[generation] = nil
         _ = AttentionModel.reduce(&attention, .processExited(generation))
     }
@@ -120,6 +179,39 @@ struct AttentionDriver {
         case let .axFocusedWindowRead(_, wid, _): return wid
         default: return nil
         }
+    }
+
+    private func needsWindowFromApp(_ process: ProcessGeneration) -> Bool {
+        attention.frontProcess == process && attention.awaitingWindow && pendingOffers[process] == nil && awaitingOverview != process
+    }
+
+    func shouldSendScheduledRead(_ process: ProcessGeneration) -> Bool {
+        guard let issued = readIssuedAt[process], issued >= visitStarted else { return false }
+        return needsWindowFromApp(process)
+    }
+
+    func shouldRetryFirstRead(_ process: ProcessGeneration) -> Bool {
+        shouldSendScheduledRead(process) && attention.focusedWindow[process] == nil
+    }
+
+    mutating func overviewEnded(context: Context) -> Outcome {
+        guard let process = awaitingOverview, !context.selectionSnapshot().isVisible else { return Outcome() }
+        overviewSelection?.visible = false
+        if let pending = pendingOffers[process], pending.isSettled {
+            return decideSemantic(pending.offer, context: context)
+        }
+        return Outcome(readPid: requestConfirmation(process, context))
+    }
+
+    mutating func spacesUpdated(context: Context) -> pid_t? {
+        guard let window = awaitingSpace, !context.onOtherSpace(window.wid) else { return nil }
+        awaitingSpace = nil
+        return requestConfirmation(window.process, context)
+    }
+
+    private mutating func requestConfirmation(_ process: ProcessGeneration, _ context: Context) -> pid_t? {
+        guard needsWindowFromApp(process), !context.answerPending(process.pid) else { return nil }
+        return reduceAttention([.frontProcessChanged(process, verifyWindow: true)]).readProcess?.pid
     }
 
     /// Which input produced a decision, for telemetry. `ws808`/`ws815` are named because they are exactly the
@@ -158,22 +250,33 @@ struct AttentionDriver {
         switch input {
         case let .appActivated(pid, _):
             guard let process = register(pid, context) else { return [] }
-            if context.answerPending(pid) { return [.frontProcessChangedAwaitingAnswer(process)] }
-            return [.frontProcessChanged(process)]
-        case let .axFocusedWindowRead(pid, wid, viaActivationRead):
+            let selection = context.selectionSnapshot()
+            let afterSelection = selection.isVisible || selection.episode != selectionEpisode
+            let postFocusRead = context.answerPending(pid)
+            if attention.frontProcess == process, attention.visibleFront != nil, !postFocusRead {
+                return [.frontProcessChanged(process)]
+            }
+            let fact = attention.focusedWindow[process]
+            let returningBeforeSettle = pendingOffers[process]?.left == true
+            observeActivation(process, selection, postFocusRead)
+            if !selection.isVisible { selectionEpisode = selection.episode }
+            let needsWindow = afterSelection || returningBeforeSettle || fact.map {
+                context.onOtherSpace($0.target.wid) || context.representativeOf($0.observed.wid) != $0.target.wid
+            } == true
+            let pending = awaitingOverview == process || postFocusRead || (pendingOffers[process] != nil && !returningBeforeSettle)
+            return [.frontProcessChanged(process, answerPending: pending, verifyWindow: needsWindow)]
+        case let .axFocusedWindowRead(pid, wid, true):
+            return activationRead(pid, wid, context)
+        case let .axFocusedWindowReadFailed(pid):
+            return activationRead(pid, nil, context)
+        case let .axFocusedWindowRead(pid, wid, false):
             syncFrontmost(context)
             guard let process = register(pid, context),
                   let identity = identity(wid, process, context) else { return [] }
-            let issued = viaActivationRead ? readIssuedAt.removeValue(forKey: process) : nil
-            return [.named(viaActivationRead ? .activationRead : .app, observed: identity.observed,
-                representative: identity.representative, issued ?? nextAttention())]
-        case let .axFocusedWindowReadFailed(pid):
-            guard let process = register(pid, context) else { return [] }
-            // The read this process was waiting on will never answer. Drop its issue sequence, or the next
-            // one would carry a sequence older than its own arrival and lose to nothing at all.
-            readIssuedAt[process] = nil
-            return [.focusedWindowUnknown(process)]
+            guard awaitingOverview != process else { return [] }
+            return [.named(.app, observed: identity.observed, representative: identity.representative, nextAttention())]
         case let .windowDestroyed(wid), let .livenessConfirmedDead(wid):
+            if previousWindowWhileConfirming?.wid == wid { previousWindowWhileConfirming = nil }
             return [.windowInvalidated(wid)]
         case .windowFocused, .windowOrderedIn, .windowOrderedOut, .windowCreated,
              .windowMovedOrResized, .zOrderRead, .spaceMembershipChanged,
@@ -188,6 +291,23 @@ struct AttentionDriver {
         }
     }
 
+    private mutating func activationRead(_ pid: pid_t, _ wid: CGWindowID?, _ context: Context) -> [AttentionModelInput] {
+        syncFrontmost(context)
+        guard let process = register(pid, context), let issued = readIssuedAt.removeValue(forKey: process) else { return [] }
+        // A return to this app can share the outstanding call, but its answer belongs to the earlier visit.
+        if attention.frontProcess == process, issued < visitStarted {
+            guard attention.visibleFront == nil else { return [] }
+            return [.frontProcessChanged(process, answerPending: context.answerPending(pid) || pendingOffers[process] != nil, verifyWindow: true)]
+        }
+        guard attention.frontProcess == process, awaitingOverview != process, pendingOffers[process] == nil,
+              let wid, let identity = identity(wid, process, context) else { return [.focusedWindowUnknown(process)] }
+        if let target = identity.representative, context.onOtherSpace(target.wid) {
+            awaitingSpace = target
+            return [.focusedWindowUnknown(process)]
+        }
+        return [.named(.activationRead, observed: identity.observed, representative: identity.representative, issued)]
+    }
+
     /// Reduces and reports: the last window the model put in front, or why it put none there. A
     /// `readFocusedWindow` decision is where the bounded read fires, so its issue sequence is remembered here
     /// for the answer to carry back.
@@ -197,7 +317,7 @@ struct AttentionDriver {
         var decisions = [AttentionModelDecision]()
         var readProcess: ProcessGeneration?
         for input in inputs {
-            let decision = AttentionModel.reduce(&attention, input)
+            let decision = reduce(input)
             if case let .readFocusedWindow(process) = decision {
                 if readIssuedAt[process] == nil {
                     readIssuedAt[process] = nextAttention()
@@ -212,6 +332,30 @@ struct AttentionDriver {
         }.last
         let observed = front.flatMap { attention.focusedWindow[$0.process]?.observed.wid }
         return (front?.wid, observed, front == nil ? describe(decisions) : "front", readProcess)
+    }
+
+    private mutating func reduce(_ input: AttentionModelInput) -> AttentionModelDecision {
+        let previous = attention.frontProcess
+        let decision = AttentionModel.reduce(&attention, input)
+        // An activation may follow a post-focus read while an older notification is still settling.
+        // Once the read has supplied the app's fact, that notification can no longer confirm anything.
+        if case let .named(_, window, _, sequence) = input, let pending = pendingOffers[window.process],
+           pending.offer.sequence < sequence, attention.focusedWindow[window.process]?.sequence == sequence {
+            pendingOffers[window.process] = nil
+        }
+        if previous != attention.frontProcess {
+            if let previous { pendingOffers[previous]?.left = true }
+            if let current = attention.frontProcess, pendingOffers[current]?.left == true { pendingOffers[current] = nil }
+            if overviewSelection?.process != attention.frontProcess { overviewSelection = nil }
+            awaitingSpace = nil
+            visitStarted = nextAttention()
+        }
+        if previousWindowWhileConfirming != nil, attention.visibleFront != nil { previousWindowWhileConfirming = nil }
+        if let selection = overviewSelection, attention.visibleFront != nil {
+            selectionEpisode = selection.episode
+            overviewSelection = nil
+        }
+        return decision
     }
 
     private func describe(_ decisions: [AttentionModelDecision]) -> String {
@@ -238,7 +382,32 @@ struct AttentionDriver {
         guard let pid = context.frontmostPid(), let process = context.generation(pid) else { return }
         guard attention.frontProcess != process else { return }
         _ = AttentionModel.reduce(&attention, .processStarted(process))
-        _ = AttentionModel.reduce(&attention, .frontProcessChanged(process))
+        let selection = context.selectionSnapshot()
+        observeActivation(process, selection, context.answerPending(pid))
+        _ = reduce(.frontProcessChanged(process, answerPending: true))
+    }
+
+    private mutating func observeActivation(_ process: ProcessGeneration, _ selection: (episode: UInt64, isVisible: Bool), _ postFocus: Bool) {
+        let fromOverview = selection.isVisible || selection.episode != selectionEpisode
+        if attention.frontProcess != process {
+            if let pending = pendingOffers[process], pending.isSettled,
+               postFocus || !selection.isVisible || pending.overview?.episode != selection.episode ||
+                attention.focusedWindow[process]?.sequence != pending.offer.sequence {
+                pendingOffers[process] = nil
+            }
+            previousWindowWhileConfirming = postFocus || fromOverview ? attention.visibleFront : nil
+        }
+        if postFocus {
+            overviewSelection = nil
+            return
+        }
+        guard fromOverview else { return }
+        if selection.isVisible, let pending = pendingOffers[process], pending.overview == nil {
+            let origin = OverviewOrigin(episode: selection.episode, previous: attention.focusedWindow[process]?.observed)
+            pendingOffers[process]?.overview = origin
+        }
+        guard overviewSelection?.process != process || overviewSelection?.episode != selection.episode else { return }
+        overviewSelection = (process, selection.isVisible, selection.episode)
     }
 
     /// A pid the model has not seen — or has seen under an older generation — is registered before its event

@@ -24,6 +24,8 @@ class MissionControl {
     /// What the overlay last showed, and when it was looked at.
     private static var observed = MissionControlState.inactive
     private static var lastLookAt = 0.0
+    private static var latestObservationAt = 0.0
+    private static var selection = (episode: UInt64(0), isVisible: false)
     /// A surface came or went since the last look began, so `observed` may be behind the screen. True at
     /// launch, so the first question is answered by a look rather than by the initial value.
     private static var changesSinceLook = true
@@ -45,7 +47,29 @@ class MissionControl {
         if needsFreshLook() { look() }
         lock.lock()
         defer { lock.unlock() }
-        return observed == .inactive ? announced : observed
+        return cachedState
+    }
+
+    /// Last observed window overview, even after it closed. Reading it never asks the WindowServer to
+    /// refresh. The shield and the Dock may both report the same overview.
+    static func selectionSnapshot() -> (episode: UInt64, isVisible: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return selection
+    }
+
+    private static var cachedState: MissionControlState { observed == .inactive ? announced : observed }
+
+    private static func updateSelection() -> Bool {
+        let visible = cachedState == .showAllWindows || cachedState == .showFrontWindows
+        let ended = selection.isVisible && !visible
+        if visible && !selection.isVisible { selection.episode += 1 }
+        selection.isVisible = visible
+        return ended
+    }
+
+    private static func publishSelectionEnd(_ ended: Bool) {
+        if ended { DispatchQueue.main.async { AttentionEngine.windowOverviewEnded() } }
     }
 
     /// The Dock announced a gesture. Recorded whatever the overlay says, so the two never disagree about
@@ -54,7 +78,10 @@ class MissionControl {
         lock.lock()
         let changed = announced != state
         announced = state
+        if changed { latestObservationAt = ProcessInfo.processInfo.systemUptime }
+        let ended = updateSelection()
         lock.unlock()
+        publishSelectionEnd(ended)
         if changed { Logger.info { "missionControl announced \(state.rawValue)" } }
     }
 
@@ -89,13 +116,23 @@ class MissionControl {
     private static func look() {
         lock.lock()
         changesSinceLook = false
+        let startedAt = ProcessInfo.processInfo.systemUptime
         lock.unlock()
         let state = overlayState()
         lock.lock()
+        // Another scan or a Dock announcement can arrive during the read. An older snapshot finishing
+        // last must not reopen an overview the newer observation already saw close.
+        guard startedAt >= latestObservationAt else {
+            lock.unlock()
+            return
+        }
         let changed = observed != state
         observed = state
+        let ended = updateSelection()
+        latestObservationAt = startedAt
         lastLookAt = ProcessInfo.processInfo.systemUptime
         lock.unlock()
+        publishSelectionEnd(ended)
         if changed { Logger.info { "missionControl observed \(state.rawValue)" } }
     }
 

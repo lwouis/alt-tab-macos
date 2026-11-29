@@ -57,6 +57,33 @@ final class AttentionDriverTests: XCTestCase {
 
     /// Repeated activations while the first bounded call is still in flight share that call. Besides saving
     /// IPC, this leaves one unambiguous issue sequence for the answer to consume.
+    func testBusyFirstObservationCanRecoverWithoutAnotherActivation() {
+        var driver = AttentionDriver()
+        let process = ProcessGeneration(pid: pid, generation: 1)
+        let activation = driver.decide(.appActivated(pid: pid, now: 0), context: context())
+        XCTAssertEqual(activation.readPid, pid)
+        XCTAssertTrue(driver.shouldRetryFirstRead(process))
+        let recovered = driver.decide(.axFocusedWindowRead(pid: pid, wid: 2, viaActivationRead: true), context: context())
+        XCTAssertEqual(recovered.wid, 2)
+        XCTAssertFalse(driver.shouldRetryFirstRead(process))
+    }
+
+    func testFirstObservationStopsRetryingWhenSuperseded() throws {
+        let process = ProcessGeneration(pid: pid, generation: 1)
+        var driver = AttentionDriver()
+        activated(&driver, pid)
+        var offered = driver
+        _ = try XCTUnwrap(offered.offerSemantic(pid: pid, wid: 2, context: context()))
+        XCTAssertFalse(offered.shouldRetryFirstRead(process))
+        activated(&driver, otherPid)
+        XCTAssertFalse(driver.shouldRetryFirstRead(process))
+        activated(&driver, pid)
+        XCTAssertFalse(driver.shouldRetryFirstRead(process))
+        let fresh = driver.decide(.axFocusedWindowReadFailed(pid: pid), context: context())
+        XCTAssertEqual(fresh.readPid, pid)
+        XCTAssertTrue(driver.shouldRetryFirstRead(process))
+    }
+
     func testRepeatedFactlessActivationDoesNotDuplicateTheRead() {
         var driver = AttentionDriver()
         let first = driver.decide(.appActivated(pid: pid, now: 0), context: context())
@@ -99,32 +126,19 @@ final class AttentionDriverTests: XCTestCase {
         XCTAssertEqual(outcome.reason, "recorded")
     }
 
-    /// ...and activating that app later lands on the window it named, with no read needed.
-    func testTheRecordedFactIsWhatTheNextActivationLandsOn() {
-        var driver = AttentionDriver()
-        activated(&driver, pid)
-        _ = driver.decide(.axFocusedWindowRead(pid: otherPid, wid: 9, viaActivationRead: false),
-            context: context())
-        let outcome = driver.decide(.appActivated(pid: otherPid, now: 1),
-            context: context())
-        XCTAssertEqual(outcome.wid, 9)
-        XCTAssertEqual(outcome.reason, "front")
-        XCTAssertNil(outcome.readPid)
-    }
-
-    /// The model keeps the wid the app actually named, not only the tab representative that existed then.
-    /// On a later activation the current group mapping is applied, so regrouping cannot stale the cache.
-    func testCachedFactUsesTheCurrentRepresentative() {
+    func testReactivationConfirmsTheWindowUsingItsCurrentRepresentative() {
         var driver = AttentionDriver()
         activated(&driver, pid)
         _ = driver.decide(.axFocusedWindowRead(pid: pid, wid: 8, viaActivationRead: true),
             context: context(representatives: [8: 3]))
         activated(&driver, otherPid)
-        let outcome = driver.decide(.appActivated(pid: pid, now: 2),
-            context: context(representatives: [8: 4]))
-        XCTAssertEqual(outcome.wid, 4)
-        XCTAssertEqual(outcome.observedWid, 8)
-        XCTAssertNil(outcome.readPid)
+        let regrouped = context(representatives: [8: 4])
+        let activation = driver.decide(.appActivated(pid: pid, now: 2), context: regrouped)
+        XCTAssertNil(activation.wid)
+        XCTAssertEqual(activation.readPid, pid)
+        let answer = driver.decide(.axFocusedWindowRead(pid: pid, wid: 8, viaActivationRead: true), context: regrouped)
+        XCTAssertEqual(answer.wid, 4)
+        XCTAssertEqual(answer.observedWid, 8)
     }
 
     /// The click names both levels at once, so it fronts a window of an app that has not activated yet. This
@@ -135,6 +149,9 @@ final class AttentionDriverTests: XCTestCase {
         let outcome = driver.decideDirected(pid: otherPid, wid: 9,
             context: context())
         XCTAssertEqual(outcome.wid, 9)
+        let activation = driver.decide(.appActivated(pid: otherPid, now: 1), context: context())
+        XCTAssertNil(activation.wid)
+        XCTAssertNil(activation.readPid)
     }
 
     /// #6055: AltTab's own switch names nothing. When the focus did not take, no activation follows, and the
@@ -221,6 +238,269 @@ final class AttentionDriverTests: XCTestCase {
         let late = driver.decide(.axFocusedWindowRead(pid: pid, wid: 1, viaActivationRead: true), context: context())
         XCTAssertEqual(late.reason, "ignored.staleSequence")
         XCTAssertEqual(driver.attention.visibleFront?.wid, 3)
+    }
+
+    func testActivationReadFromAnEarlierVisitAsksAgain() {
+        for failed in [false, true] {
+            var driver = AttentionDriver()
+            activated(&driver, pid)
+            activated(&driver, otherPid)
+            activated(&driver, pid)
+            let old: ReducerInput = failed ? .axFocusedWindowReadFailed(pid: pid)
+                : .axFocusedWindowRead(pid: pid, wid: 1, viaActivationRead: true)
+            let retry = driver.decide(old, context: context())
+            XCTAssertNil(retry.wid)
+            XCTAssertEqual(retry.readPid, pid)
+            let fresh = driver.decide(.axFocusedWindowRead(pid: pid, wid: 2, viaActivationRead: true), context: context())
+            XCTAssertEqual(fresh.wid, 2)
+        }
+    }
+
+    func testWindowOfferedBeforeActivationBeatsFallbackInEitherDeliveryOrder() throws {
+        for answerFirst in [false, true] {
+            var driver = AttentionDriver()
+            _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+            _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+            let offer = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: context()))
+            let activated = driver.decide(.appActivated(pid: pid, now: 1), context: context())
+            XCTAssertNil(activated.readPid)
+            XCTAssertNil(activated.wid)
+            let read = ReducerInput.axFocusedWindowRead(pid: pid, wid: 1, viaActivationRead: true)
+            if answerFirst { XCTAssertNil(driver.decide(read, context: context()).wid) }
+            XCTAssertEqual(driver.decideSemantic(offer, context: context()).wid, 2)
+            if !answerFirst { XCTAssertNil(driver.decide(read, context: context()).wid) }
+            XCTAssertEqual(driver.attention.visibleFront?.wid, 2)
+        }
+    }
+
+    func testPostFocusAnswerBeforeActivationSupersedesTheSettlingNotification() throws {
+        for readWindow: CGWindowID in [1, 2] {
+            var driver = AttentionDriver()
+            _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+            _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+            let settling = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 1, context: context()))
+            let read = driver.decide(.axFocusedWindowRead(pid: pid, wid: readWindow, viaActivationRead: false), context: context())
+            XCTAssertNil(read.wid)
+            let activation = driver.decide(.appActivated(pid: pid, now: 1), context: context())
+            let delayed = driver.decideSemantic(settling, context: context())
+            XCTAssertEqual(activation.wid, readWindow)
+            XCTAssertNil(activation.readPid)
+            XCTAssertNil(delayed.wid)
+            XCTAssertEqual(driver.attention.visibleFront?.wid, readWindow)
+        }
+    }
+
+    func testAnInFlightReadCannotBeatAnOfferedWindow() throws {
+        for readFirst in [false, true] {
+            var driver = AttentionDriver()
+            activated(&driver, otherPid)
+            let activation = driver.decide(.appActivated(pid: pid, now: 1), context: context())
+            XCTAssertEqual(activation.readPid, pid)
+            let offer = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: context()))
+            let read = ReducerInput.axFocusedWindowRead(pid: pid, wid: 1, viaActivationRead: true)
+            if readFirst { XCTAssertNil(driver.decide(read, context: context()).wid) }
+            XCTAssertEqual(driver.decideSemantic(offer, context: context()).wid, 2)
+            if !readFirst { XCTAssertNil(driver.decide(read, context: context()).wid) }
+            XCTAssertEqual(driver.attention.visibleFront?.wid, 2)
+        }
+    }
+
+    func testAWindowOfferedDuringAnEarlierVisitCannotConfirmTheNextOne() throws {
+        var driver = AttentionDriver()
+        activated(&driver, pid)
+        let old = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 1, context: context()))
+        activated(&driver, otherPid)
+        activated(&driver, pid)
+        XCTAssertNil(driver.decideSemantic(old, context: context()).wid)
+        XCTAssertNil(driver.attention.visibleFront)
+    }
+
+    func testAnOfferThatSettlesInTheBackgroundUpdatesTheNextOrdinaryVisit() throws {
+        var driver = AttentionDriver()
+        _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+        let offer = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: context()))
+        _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+        let background = driver.decideSemantic(offer, context: context())
+        XCTAssertEqual(background.reason, "recorded")
+        XCTAssertNil(background.wid)
+        let returned = driver.decide(.appActivated(pid: pid, now: 1), context: context())
+        XCTAssertEqual(returned.wid, 2)
+        XCTAssertNil(returned.readPid)
+    }
+
+    func testKnownApplicationsCanAlternateWithoutWindowReads() {
+        var driver = AttentionDriver()
+        _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+        _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+        for index in 0..<100 {
+            let (app, window): (pid_t, CGWindowID) = index.isMultiple(of: 2) ? (pid, 1) : (otherPid, 9)
+            let activation = driver.decide(.appActivated(pid: app, now: Double(index)), context: context())
+            XCTAssertEqual(activation.wid, window)
+            XCTAssertNil(activation.readPid)
+        }
+    }
+
+    func testAnObservedOverviewOrAnInvisibleSpaceRequiresWindowEvidence() {
+        for afterOverview in [false, true] {
+            var driver = AttentionDriver()
+            var observations = context()
+            observations.onOtherSpace = { !afterOverview && $0 == 1 }
+            observations.selectionSnapshot = { (afterOverview ? 1 : 0, false) }
+            _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+            _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+            let activation = driver.decide(.appActivated(pid: pid, now: 1), context: observations)
+            XCTAssertNil(activation.wid)
+            XCTAssertEqual(activation.readPid, pid)
+            let answer = driver.decide(.axFocusedWindowRead(pid: pid, wid: 2, viaActivationRead: true), context: observations)
+            XCTAssertEqual(answer.wid, 2)
+        }
+    }
+
+    func testSwitchToAnActualOtherSpaceVerifiesTheWindowWhenThatSpaceBecomesVisible() {
+        var driver = AttentionDriver()
+        var observations = context()
+        observations.onOtherSpace = { $0 == 1 }
+        _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+        _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+        XCTAssertEqual(driver.decide(.appActivated(pid: pid, now: 1), context: observations).readPid, pid)
+        let read = ReducerInput.axFocusedWindowRead(pid: pid, wid: 1, viaActivationRead: true)
+        XCTAssertNil(driver.decide(read, context: observations).wid)
+        XCTAssertNil(driver.spacesUpdated(context: observations))
+        XCTAssertEqual(driver.spacesUpdated(context: context()), pid)
+        XCTAssertEqual(driver.decide(read, context: context()).wid, 1)
+        XCTAssertNil(driver.spacesUpdated(context: context()))
+    }
+
+    func testSelectionReportedAfterDismissalNeedsNoFallbackCall() throws {
+        var driver = AttentionDriver()
+        var open = context()
+        open.selectionSnapshot = { (1, true) }
+        _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+        _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+        XCTAssertNil(driver.decide(.appActivated(pid: pid, now: 1), context: open).readPid)
+        XCTAssertNil(driver.overviewEnded(context: open).readPid)
+        XCTAssertEqual(driver.overviewEnded(context: context()).readPid, pid)
+        let selected = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: context()))
+        XCTAssertEqual(driver.decideSemantic(selected, context: context()).wid, 2)
+        XCTAssertFalse(driver.shouldSendScheduledRead(selected.process))
+    }
+
+    func testDismissalCommitsTheLastSettledOnSpaceWindowBeforeTheQuickReturn() throws {
+        var driver = AttentionDriver()
+        var open = context()
+        open.selectionSnapshot = { (1, true) }
+        _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+        _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+        XCTAssertNil(driver.decide(.appActivated(pid: pid, now: 1), context: open).wid)
+        for wid: CGWindowID in [1, 3, 2] {
+            let offer = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: wid, context: open))
+            XCTAssertNil(driver.decideSemantic(offer, context: open).wid)
+        }
+        let dismissed = driver.overviewEnded(context: context())
+        XCTAssertEqual(dismissed.wid, 2)
+        XCTAssertNil(dismissed.readPid)
+        activated(&driver, otherPid)
+        XCTAssertEqual(driver.attention.lastAttendedWindow(pid)?.wid, 2)
+    }
+
+    func testCachedWindowReportedDuringOverviewCannotDisplaceTheWindowWeLeft() throws {
+        for settlesAfterDismissal in [true, false] {
+            var driver = AttentionDriver()
+            var open = context()
+            open.selectionSnapshot = { (1, true) }
+            _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+            _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+            XCTAssertNil(driver.decide(.appActivated(pid: pid, now: 1), context: open).wid)
+            let echo = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 1, context: open))
+            if settlesAfterDismissal { XCTAssertNil(driver.overviewEnded(context: context()).readPid) }
+            let ignored = driver.decideSemantic(echo, context: settlesAfterDismissal ? context() : open)
+            XCTAssertNil(ignored.wid)
+            XCTAssertEqual(ignored.readPid, settlesAfterDismissal ? pid : nil)
+            if !settlesAfterDismissal { XCTAssertEqual(driver.overviewEnded(context: context()).readPid, pid) }
+            let selected = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: context()))
+            XCTAssertEqual(driver.decideSemantic(selected, context: context()).wid, 2)
+        }
+    }
+
+    func testOverviewEchoReceivedBeforeActivationCannotConfirmTheDismissedOverview() throws {
+        var driver = AttentionDriver()
+        var open = context()
+        open.selectionSnapshot = { (1, true) }
+        var closed = context()
+        closed.selectionSnapshot = { (1, false) }
+        _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+        _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+        let echo = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 1, context: open))
+        _ = driver.overviewEnded(context: closed)
+        XCTAssertNil(driver.decide(.appActivated(pid: pid, now: 1), context: closed).wid)
+        let rejected = driver.decideSemantic(echo, context: closed)
+        XCTAssertNil(rejected.wid)
+        XCTAssertEqual(rejected.readPid, pid)
+        XCTAssertEqual(driver.previousWindowWhileConfirming?.wid, 9)
+        let picked = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: closed))
+        XCTAssertEqual(driver.decideSemantic(picked, context: closed).wid, 2)
+    }
+
+    func testCancellingAnOverviewKeepsTheBackgroundAppsOwnAnswer() throws {
+        for settlesWhileOpen in [true, false] {
+            var driver = AttentionDriver()
+            var ctx = context()
+            var visible = true
+            ctx.selectionSnapshot = { (1, visible) }
+            _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+            _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+            let offer = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: ctx))
+            if settlesWhileOpen { XCTAssertNil(driver.decideSemantic(offer, context: ctx).wid) }
+            visible = false
+            XCTAssertNil(driver.overviewEnded(context: ctx).wid)
+            if !settlesWhileOpen { XCTAssertNil(driver.decideSemantic(offer, context: ctx).wid) }
+            XCTAssertEqual(driver.attention.visibleFront?.wid, 9)
+            XCTAssertEqual(driver.attention.lastAttendedWindow(pid)?.wid, 2)
+            let later = driver.decide(.appActivated(pid: pid, now: 2), context: ctx)
+            XCTAssertNil(later.wid)
+            XCTAssertEqual(later.readPid, pid)
+        }
+    }
+
+    func testWindowDestroyedDuringAnOverviewCannotConfirmTheActivation() throws {
+        var driver = AttentionDriver()
+        var ctx = context()
+        var visible = true
+        ctx.selectionSnapshot = { (1, visible) }
+        _ = driver.decideDirected(pid: otherPid, wid: 9, context: ctx)
+        let offer = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: ctx))
+        XCTAssertNil(driver.decideSemantic(offer, context: ctx).wid)
+        _ = driver.decide(.windowDestroyed(wid: 2), context: ctx)
+        XCTAssertNil(driver.decide(.appActivated(pid: pid, now: 1), context: ctx).wid)
+        visible = false
+        let dismissed = driver.overviewEnded(context: ctx)
+        XCTAssertNil(dismissed.wid)
+        XCTAssertEqual(dismissed.readPid, pid)
+    }
+
+    func testDeferredReadForAnEarlierVisitIsDroppedBeforeCallingTheApp() {
+        var driver = AttentionDriver()
+        var changed = context()
+        changed.onOtherSpace = { $0 == 1 }
+        _ = driver.decideDirected(pid: pid, wid: 1, context: context())
+        _ = driver.decideDirected(pid: otherPid, wid: 9, context: context())
+        XCTAssertEqual(driver.decide(.appActivated(pid: pid, now: 0), context: changed).readPid, pid)
+        activated(&driver, otherPid)
+        XCTAssertNil(driver.decide(.appActivated(pid: pid, now: 1), context: changed).readPid)
+        let process = ProcessGeneration(pid: pid, generation: 1)
+        XCTAssertFalse(driver.shouldSendScheduledRead(process))
+        XCTAssertEqual(driver.decide(.axFocusedWindowReadFailed(pid: pid), context: changed).readPid, pid)
+        XCTAssertTrue(driver.shouldSendScheduledRead(process))
+    }
+
+    func testAnUnrepresentableOfferReleasesItsClaimOnConfirmation() throws {
+        var driver = AttentionDriver()
+        let offer = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 1, context: context()))
+        XCTAssertNil(driver.decide(.appActivated(pid: pid, now: 1), context: context()).readPid)
+        XCTAssertEqual(driver.readAfterUnrepresentedOffer(offer, context: context()), pid)
+        XCTAssertNil(driver.readAfterUnrepresentedOffer(offer, context: context()))
+        _ = driver.decide(.axFocusedWindowReadFailed(pid: pid), context: context())
+        XCTAssertEqual(driver.decide(.appActivated(pid: pid, now: 2), context: context()).readPid, pid)
     }
 
     /// A failed factless read is forgotten, and once the app later supplies a fact its next activation does

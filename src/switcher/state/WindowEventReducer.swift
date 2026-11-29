@@ -898,11 +898,8 @@ enum WindowEventReducer {
         state.windows.filter { $0.spaceIds.contains { state.visibleSpaces.contains($0) } }.compactMap { $0.wid }
     }
 
-    /// An app became frontmost (NSWorkspace — no WS equivalent). It names an app and nothing else: the 808s
-    /// macOS emits alongside it fire once per on-Space window, which is a set rather than an answer, so which
-    /// window the user landed on can only come from the app. `AttentionModel` reuses that app's last answer,
-    /// or requests one bounded `kAXFocusedWindow` read when it has no answer yet — unless an answer is
-    /// already on its way because AltTab asked this app for the switch, and then it waits for that one.
+    /// A process activation orders a windowless entry directly. For real windows, AttentionModel
+    /// reconciles the app's reported focused window with the incoming observations.
     private static func appActivated(_ state: inout TrackedWindowState, pid: pid_t) -> [ReducerEffect] {
         state.frontmostPid = pid
         guard let changed = state.noteWindowlessFocus(pid, at: state.now) else { return [] }
