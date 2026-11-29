@@ -20,6 +20,9 @@ let package = Package(
             ],
             publicHeadersPath: "include",
             cSettings: [
+                // With full LTO the final Intel link sees the original UTF-16 literals. Xcode 27's
+                // intermediate package object otherwise folds distinct update messages together (#6184).
+                .unsafeFlags(["-flto=full"]),
                 // internal/ holds the ~100 private headers (public ones are in include/Sparkle/
                 // via publicHeadersPath). Lets .m files use `#import "Foo.h"` for private headers.
                 .headerSearchPath("internal"),

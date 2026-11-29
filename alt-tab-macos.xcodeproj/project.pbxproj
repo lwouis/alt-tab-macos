@@ -2180,6 +2180,8 @@
 				"$(SRCROOT)/vendor/Sparkle/Helpers/Updater.app/Contents/Info.plist",
 				"$(SRCROOT)/vendor/Sparkle/Helpers/Autoupdate",
 				"$(BUILT_PRODUCTS_DIR)/Sparkle_Sparkle.bundle",
+				"$(BUILT_PRODUCTS_DIR)/$(FRAMEWORKS_FOLDER_PATH)/Sparkle.framework/Versions/A/Sparkle",
+				"$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Sparkle_Sparkle.bundle",
 			);
 			name = "Copy Sparkle Helpers";
 			outputFileListPaths = (
