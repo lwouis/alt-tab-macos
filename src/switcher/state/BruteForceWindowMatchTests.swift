@@ -13,6 +13,17 @@ final class BruteForceWindowMatchTests: XCTestCase {
     private static let targetWid: CGWindowID = 42637 // hodeinavarro's failing Finder window
     private static let otherWid: CGWindowID = 99999
 
+    func testPublishedWindowsStopReadingIdsAtTheLastMatchAndKeepTheFirstElement() {
+        let ids: [CGWindowID?] = [nil, 8, 1, 1, 3, 5]
+        var reads = [Int]()
+        let matches = WindowAcquisitionPolicy.matchPublished(Array(ids.indices), requested: [1, 3]) { index in
+            reads.append(index)
+            return ids[index]
+        }
+        XCTAssertEqual(matches, [1: 2, 3: 4])
+        XCTAssertEqual(reads, [0, 1, 2, 3, 4])
+    }
+
     // MARK: - A. The root window element is accepted
 
     func testAcceptsAxWindowRootForTargetWid() {

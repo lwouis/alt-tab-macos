@@ -104,9 +104,8 @@ enum WindowAdmissionResolver {
     static let minimumHeight: CGFloat = 50
     static let normalLevel: CGWindowLevel = 0
 
-    /// Whether ordinary discovery should pay the AX acquisition cost. Level zero is a cheap positive hint,
-    /// never a rejection: a substantial non-zero-level surface is inspected too, and exact attention bypasses
-    /// this optimization entirely.
+    /// Root surfaces whose level or size warrants discovery. Callers can also observe them for physical
+    /// changes, and exact attention bypasses this size check.
     static func shouldAcquireSemantics(_ physical: PhysicalSurface) -> Bool {
         physical.wid != 0 && physical.parentWid == 0 &&
             (physical.level == normalLevel || physical.isSubstantial)

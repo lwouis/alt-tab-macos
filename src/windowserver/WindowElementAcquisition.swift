@@ -34,15 +34,8 @@ enum WindowElementAcquisition {
         guard !wids.isEmpty else { return [:] }
         let app = AXUIElementCreateApplication(pid)
         let published = AXUIElement.onCorrectThread(pid: pid) { (try? app.windowsIncludingKeyAndMain()) ?? [] }
-        var found = [CGWindowID: AXUIElement]()
-        found.reserveCapacity(wids.count)
-        for element in published {
-            // First wins, like the brute-force merge below. `published` is ordered `kAXWindows` first, so an
-            // app that names one wid twice with two different elements keeps its canonical window-list one
-            // over the `kAXFocusedWindow` / `kAXMainWindow` ivar read.
-            guard let wid = try? element.cgWindowId(), wids.contains(wid), found[wid] == nil else { continue }
-            found[wid] = element
-        }
+        var found = WindowAcquisitionPolicy.matchPublished(published, requested: wids) { try? $0.cgWindowId() }
+        guard found.count < wids.count else { return found }
         guard route == .otherSpaceViaBruteForce, pid != AXUIElement.currentProcessPid else { return found }
         let missing = wids.subtracting(Set(found.keys))
         found.merge(AXUIElement.windowsByBruteForce(pid, missing)) { current, _ in current }

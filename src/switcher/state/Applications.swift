@@ -255,6 +255,8 @@ class Applications {
                             Windows.byWindowId[raw.wid]?.admissionEvidence == .attention else { continue }
                     WindowServerEvents.subscribe(raw.wid)
                     guard let app = findOrCreate(raw.pid) else { continue }
+                    // Below the normal level even a main window is ineligible. Keep observing it in case it rises.
+                    guard physical.level >= WindowAdmissionResolver.normalLevel else { continue }
                     // tracked windows AX has described stay fresh via the WS event stream
                     // (geometry/min/fullscreen) + reviewExistingWindows (title/tabs); discovery only ACQUIRES
                     // genuinely-new windows, and ones only attention vouched for (`applyDiscoveredChain`).
