@@ -491,7 +491,7 @@ struct TrackedWindowState: Equatable {
         /// joined another Space first, which is what a fullscreen transition looks like. Only the Space it is
         /// leaving tells them apart.
         var untrackedJoinedSpace = [CGWindowID: UInt64]()
-        /// Per Space, the most recent JOIN and LEAVE — the raw material of the handover edge. Two tables rather
+        /// Per Space, the most recent unpaired JOIN and LEAVE — the raw material of the handover edge. Two tables rather
         /// than one because the halves race: whichever lands first waits here for the other, so the pairing is
         /// order-independent by construction (the `HandoverOrder` fuzz axis keeps both directions honest).
         /// Keyed by Space, because that is what makes the two events one event: a window took another's PLACE.

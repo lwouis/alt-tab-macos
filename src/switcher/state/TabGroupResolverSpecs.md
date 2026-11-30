@@ -280,12 +280,14 @@ names the SPACE left, which identifies a WINDOW only where one window owns a Spa
 everywhere else. Two windowed windows of one app SHARE a Space, and Terminal stacks them at the same frame
 with the same title, so every Space-based test is true of both at once. The handover names a wid.
 
-Recorded by `WindowEventReducer.recordHandover` from whichever half lands first (the delivery order of two
-WindowServer datagrams is not pinned — see the `HandoverOrder` fuzz axis), and deliberately narrow: both wids
-tracked and of the same app, not during a Space transition, within the pairing window. A wrong edge would
-hide a real window, which is the expensive direction. The cost of "both tracked" is that a MINTED switch
-(Finder's brand-new wid, no create event) records no edge — that case keeps its own machinery in
-`pendingGroupInheritance`, and rec26 measured the REUSED switch as the normal one.
+`WindowEventReducer.recordHandover` pairs a join and a leave in either delivery order on the same Space,
+within `recentPairingWindow` and outside a Space transition. Both events are consumed once a pair is
+recorded. Opening another Finder window immediately after opening a tab must preserve the original group,
+including when the new window receives focus before the previous tab's visibility hold expires.
+Likewise, another window leaving just after the switch must preserve which tab the incoming tab replaced.
+While discovery is pending, that later departure also preserves the original group's membership.
+When both windows are tracked, their process IDs must match. When only one is tracked, discovery of the
+other confirms its process ID before applying the edge.
 
 Written RED before the change, so "it worked" had a definition that predated it:
 
