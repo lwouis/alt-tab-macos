@@ -17,6 +17,7 @@ the resulting actions.
 - **Missing events**: when an expected event is dropped, the machine recovers where it safely can
   ("save the day") and otherwise degrades predictably ("can not save the day").
 - **Out-of-order events** are tolerated.
+- Each registered Tab pressed under one uninterrupted Option hold advances the same selection, even if the modifier release reaches the main thread before the remaining hotkeys. The gesture commits the final window once.
 - In-switcher shortcuts (close window) act on the selection.
 - Release behavior depends on style: `doNothingOnRelease` doesn't focus; the search-on-release path does
   **not** focus the window on release (it enters search instead).
@@ -48,6 +49,10 @@ Mirrors `KeyboardEventsTests.swift` 1:1.
 - **testInputLogSeparatesTwoPairsButKeepsTwoTabsUnderOneHoldTogether** — two complete Option-Tab pairs remain two sessions, while two Tab taps under one held Option remain one session.
 - **testInputLogDoesNotClaimAKeyDownFromBeforeRegistrationChanged** — input observed while a shortcut was unregistered cannot commit a later gesture.
 - **testInputLogDoesNotLetALateKeyDownPoisonTheNextGesture** — a passive-tap key-down that arrives after Carbon claimed it is consumed instead of shifting every later pairing.
+- **testLiveOptionReadCannotOvertakeTheNextPhysicalTab** checks that a newer live modifier reading leaves a registered hold open until its input arrives or the existing missing-event recovery runs.
+- **testNewOptionHoldDoesNotDelayThePreviousRelease** checks the boundary between two distinct holds.
+- **testThreeQueuedTabsUnderOneReleasedOptionCommitOnce** checks a single release arriving with two registered hotkeys still pending.
+- **testSwallowedContinuationExpiresWithoutClaimingTheNextPress** checks that an unreported continuation can expire and a claimed press is recorded even when Carbon arrives first.
 - **testInputLogIgnoresAutoRepeatsSoAHeldTabDoesNotShiftLaterPairs** — a held Tab's OS auto-repeats are not logged (Carbon never reports them), so two pairs delayed after the hold still each pair with their own release.
 - **testInputLogForgetsAKeyDownCarbonNeverReportedSoLaterPairsStayAligned** — a press the passive tap saw but Carbon never reported (another app swallowed it, the front app had hotkeys off, it stopped the screensaver) is forgotten, so the next alt-tab does not pair with its release and close on its own (#6091).
 - **testInputLogOldExpiryCannotForgetAPressAfterRegistrationChanged** — a delayed expiry from the previous registration cannot remove a new press after the log is reset.

@@ -36,8 +36,23 @@ class KeyboardEvents {
     /// this is the only path that beats macOS 26 Game Overlay's hook on `⌘⎋`. Also gates whether
     /// `escapeEventTap` is enabled at all (see `updateEscapeAbsorptionTap`).
     static var anyShortcutUsesEscape = false
+    #if DEBUG
+    private static let traceTab = CommandLine.arguments.contains("--qa-trace-tab")
+
+    private static func traceTabDelivery(_ globalId: Int, down: Bool) {
+        guard traceTab, KeyboardEventsTestable.globalShortcutsIds["nextWindowShortcut"] == globalId else { return }
+        let at = DispatchTime.now().uptimeNanoseconds
+        Logger.debug { "QA-TAB main \(down ? "down" : "up") at=\(at)" }
+    }
+    #endif
 
     private static let inputEventHandler: CGEventTapCallBack = { _, type, cgEvent, _ in
+        #if DEBUG
+        if traceTab, type == .keyDown || type == .keyUp, cgEvent.getIntegerValueField(.keyboardEventKeycode) == kVK_Tab {
+            let at = DispatchTime.now().uptimeNanoseconds
+            Logger.debug { "QA-TAB tap \(type == .keyDown ? "down" : "up") sent=\(cgEvent.timestamp) at=\(at)" }
+        }
+        #endif
         switch type {
         case .flagsChanged:
             let modifiers = NSEvent.ModifierFlags(rawValue: UInt(cgEvent.flags.rawValue))
@@ -96,7 +111,9 @@ class KeyboardEvents {
     /// stall (F-08) is claimed before its key-down is forgotten.
     private static func forgetIfNeverReported(_ keySequence: UInt64) {
         DispatchQueue.main.async {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { ModifierReleaseLog.forgetUnreported(keySequence) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                expireSwitchPress(keySequence)
+            }
         }
     }
 
@@ -237,14 +254,20 @@ class KeyboardEvents {
         // handles or suppresses typing. The Esc tap is cghid + defaultTap (the only way to swallow Esc ahead
         // of macOS 26 Game Overlay, #5585); it is disabled outside a switcher session, keeping the active HID
         // path out of normal typing for #5766.
+        var observed: [CGEventType] = [.flagsChanged, .keyDown]
+        #if DEBUG
+        if traceTab { observed.append(.keyUp) }
+        #endif
         eventTap = CGEvent.createInputTap(control: "keyboard",
             tap: .cgSessionEventTap,
             options: .listenOnly,
-            eventsOfInterest: [CGEventType.flagsChanged, .keyDown]
-                .reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) },
+            eventsOfInterest: observed.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) },
             callback: inputEventHandler)
         guard let eventTap else { StartupRecovery.failed("keyboard"); return }
         addToKeyboardRunLoop(eventTap)
+        #if DEBUG
+        if traceTab { Logger.debug { "QA-TAB ready" } }
+        #endif
         escapeEventTap = CGEvent.createInputTap(control: "escape",
             tap: .cghidEventTap,
             options: .defaultTap,
@@ -268,6 +291,9 @@ class KeyboardEvents {
                 var id = EventHotKeyID()
                 GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
                 let globalId = Int(id.id)
+                #if DEBUG
+                KeyboardEvents.traceTabDelivery(globalId, down: true)
+                #endif
                 handleKeyboardEvent(globalId, .down, nil, nil, false, nil,
                                     KeyboardEvents.claimRecordedRelease(globalId))
                 return noErr
@@ -278,6 +304,9 @@ class KeyboardEvents {
             InstallEventHandler(shortcutEventTarget, { (_: EventHandlerCallRef?, event: EventRef?, _: UnsafeMutableRawPointer?) -> OSStatus in
                 var id = EventHotKeyID()
                 GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+                #if DEBUG
+                KeyboardEvents.traceTabDelivery(Int(id.id), down: false)
+                #endif
                 handleKeyboardEvent(Int(id.id), .up, nil, nil, false)
                 return noErr
             }, eventTypes.count, &eventTypes, nil, &hotKeyReleasedEventHandler)

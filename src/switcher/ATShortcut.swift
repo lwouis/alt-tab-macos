@@ -67,7 +67,7 @@ class ATShortcut {
             }
             if triggerPhase == .up, let session, index == nil || index == session.shortcutIndex,
                !session.forceDoNothingOnRelease, Preferences.effectiveShortcutStyle(session.shortcutIndex) == .focusOnRelease {
-                return true
+                return !deferHoldRelease(session, confirmed: true)
             }
         }
         if scope == .local {
@@ -82,6 +82,11 @@ class ATShortcut {
         Logger.debug { self.id }
         ATShortcut.lastEventIsARepeat = isARepeat
         ShortcutActions.execute(id)
+    }
+
+    private func deferHoldRelease(_ session: SwitcherSession, confirmed: Bool) -> Bool {
+        session.pendingReleaseKeyDown = ModifierReleaseLog.pressAwaitedByRelease(shortcut.carbonModifierFlags.cleaned(), confirmed: confirmed)
+        return session.pendingReleaseKeyDown != nil
     }
 
     /// keyboard events can be unreliable. They can arrive in the wrong order, or may never arrive
@@ -105,7 +110,7 @@ class ATShortcut {
         // Up now, OR the passive input log paired this Carbon hotkey with a physical release. The second
         // reading survives either main-runloop drain order and cannot mistake a later held modifier for this
         // gesture's state.
-        guard isUpNow || recordedHoldRelease else { return }
+        guard isUpNow || recordedHoldRelease, !deferHoldRelease(session, confirmed: recordedHoldRelease) else { return }
         if !isUpNow {
             Logger.debug { "settling \(self.id) on the physical release paired with this hotkey" }
         }

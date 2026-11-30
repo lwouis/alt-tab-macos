@@ -57,6 +57,7 @@ enum ModifierReleaseLog {
     private static var inputs = [Input]()
     // Expiry callbacks outlive registration changes, so sequence identities must not be reused.
     private static var sequence: UInt64 = 0
+    private static var expiredThrough: UInt64 = 0
     private static var claimsAwaitingKeyDown = [Chord: Int]()
     private static var latestModifiers: CarbonModifierFlags = 0
     /// The chords Carbon can report: every registered `nextWindowShortcut`.
@@ -81,7 +82,7 @@ enum ModifierReleaseLog {
         if modifiers == 0 { claimsAwaitingKeyDown.removeAll(keepingCapacity: true) }
     }
 
-    /// Returns the sequence of the recorded key-down, nil when nothing was recorded.
+    /// Identifies the observed press for cleanup after the main loop can process its hotkey.
     @discardableResult
     static func recordKeyDown(_ keyCode: UInt32, _ flags: NSEvent.ModifierFlags, isARepeat: Bool = false) -> UInt64? {
         guard !isARepeat else { return nil }
@@ -89,24 +90,45 @@ enum ModifierReleaseLog {
         lock.lock()
         defer { lock.unlock() }
         guard switchingChords.contains(chord) else { return nil }
-        if let count = claimsAwaitingKeyDown[chord], count > 0 {
-            claimsAwaitingKeyDown[chord] = count == 1 ? nil : count - 1
-            return nil
-        }
+        let count = claimsAwaitingKeyDown[chord] ?? 0
+        if count > 0 { claimsAwaitingKeyDown[chord] = count == 1 ? nil : count - 1 }
         let keySequence = nextSequence()
-        appendLocked(.keyDown(sequence: keySequence, chord: chord, claimed: false))
+        appendLocked(.keyDown(sequence: keySequence, chord: chord, claimed: count > 0))
         return keySequence
     }
 
     /// Drops this key-down if Carbon never claimed it. Its position is not kept as a boundary either: as far
     /// as AltTab's sessions go, that press never happened.
-    static func forgetUnreported(_ keySequence: UInt64) {
+    @discardableResult
+    static func forgetUnreported(_ keySequence: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        expiredThrough = max(expiredThrough, keySequence)
+        let count = inputs.count
         inputs.removeAll { input in
             if case let .keyDown(sequence, _, claimed) = input { return !claimed && sequence == keySequence }
             return false
         }
+        return count != inputs.count
+    }
+
+    /// A later registered press under the same hold must run first. A live modifier read can also run
+    /// ahead of the physical stream. In that case its normal release callback settles the gesture.
+    static func pressAwaitedByRelease(_ required: CarbonModifierFlags, confirmed: Bool) -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard required != 0, let last = inputs.lastIndex(where: {
+            if case .keyDown(_, _, true) = $0 { return true }
+            return false
+        }), case let .keyDown(sequence, lastChord, _) = inputs[last], lastChord.modifiers & required == required else { return nil }
+        for input in inputs.suffix(from: last + 1) {
+            switch input {
+            case let .keyDown(sequence, chord, _): return chord.modifiers & required == required ? sequence : nil
+            case let .flags(_, modifiers) where modifiers & required != required: return nil
+            default: continue
+            }
+        }
+        return !confirmed && sequence > expiredThrough ? sequence : nil
     }
 
     /// Claims the oldest physical key-down matching this Carbon hotkey. A release after a later switch key

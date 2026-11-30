@@ -35,7 +35,7 @@ enum DismissalInput {
 @discardableResult
 func handleKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?, _ keyCode: UInt32?,
                          _ modifiers: NSEvent.ModifierFlags?, _ isARepeat: Bool, _ event: NSEvent? = nil,
-                         _ recordedHoldRelease: Bool = false) -> Bool {
+                         _ recordedHoldRelease: @autoclosure () -> Bool = false) -> Bool {
     // The Escape absorption tap can consume the key before NSEvent dismissal monitors see it.
     if keyCode == UInt32(kVK_Escape) { Day15HardGatePopover.dismissOnEscape() }
     if let event, shouldAbsorbSearchEditingKeyDown(event) {
@@ -48,8 +48,10 @@ func handleKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?, _ ke
         }
     }
     logKeyboardEvent(globalId, shortcutState, keyCode, modifiers, isARepeat)
+    // A queued press still belongs to the previous selection until the release check has seen it.
+    settleLostHoldRelease()
     let someShortcutTriggered = triggerMatchingShortcuts(globalId, shortcutState, keyCode, modifiers,
-                                                          isARepeat, recordedHoldRelease)
+                                                          isARepeat, recordedHoldRelease())
     return someShortcutTriggered
 }
 
@@ -81,6 +83,12 @@ private func settleLostHoldRelease(_ recordedHoldRelease: Bool = false) {
         .settleLostRelease(recordedHoldRelease)
 }
 
+func expireSwitchPress(_ sequence: UInt64) {
+    let unreported = ModifierReleaseLog.forgetUnreported(sequence)
+    guard let session = SwitcherSession.current, session.pendingReleaseKeyDown == sequence else { return }
+    settleLostHoldRelease(unreported)
+}
+
 private func shouldAbsorbSearchEditingKeyDown(_ event: NSEvent?) -> Bool {
     guard let event, event.type == .keyDown, SwitcherSession.isActive, TilesPanel.shared.isKeyWindow, TilesView.isSearchEditing else {
         return false
@@ -91,7 +99,6 @@ private func shouldAbsorbSearchEditingKeyDown(_ event: NSEvent?) -> Bool {
 private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: ShortcutState?, _ keyCode: UInt32?,
                                       _ modifiers: NSEvent.ModifierFlags?, _ isARepeat: Bool,
                                       _ recordedHoldRelease: Bool) -> Bool {
-    settleLostHoldRelease()
     var someShortcutTriggered = false
     for shortcut in ControlsTab.shortcuts.values {
         if shortcut.matches(globalId, shortcutState, keyCode, modifiers) && shortcut.shouldTrigger() {

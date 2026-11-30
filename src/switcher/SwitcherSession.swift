@@ -8,6 +8,8 @@ import Cocoa
 /// `App.hideUi` (destroys).
 final class SwitcherSession {
     static var current: SwitcherSession?
+    /// The physical press whose input or hotkey callback must catch up before release can commit.
+    var pendingReleaseKeyDown: UInt64?
     static var isActive: Bool { current != nil }
     /// The shortcut index of the currently-active session, or 0 when no session is active.
     /// Used by every per-shortcut effective preference read in `Appearance`, `TileView`, etc.
