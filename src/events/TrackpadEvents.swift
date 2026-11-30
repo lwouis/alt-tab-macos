@@ -266,7 +266,7 @@ class TrackpadEvents {
             let session = SwitcherSession.current
             DispatchQueue.main.async { [weak session] in
                 guard let session, SwitcherSession.current === session else { return }
-                CursorEvents.deadZoneInitialPosition = nil
+                CursorEvents.resetDeadzone()
             }
             NavigationSwipeDetector.hasDetected(activeTouches, touchesDownIds)
         }

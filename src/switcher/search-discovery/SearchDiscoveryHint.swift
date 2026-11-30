@@ -24,9 +24,9 @@ final class SearchDiscoveryHint {
     }
     #endif
 
-    var containsMouseLocation: Bool {
+    func contains(_ screenPoint: CGPoint) -> Bool {
         guard displayedSession != nil, let panel, panel.isVisible, panel.alphaValue > 0 else { return false }
-        return panel.frame.contains(NSEvent.mouseLocation)
+        return panel.frame.contains(screenPoint)
     }
 
     var accessibilityGroup: NSView? {

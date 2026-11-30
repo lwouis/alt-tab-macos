@@ -136,6 +136,7 @@ class App: AppCenterApplication {
 
     static func focusTarget() {
         guard SwitcherSession.isActive else { return } // already hidden
+        if Preferences.mouseHoverEnabled { CursorEvents.applyPendingHover() }
         let selectedWindow = Windows.selectedWindow()
         #if DEBUG
         CliServer.recordSelectionCommit(selectedWindow?.cgWindowId)

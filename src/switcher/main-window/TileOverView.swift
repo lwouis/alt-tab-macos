@@ -40,27 +40,29 @@ class TileOverView: FlippedView {
 
     // MARK: - Mouse hover management
 
-    func updateHover() {
+    func updateHover(at screenPoint: CGPoint) {
         guard let scrollView, !scrollView.isCurrentlyScrolling, !TilesView.hasMarkedText(), !ContextMenuEvents.isMenuOpen else { return }
-        let location = convert(TilesPanel.shared.mouseLocationOutsideOfEventStream, from: nil)
-        updateButtonHover(location)
-        let newTarget = SearchDiscoveryHint.shared.containsMouseLocation ? nil : findTarget(location)
+        let location = convert(TilesPanel.shared.convertPoint(fromScreen: screenPoint), from: nil)
+        let newTarget = SearchDiscoveryHint.shared.contains(screenPoint) ? nil : findTarget(location)
         if let target = newTarget ?? previousTarget {
             let statusFrame = target.convert(target.statusIcons.frame, to: superview)
             if statusFrame.contains(location) {
                 target.statusIcons.ensureTooltipsInstalled()
             }
         }
-        guard newTarget !== previousTarget else { return }
+        guard newTarget !== previousTarget else {
+            updateButtonHover(location)
+            return
+        }
         caTransaction {
             if let newTarget {
-                hideWindowControls()
                 newTarget.mouseMoved()
                 showWindowControls(for: newTarget)
             } else {
                 resetHoveredWindow()
             }
             previousTarget = newTarget
+            updateButtonHover(location)
         }
     }
 
@@ -77,16 +79,7 @@ class TileOverView: FlippedView {
     }
 
     private func updateButtonHover(_ location: NSPoint) {
-        var newHoveredButton: TrafficLightButton?
-        if isShowingWindowControls {
-            for button in windowControlButtons where !button.isHidden {
-                let buttonPoint = button.convert(location, from: self)
-                if button.bounds.contains(buttonPoint) {
-                    newHoveredButton = button
-                    break
-                }
-            }
-        }
+        let newHoveredButton = findButton(location)
         guard newHoveredButton !== previousHoveredButton else { return }
         if let old = previousHoveredButton {
             old.isMouseOver = false
@@ -128,6 +121,7 @@ class TileOverView: FlippedView {
         let shouldShow = !Preferences.hideColoredCircles && !Appearance.hideThumbnails
         guard shouldShow, let window = view.window_ else { hideWindowControls(); return }
         isShowingWindowControls = true
+        maximizeButton.showsExitFullscreen = window.isFullscreen
         for button in windowControlButtons { button.window_ = window }
         let thumbnailOrigin = NSPoint(
             x: view.frame.origin.x + view.thumbnail.frame.origin.x,
@@ -143,7 +137,6 @@ class TileOverView: FlippedView {
                 ((button.type == .miniaturize || button.type == .fullscreen) && !window.canBeMinDeminOrFullscreened())
             if button.isHidden != shouldHide {
                 button.isHidden = shouldHide
-                button.needsDisplay = true
             }
             assignIfDifferent(&button.frame.origin, NSPoint(x: thumbnailOrigin.x + xOffset, y: thumbnailOrigin.y + yOffset))
             xOffset += TrafficLightButton.size + TrafficLightButton.spacing
@@ -159,6 +152,7 @@ class TileOverView: FlippedView {
         isShowingWindowControls = false
         if let old = previousHoveredButton {
             old.isMouseOver = false
+            old.needsDisplay = true
             previousHoveredButton = nil
         }
         for button in windowControlButtons {

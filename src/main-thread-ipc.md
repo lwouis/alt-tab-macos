@@ -129,7 +129,7 @@ frame render.
 | Cycle with the keyboard | none by default | no step over 1ms across 25 scripted cycles | clean |
 | Cycle, Preview on | `PreviewPanel` `setFrame` / `order(.below:)` | 1-2ms and 2-6ms on a minority of keystrokes | bounded, and it is the visible work |
 | Type in search | **none** | 8-20ms per keystroke: `Windows.updateSearchQuery`'s `sort()` 1-4ms, `refreshUi` 1-4ms, `updateContents` 3-9ms, AppKit's frame render 3-19ms | the heaviest interaction, but it is layout, not IPC. `CachedUserDefaults` memoises, so no cfprefsd read per keystroke, and search only re-sorts — it does not rebuild the filters |
-| Mouse hover | none | `mouseLocationOutsideOfEventStream` is 0.0002ms mean and 0.0056ms worst over 300 separate runloop turns, so it is a local read, not a cursor query to the WindowServer. Tile hit-testing is a linear scan; `ensureTooltipsInstalled` is latched behind `tooltipsDirty` | clean. Do not "optimise" the location read by threading `cgEvent.location` through — there is nothing to win |
+| Mouse hover | Core Animation can wait for a drawing surface | In a 72-window 4K trace, 94 of 146 movement samples waited for surface synchronization. A second pointer read took microseconds but could return an older position than the delivered event. | Listen passively, reuse the button surfaces and commit their positions when the hovered tile changes. |
 | Scroll | none | the tap callback only filters continuous scroll and runs off-main | clean |
 | Trackpad gesture | `CGEvent.tapEnable` at gesture boundaries | under 1ms | already restricted to boundaries, never per event |
 | Context menu | none | the switcher opens no `NSMenu`; `ContextMenuEvents` only observes other menus' tracking notifications | nothing to audit |

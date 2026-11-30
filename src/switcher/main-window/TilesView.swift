@@ -822,7 +822,7 @@ class TilesDocumentView: FlippedView {
 
     private func dragOperation(_ location: NSPoint) -> NSDragOperation {
         let target = targetView(location)
-        let pastDeadzone = target != nil && (window.map { CursorEvents.isAllowedToReactToPointerMovement($0.convertPoint(toScreen: location)) } ?? false)
+        let pastDeadzone = target != nil && (window.map { CursorEvents.movement.allowsDrag(at: $0.convertPoint(toScreen: location)) } ?? false)
         let decision = DragAndDropResolver.dragOver(
             hasTarget: target != nil,
             pastDeadzone: pastDeadzone,

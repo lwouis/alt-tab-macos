@@ -5,11 +5,16 @@ class TrafficLightButton: NSButton {
     static let size = CGFloat(16)
     static let spacing = CGFloat(8)
     var isMouseOver = false
+    var showsExitFullscreen = false {
+        didSet { if oldValue != showsExitFullscreen { needsDisplay = true } }
+    }
     var type: TrafficLightButtonType!
     var window_: Window?
 
     init(_ type: TrafficLightButtonType, _ tooltip: String) {
         super.init(frame: NSRect(origin: .zero, size: NSSize(width: TrafficLightButton.size, height: TrafficLightButton.size)))
+        // Each button keeps its drawing surface as it moves from one thumbnail to the next.
+        wantsLayer = true
         self.type = type
         target = self
         action = #selector(onClick)
@@ -111,7 +116,7 @@ class TrafficLightButton: NSButton {
         let symbol = NSBezierPath()
         if (type == .fullscreen) {
             var firstPointA, firstPointB, firstPointC, secondPointA, secondPointB, secondPointC: NSPoint!
-            if window_?.isFullscreen ?? false {
+            if showsExitFullscreen {
                 // Defullscreen symbol that the angles of the two triangles are face-to-face
                 firstPointA = NSMakePoint(bounds.width * 0.5, bounds.height * 0.5)
                 firstPointB = NSMakePoint(bounds.width * 0.12, bounds.height * 0.5)
