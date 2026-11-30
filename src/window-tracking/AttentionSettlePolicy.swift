@@ -16,10 +16,10 @@ import CoreGraphics
 /// **Per process, never global.** Two apps answering at once are two independent facts (`AttentionModelSpecs`
 /// — a fact about an app is not a bid for the front), so one app's burst must not delay another's answer.
 struct AttentionSettlePolicy {
-    /// Genuine input keeps the measured 60ms burst collapse. With no recent key or mouse event, a longer
-    /// settle covers the 150ms programmatic raise sequence from A-11 without taxing user navigation.
+    /// App-driven raises arrived 150ms apart in A-11. A document handing focus to a sibling in WL-04
+    /// produced two answers 310ms apart. Only the final window belongs in the user's history.
     static let userSettle: TimeInterval = 0.06
-    static let programmaticSettle: TimeInterval = 0.2
+    static let programmaticSettle: TimeInterval = 0.4
     static let recentInputHorizon: TimeInterval = 0.5
 
     static func settle(recentInputAge: TimeInterval) -> TimeInterval {

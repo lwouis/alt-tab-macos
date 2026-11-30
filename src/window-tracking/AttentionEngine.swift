@@ -144,9 +144,7 @@ class AttentionEngine {
     ///
     /// The last answer is the right one for both cases — the raise ends where it started, a genuine switch
     /// ends on the new window — so waiting for the run to stop is enough, and nothing has to be guessed in
-    /// advance and taken back. A recent hardware event identifies user navigation and keeps the measured
-    /// 60ms wait; answers with no recent key or mouse input use 200ms, covering A-11's 150ms programmatic
-    /// sequence without adding latency to genuine switches.
+    /// advance and taken back. Input recency selects the quiet interval in `AttentionSettlePolicy`.
     ///
     /// A click is NOT debounced: it names its target exactly, and it is the user's own action. Cmd+` reaches
     /// attention only through this same accessibility channel — the tap is silent for it — and is debounced

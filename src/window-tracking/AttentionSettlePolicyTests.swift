@@ -11,19 +11,27 @@ final class AttentionSettlePolicyTests: XCTestCase {
             sequence: IngressSequence(rawValue: sequence))
     }
 
+    private func committedWindows(_ windows: [CGWindowID], spacedBy interval: TimeInterval,
+                                  inputAge: TimeInterval) -> [CGWindowID] {
+        var policy = AttentionSettlePolicy()
+        var scheduled: (deadline: TimeInterval, token: IngressSequence)?
+        var commits = [CGWindowID]()
+        let settle = AttentionSettlePolicy.settle(recentInputAge: inputAge)
+        for (index, wid) in windows.enumerated() {
+            let now = Double(index) * interval
+            if let scheduled, scheduled.deadline <= now, let window = policy.fire(pid: chrome, token: scheduled.token) {
+                commits.append(window.wid)
+            }
+            scheduled = policy.offer(offer(chrome, wid, UInt64(index + 1)), now: now, settle: settle)
+        }
+        if let scheduled, let window = policy.fire(pid: chrome, token: scheduled.token) { commits.append(window.wid) }
+        return commits
+    }
+
     /// **#5974, verbatim.** Chrome raises its four windows 29ms apart while already frontmost, answering
     /// once per window, and ends on the window it started on. One commit, naming the last answer.
     func testARunOfAnswersCommitsOnceWithTheLastWindow() {
-        var policy = AttentionSettlePolicy()
-        var commits = [CGWindowID]()
-        var token = IngressSequence(rawValue: 0)
-        for (i, wid) in [CGWindowID(1), 2, 3, 1].enumerated() {
-            let now = Double(i) * 0.029
-            // the previous deadline fires only if it was not superseded; at 29ms apart none of them is due
-            token = policy.offer(offer(chrome, wid, UInt64(i + 1)), now: now).token
-        }
-        if let result = policy.fire(pid: chrome, token: token) { commits.append(result.wid) }
-        XCTAssertEqual(commits, [1], "the run committed more than its final answer")
+        XCTAssertEqual(committedWindows([1, 2, 3, 1], spacedBy: 0.029, inputAge: 0), [1])
     }
 
     /// The teeth: a timer armed by an answer that was overtaken must commit nothing. Without the unique
@@ -82,13 +90,18 @@ final class AttentionSettlePolicyTests: XCTestCase {
     }
 
     func testAProgrammaticRunSpaced150msApartCommitsOnce() {
-        var policy = AttentionSettlePolicy()
-        var token = IngressSequence(rawValue: 0)
-        for (i, wid) in [CGWindowID(1), 2, 3, 1].enumerated() {
-            let now = Double(i) * 0.15
-            token = policy.offer(offer(chrome, wid, UInt64(i + 1)), now: now,
-                                 settle: AttentionSettlePolicy.programmaticSettle).token
-        }
-        XCTAssertEqual(policy.fire(pid: chrome, token: token)?.wid, 1)
+        XCTAssertEqual(committedWindows([1, 2, 3, 1], spacedBy: 0.15, inputAge: .infinity), [1])
+    }
+
+    func testAnAppRedirectingFocusOnlyCommitsItsDestination() {
+        XCTAssertEqual(committedWindows([1, 2], spacedBy: 0.31, inputAge: .infinity), [2])
+    }
+
+    func testSeparateUserSwitchesKeepBothVisits() {
+        XCTAssertEqual(committedWindows([1, 2], spacedBy: 0.1, inputAge: 0.01), [1, 2])
+    }
+
+    func testSeparateProgrammaticSwitchesKeepBothVisits() {
+        XCTAssertEqual(committedWindows([1, 2], spacedBy: 0.55, inputAge: .infinity), [1, 2])
     }
 }

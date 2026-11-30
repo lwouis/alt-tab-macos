@@ -25,9 +25,10 @@ order** — no other rule looks at runs of events any more.
 - state is per process: one app's burst never delays another app's answer
 - a process exit drops its pending answer, so a reused pid inherits nothing
 
-Recent hardware input uses a 60ms settle, a little over the measured 29ms spacing. With no key or mouse
-event in the last 500ms, the answer is programmatic and settles for 200ms. That collapses A-11's measured
-150ms raise sequence without adding latency to genuine user navigation.
+Recent hardware input uses a 60ms settle, a little over the measured 29ms spacing. When the last key,
+mouse button or scroll event is older than 500ms, the app gets 400ms of quiet after its last answer.
+This groups both the raises 150ms apart in A-11 and the handoff in WL-04, where the destination took
+focus about 310ms after the intermediate window. A user switching twice can still record both visits.
 
 ## Test scenarios
 
@@ -42,6 +43,10 @@ event in the last 500ms, the answer is programmatic and settles for 200ms. That 
 - **testAProcessExitDropsItsPendingAnswer** — and a reused pid inherits nothing.
 - **testRecentInputSelectsTheShortSettle** — input recency chooses latency rather than changing verdicts.
 - **testAProgrammaticRunSpaced150msApartCommitsOnce** — A-11's wider raise still ends on its last answer.
+- **testAnAppRedirectingFocusOnlyCommitsItsDestination** — WL-04's intermediate window never displaces the
+  previous window in the history.
+- **testSeparateUserSwitchesKeepBothVisits** — two keyboard-driven switches 100ms apart each count.
+- **testSeparateProgrammaticSwitchesKeepBothVisits** — two app-driven changes that each settle count separately.
 
 The cross-policy integration case lives in `AttentionDriverTests`:
 `AX(B2) → exact click(B1) → AX timer fires` leaves B1 in front because the delayed AX offer retains its
