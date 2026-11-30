@@ -12,6 +12,10 @@ invariants checked after EVERY step.
 
 ## The architecture the harness rides on
 
+`testPendingTabScanUsesOnlyTheTitlesStillMissingFromItsWindow` reads a three-tab Finder window as
+the two background tabs arrive. A pending scan sees the remaining title after the first arrival and
+an empty request after the second. It can finish without spending another traversal.
+
 Cold-start discovery must not restore an outgoing tab's stale ordered-in bit after a confirmed Space
 removal. The removal can arrive before the per-window order-out subscription exists. The regression
 `testATabBackgroundedBeforeItsDiscoveryLandsJoinsTheGroup` replays the startup handover with and without

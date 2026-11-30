@@ -12,6 +12,7 @@ class Application: NSObject {
     var state: ApplicationState
     var runningApplication: NSRunningApplication
     var axUiElement: AXUIElement?
+    var inactiveTabScans = InactiveTabScanQueue()
     var bundleURL: URL?
     var executableURL: URL?
     var icon: CGImage?

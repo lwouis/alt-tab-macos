@@ -110,6 +110,8 @@ struct TrackedWindow: Equatable {
     /// The last completed AX tab-bar read. `unknown` means no answer was obtained and must never be folded
     /// into `standalone`; the latter is an actual successful read which found no AXTabGroup.
     var tabGroupObservation = TabGroupObservation.unknown
+    /// The latest sibling match can resolve a request before its throttled scan runs.
+    var untrackedTabTitles = [String]()
     /// The last direct Space-membership answer. The displayed `spaceIds` may still be a borrowed tab Space,
     /// so this preserves whether CGS actually answered independently of the derived presentation value.
     var spaceMembershipObservation = SpaceMembershipObservation.unavailable
@@ -1035,10 +1037,8 @@ enum ReducerEffect: Equatable {
     case queryWindowServerState(wids: [CGWindowID])
     /// the same query, after the length of an OS animation (`WindowServerEvents.requeryLater`)
     case queryWindowServerStateLater(wids: [CGWindowID])
-    /// brute-force an app for inactive-tab windows (`Applications.discoverInactiveTabs`). `requesterWid` is
-    /// the window whose AXTabGroup named the missing titles — the scan needs it to reject a candidate that is
-    /// plainly another window's tab (`BruteForceWindowMatch.isPlausibleInactiveTab`).
-    case discoverInactiveTabs(pid: pid_t, untrackedTitles: [String], requesterWid: CGWindowID)
+    /// Schedule a scan for this window's current missing tabs. Another read can complete its group first.
+    case discoverInactiveTabs(requesterWid: CGWindowID)
     /// set `application.focusedWindow`, re-check shortcut disabling, capture the frontmost in background —
     /// the trio every focus-bump site fires
     case applyFocus(CGWindowID)

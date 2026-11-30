@@ -1844,6 +1844,7 @@ enum WindowEventReducer {
         guard let i = state.windowIndex(wid) else { return false }
         let before = state.windows[i].tabCount
         if observation != .unknown { state.windows[i].tabGroupObservation = observation }
+        if observation == .standalone { state.windows[i].untrackedTabTitles = [] }
         if let titles = observation.titles, titles.count > 1 {
             state.windows[i].tabCount = titles.count
         } else if observation == .standalone, state.groups.groupId(of: wid) == nil {
@@ -1874,7 +1875,8 @@ enum WindowEventReducer {
             effects.append(.log("updateState active#\(activeWid ?? 0) nilTitles keptGroup siblings=\(siblings)"))
             return (changed, effects)
         }
-        guard let activeWid, let active = state.window(activeWid) else { return (changed, effects) }
+        guard let activeWid, let index = state.windowIndex(activeWid) else { return (changed, effects) }
+        let active = state.windows[index]
         let pid = active.pid
         // BEFORE the projection, so this read's own token is what the kernel compares against. Recorded on
         // every read that names a tab group, which is how membership accrues: each tab hands out the same
@@ -1895,8 +1897,9 @@ enum WindowEventReducer {
         // list so normal discovery never finds them — that's why a tabbed window shows only its focused tab
         // until you click another. The inactive tab's accessibility element is still reachable, so discover
         // it from there.
+        state.windows[index].untrackedTabTitles = match.untrackedTitles
         if !match.untrackedTitles.isEmpty {
-            effects.append(.discoverInactiveTabs(pid: pid, untrackedTitles: match.untrackedTitles, requesterWid: activeWid))
+            effects.append(.discoverInactiveTabs(requesterWid: activeWid))
         }
         // A group of ONE is not a group. With nothing matched, this window's other tabs simply aren't tracked
         // yet (they're in `untrackedTitles`, being discovered right now), so a self-only membership states

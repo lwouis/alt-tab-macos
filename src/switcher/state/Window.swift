@@ -63,6 +63,7 @@ class Window {
     var dockLabel: String? { get { application.dockLabel } }
     var screenId: ScreenUuid?
     var axUiElement: AXUIElement?
+    lazy var inactiveTabScan = InactiveTabScan()
     /// Behavioral evidence is independent from AX availability. Once exact attention names this destination,
     /// later semantic refreshes may refine it but cannot pretend the interaction did not happen.
     var admissionEvidence: WindowAdmissionEvidence
@@ -737,4 +738,9 @@ class Window {
             }
         }
     }
+}
+
+final class InactiveTabScan {
+    let throttle = Throttler(delayInMs: InactiveTabScanPolicy.retryIntervalMs)
+    var history = InactiveTabScanHistory()
 }

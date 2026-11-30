@@ -39,10 +39,11 @@ that wid from the set, and the traversal stops only when every requested root is
 ## The second rule: WHOSE tab is it? (`isPlausibleInactiveTab`)
 
 The same file also gates the OTHER brute-force scan — `Applications.discoverInactiveTabs`, which hunts an
-app's inactive tabs, since no CGS list holds them. That scan is run for ONE window's missing tab titles and
-matches candidates on TITLE alone, which cannot tell two windows apart at all: two Finder windows browsing
-the same folders each have a tab called "lwouis" (#5785: tab titles are not window titles, and no reliable
-tab→window mapping exists).
+app's inactive tabs, since no CGS list holds them. Each search belongs to one window. A matching title
+locates a candidate. Its off-screen state and position are checked before accepting it for that
+window. Each accepted tab consumes one occurrence of its title. The search walks past tabs that
+belong to another window, even if they have all the requested titles. That other window can
+later discover them from its own cursor. AltTab QA C-15 and C-16 exercise these cases with Finder.
 
 Captured live (2026-08-01): the scan run for window A adopted a tab of window B. Nothing broke
 immediately — a non-representative member is simply hidden — but when the user later switched to that tab it

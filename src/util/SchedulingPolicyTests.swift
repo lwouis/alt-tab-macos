@@ -145,38 +145,37 @@ final class SchedulingPolicyTests: XCTestCase {
 
     // MARK: - C. InactiveTabScanPolicy
 
-    /// The bug, as a rule: an attempt that adopted NOTHING must be retryable. The situation used to be recorded
-    /// before the scan ran and then refused forever, so one fruitless attempt (the app's AX tree not ready yet
-    /// at launch) permanently gave up — measured live as 82 tab reads naming untracked tabs and zero
-    /// adoptions, against 57 in a run whose first attempt happened to land.
-    func testFruitlessScanIsRetriedOnTheSameSituation() {
-        let situation = "lwouis\u{1}lwouis|1"
-        var attempts = 0
-        var recorded: String? = nil
-        for _ in 0..<InactiveTabScanPolicy.maxAttemptsPerSituation {
-            XCTAssertTrue(InactiveTabScanPolicy.shouldScan(recordedSituation: recorded, attempts: attempts,
-                                                           situation: situation))
-            attempts = InactiveTabScanPolicy.attemptsAfterScan(previousAttempts: attempts,
-                sameSituation: recorded == situation, adopted: 0)
-            recorded = situation
+    func testFruitlessScansRetryUntilThreeFullSlices() {
+        var history = InactiveTabScanHistory()
+        let key = InactiveTabScanHistory.Situation(["Sounds"], 1)
+        let slice = AxTraversalPolicy.budgetMs
+        for cursor in 1...3 {
+            XCTAssertEqual(history.next(for: key, availableMs: slice, lowestKnownId: nil)?.budgetMs, slice)
+            history.record(key, adopted: 0, sweptTo: UInt64(cursor), budgetMs: slice)
         }
+        XCTAssertNil(history.next(for: key, availableMs: slice, lowestKnownId: nil))
+        let newTitles = InactiveTabScanHistory.Situation(["Fonts"], 1)
+        let newWindows = InactiveTabScanHistory.Situation(["Sounds"], 2)
+        XCTAssertEqual(history.next(for: newTitles, availableMs: slice, lowestKnownId: nil)?.start, 0)
+        XCTAssertEqual(history.next(for: newWindows, availableMs: slice, lowestKnownId: nil)?.start, 0)
     }
 
-    /// ...but BOUNDED, because a fruitless scan is ordinary rather than an error: Finder destroys a
-    /// backgrounded tab's window, so its AXTabGroup routinely names tabs with no window to find and no number
-    /// of walks will resolve them. Past the cap the app's tree is left alone until something changes.
-    func testFruitlessScansStopAtTheCap() {
-        let situation = "lwouis|1"
-        XCTAssertFalse(InactiveTabScanPolicy.shouldScan(recordedSituation: situation,
-            attempts: InactiveTabScanPolicy.maxAttemptsPerSituation, situation: situation))
-    }
-
-    /// Any change to the app's window set — a tab adopted, opened or closed — moves the titles or the count and
-    /// makes the app eligible again, however exhausted the previous situation was.
-    func testANewSituationIsAlwaysEligible() {
-        XCTAssertTrue(InactiveTabScanPolicy.shouldScan(recordedSituation: "lwouis|1", attempts: 99,
-                                                       situation: "lwouis\u{1}lwouis|2"))
-        XCTAssertTrue(InactiveTabScanPolicy.shouldScan(recordedSituation: nil, attempts: 0, situation: "~|4"))
+    func testAPartialSliceConsumesOnlyItsShareOfTheRetryBudget() {
+        var history = InactiveTabScanHistory()
+        let key = InactiveTabScanHistory.Situation(["Sounds"], 1)
+        let slice = AxTraversalPolicy.budgetMs
+        for cursor in 1...3 {
+            history.record(key, adopted: 0, sweptTo: UInt64(cursor), budgetMs: 20)
+        }
+        for cursor in 4...5 {
+            XCTAssertEqual(history.next(for: key, availableMs: slice, lowestKnownId: nil)?.budgetMs, slice)
+            history.record(key, adopted: 0, sweptTo: UInt64(cursor), budgetMs: slice)
+        }
+        let last = history.next(for: key, availableMs: slice, lowestKnownId: nil)
+        XCTAssertEqual(last?.start, 5)
+        XCTAssertEqual(last?.budgetMs, slice - 60)
+        history.record(key, adopted: 0, sweptTo: 6, budgetMs: slice - 60)
+        XCTAssertNil(history.next(for: key, availableMs: slice, lowestKnownId: nil))
     }
 
     /// **Where the sweep begins is what decided whether it found anything.** The scan walks AXUIElementIDs one
@@ -198,27 +197,68 @@ final class SchedulingPolicyTests: XCTestCase {
         XCTAssertEqual(InactiveTabScanPolicy.scanStart(cursor: 18585, lowestKnownId: 31130), 18585)
     }
 
-    /// A scan that adopted something spends no budget: it made progress, and the situation it leaves is new
-    /// anyway (the window count moved).
-    func testASuccessfulScanSpendsNoBudget() {
-        XCTAssertEqual(InactiveTabScanPolicy.attemptsAfterScan(previousAttempts: 2, sameSituation: true, adopted: 3), 0)
-        XCTAssertEqual(InactiveTabScanPolicy.attemptsAfterScan(previousAttempts: 2, sameSituation: true, adopted: 0), 3)
-        // a fresh situation restarts the budget rather than inheriting the previous one's
-        XCTAssertEqual(InactiveTabScanPolicy.attemptsAfterScan(previousAttempts: 2, sameSituation: false, adopted: 0), 1)
+    func testEachWindowSearchesTheWholeRegionForItsOwnTabs() {
+        let first = InactiveTabScanHistory.Situation(["Sounds", "Fonts"], 1)
+        let same = InactiveTabScanHistory.Situation(["Fonts", "Sounds"], 1)
+        let changed = InactiveTabScanHistory.Situation(["Sounds", "Fonts"], 2)
+        var a = InactiveTabScanHistory()
+        let b = InactiveTabScanHistory()
+        a.record(first, adopted: 0, sweptTo: 21267, budgetMs: 250)
+        XCTAssertEqual(a.next(for: same, availableMs: 250, lowestKnownId: 24000)?.start, 21267)
+        XCTAssertEqual(b.next(for: same, availableMs: 250, lowestKnownId: 24000)?.start, 20000)
+        XCTAssertEqual(a.next(for: changed, availableMs: 250, lowestKnownId: 24000)?.start, 20000)
+        a.record(same, adopted: 2, sweptTo: 22000, budgetMs: 250)
+        XCTAssertEqual(a.next(for: same, availableMs: 250, lowestKnownId: 24000)?.start, 20000)
     }
 
-    /// A candidate the sweep found and the caller handed back — because it is parked on ANOTHER window of the
-    /// same app, so it is that window's tab — rewinds the cursor onto itself instead of being stepped over.
-    /// Two tab groups of one app used to be permanently uncrossable this way: each requester's sweep stopped
-    /// on the other group's tabs, dropped them, and moved the shared cursor past them, so the requester that
-    /// owned them started above them next time (measured live: six tabs collapsing to two).
-    func testACandidateLeftForAnotherWindowIsNotSteppedOver() {
-        XCTAssertEqual(InactiveTabScanPolicy.nextCursor(adopted: 0, deferredId: 21446, sweptTo: 21267), 21267)
-        XCTAssertEqual(InactiveTabScanPolicy.nextCursor(adopted: 0, deferredId: 21200, sweptTo: 21267), 21200)
-        // nothing deferred ⇒ resume where the sweep stopped, as before
-        XCTAssertEqual(InactiveTabScanPolicy.nextCursor(adopted: 0, deferredId: nil, sweptTo: 21267), 21267)
-        // an adoption restarts from the anchor: the window set moved, so the band to sweep did too
-        XCTAssertEqual(InactiveTabScanPolicy.nextCursor(adopted: 2, deferredId: 21200, sweptTo: 21267), 0)
+    func testWrongWindowAndSurplusDuplicatesDoNotFillTheMissingTitles() {
+        var titles = MissingTabTitles(["Sounds", "Sounds", "Fonts"])
+        XCTAssertFalse(titles.consider("Sounds") { false })
+        XCTAssertFalse(titles.consider("Sounds") { true })
+        XCTAssertFalse(titles.consider("Sounds") { true })
+        XCTAssertFalse(titles.consider("Sounds") { XCTFail("extra copy was offered for adoption"); return true })
+        XCTAssertFalse(titles.consider("Other") { XCTFail("unrequested title was offered for adoption"); return true })
+        XCTAssertFalse(titles.consider("Fonts") { false })
+        XCTAssertEqual(titles.adopted, 2)
+        XCTAssertTrue(titles.consider("Fonts") { true })
+        XCTAssertEqual(titles.adopted, 3)
+    }
+
+    func testWindowsShareTheRemainingTimeAndKeepTheirPlaceInTheQueue() {
+        var queue = InactiveTabScanQueue()
+        XCTAssertTrue(queue.offer(10))
+        XCTAssertFalse(queue.offer(20))
+        XCTAssertFalse(queue.offer(30))
+        XCTAssertFalse(queue.offer(20))
+        guard case let .scan(first, initial) = queue.next(nowMs: 100) else { return XCTFail("first window did not run") }
+        XCTAssertEqual(first, 10)
+        XCTAssertEqual(initial, AxTraversalPolicy.budgetMs)
+        queue.spent(40)
+        guard case let .scan(second, remaining) = queue.next(nowMs: 140) else { return XCTFail("second window waited despite available time") }
+        XCTAssertEqual(second, 20)
+        XCTAssertEqual(remaining, initial - 40)
+        queue.spent(remaining + 1)
+        guard case let .wait(delay) = queue.next(nowMs: 351) else { return XCTFail("started work after exhaustion") }
+        XCTAssertEqual(delay, 2.749, accuracy: 0.001)
+        guard case let .scan(third, fresh) = queue.next(nowMs: 3100) else { return XCTFail("lost the waiting window") }
+        XCTAssertEqual(third, 30)
+        XCTAssertEqual(fresh, initial)
+        guard case .idle = queue.next(nowMs: 3150) else { return XCTFail("queue did not drain") }
+        XCTAssertTrue(queue.offer(20))
+    }
+
+    func testPartialTabBudgetResumesTheUnfinishedWindow() {
+        var elapsed = 0.0
+        var inspected = [UInt64]()
+        let cursor = AxTraversalPolicy.scan(from: 100, budget: 5, elapsedMs: { elapsed }, candidate: { $0 }) { id, mayStart in
+            guard mayStart() else { return false }
+            elapsed += 3
+            guard mayStart() else { return false }
+            inspected.append(id)
+            return false
+        }
+        XCTAssertEqual(inspected, [100])
+        XCTAssertEqual(cursor, 101)
     }
 
     // MARK: - D. SurfaceAcquisitionPolicy

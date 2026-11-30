@@ -352,6 +352,23 @@ final class TestReducerRunnerTests: XCTestCase {
         s.frontmostPid = pid
     }
 
+    func testPendingTabScanUsesOnlyTheTitlesStillMissingFromItsWindow() {
+        var state = TrackedWindowState()
+        finderApp(&state)
+        let size = CGSize(width: 700, height: 500)
+        state.windows = [win(20, size: size, spaceIds: [1], title: "Sounds")]
+        let read = ReducerInput.titleAndTabsRead(wid: 20, tabTitles: ["Sounds", "Fonts", "Sounds"],
+                                                  tabGroupToken: 42, reconcileTabs: true, changedSoFar: false)
+        XCTAssertTrue(WindowEventReducer.reduce(&state, read).contains(.discoverInactiveTabs(requesterWid: 20)))
+        XCTAssertEqual(state.window(20)?.untrackedTabTitles.sorted(), ["Fonts", "Sounds"])
+        state.windows.append(win(21, size: size, spaceIds: [], title: "Fonts"))
+        _ = WindowEventReducer.reduce(&state, read)
+        XCTAssertEqual(state.window(20)?.untrackedTabTitles, ["Sounds"])
+        state.windows.append(win(22, size: size, spaceIds: [], title: "Sounds"))
+        XCTAssertFalse(WindowEventReducer.reduce(&state, read).contains(.discoverInactiveTabs(requesterWid: 20)))
+        XCTAssertEqual(state.window(20)?.untrackedTabTitles, [])
+    }
+
     private func win(_ wid: CGWindowID, size: CGSize, position: CGPoint = .zero, spaceIds: [UInt64],
                      borrowed: Bool = false, fullscreen: Bool = false, leftSpace: UInt64? = nil,
                      focus: Int = 0, title: String = "lwouis") -> TrackedWindow {

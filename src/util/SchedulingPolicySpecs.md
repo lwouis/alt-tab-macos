@@ -14,11 +14,10 @@ testable without real clocks or queues (same pattern as `SelectionResolver` / `A
   an AX call against an unresponsive app. Used by `AXCallScheduler`.
 - **`SurfaceAcquisitionPolicy`** — may the inventory sweep spend another brute-force acquisition on a
   WindowServer surface it has repeatedly failed to find an AX element for?
-- **`InactiveTabScanPolicy`** — may we brute-force an app's AX tree for the inactive tabs its AXTabGroup named
-  but we hold no window for, and WHERE should that sweep start? That walk is the ONLY way to adopt an inactive tab (it appears in no CGS list) and
-  it is expensive, so it is gated per app on the SITUATION: the untracked titles plus the app's window count,
-  which is what says whether anything has changed since we last looked. Used by
-  `Applications.discoverInactiveTabs`.
+- **`InactiveTabScanPolicy`** limits searches for tabs that the native tab bar names and AltTab has yet
+  to track. Each requesting window has its own cursor and retry history. Windows of the same app
+  share at most 250 ms of traversal every three seconds, including the first searches after launch.
+  A short search leaves its unused time available to the next window immediately.
 
 ## Test scenarios
 
@@ -78,13 +77,11 @@ trigger. Measured live (2026-07-30): 82 tab reads named untracked tabs and the s
 NOTHING, against 57 adoptions in a run whose first attempt happened to land. So the outcome is what gets
 recorded, and a situation gets a small budget instead of exactly one shot.
 
-- **testFruitlessScanIsRetriedOnTheSameSituation** — the fix: three fruitless attempts on one situation are all
-  permitted, where the first used to close the door.
-- **testFruitlessScansStopAtTheCap** — and bounded, because fruitless is ORDINARY, not an error: Finder destroys
-  a backgrounded tab's window, so its AXTabGroup routinely names tabs with no window to find
-  (`testFinderTabsAllUntracked`) and no number of walks resolves them. Past the cap the tree is left alone.
-- **testANewSituationIsAlwaysEligible** — any change to the app's window set (a tab adopted, opened or closed)
-  moves the titles or the count, and makes the app eligible again however exhausted the last situation was.
+- **testFruitlessScansRetryUntilThreeFullSlices** — one window can retry a miss and stops after spending
+  three slice budgets on the same titles and window set. New titles or a change to the window set
+  open a fresh allowance.
+- **testAPartialSliceConsumesOnlyItsShareOfTheRetryBudget** — a short leftover slice charges only its
+  milliseconds. The final slice is capped at the requesting window's remaining allowance.
 - **testTheSweepStartsNearTheAppsOwnElementsNotAtZero** — WHERE the sweep begins is what decided whether it
   found anything. It walks AXUIElementIDs one by one under a wall-clock budget, so it covers a WINDOW of the
   id space and never the space; starting at 0 aimed that window at wherever the app was hours ago. Measured
@@ -94,15 +91,17 @@ recorded, and a situation gets a small budget instead of exactly one shot.
   below found them in a single attempt (the live cases went green, the slowest from 34s to 16s).
 - **testARetryResumesWhereTheLastSweepStopped** — the cursor from a fruitless attempt beats the anchor, so
   retries climb the id space instead of re-walking what already failed.
-- **testASuccessfulScanSpendsNoBudget** — a scan that adopted something made progress and the situation it
-  leaves is new anyway; only a fruitless attempt consumes budget, and a fresh situation restarts it.
-- **testACandidateLeftForAnotherWindowIsNotSteppedOver** — a sweep stops as soon as it has as many title
-  matches as there are untracked tabs, and the caller drops the ones parked on another window of the same app:
-  they are that window's tabs. Those are a find for a DIFFERENT requester, so stepping the shared cursor past
-  them made two tab groups of one app permanently uncrossable — measured on a cold launch with Finder holding
-  two 3-tab groups, each requester's sweep kept finding only the other's tabs and six tabs came back as the
-  two that were active (measured live). A deferred candidate rewinds the cursor onto itself; the attempt budget
-  above still bounds the whole thing.
+- **testEachWindowSearchesTheWholeRegionForItsOwnTabs** — each requester resumes its own search.
+  Another window with the same missing titles starts from the anchor. A changed window set or a
+  successful search also returns to the anchor.
+- **testWrongWindowAndSurplusDuplicatesDoNotFillTheMissingTitles** — a confirmed adoption consumes
+  one occurrence of that title. Passing over tabs belonging to another window or surplus copies
+  leaves the search running for the other requested titles.
+- **testWindowsShareTheRemainingTimeAndKeepTheirPlaceInTheQueue** — the next window uses spare
+  time immediately, repeated requests keep their window’s place, and exhaustion delays the next
+  scan until the shared budget refills.
+- **testPartialTabBudgetResumesTheUnfinishedWindow** — reaching a shorter deadline during a
+  candidate inspection leaves that candidate as the next start.
 
 ### D. SurfaceAcquisitionPolicy
 

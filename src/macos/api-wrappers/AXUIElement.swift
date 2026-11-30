@@ -235,7 +235,7 @@ extension AXUIElement {
     /// nothing on any of them, because a long-lived Finder keeps its window elements at ids the first 250ms
     /// never reaches — the same scan adopted 57 in an earlier run where they happened to sit lower.
     @discardableResult
-    private static func bruteForceElements(_ pid: pid_t, from startId: AXUIElementID = 0,
+    private static func bruteForceElements(_ pid: pid_t, from startId: AXUIElementID = 0, budgetMs: Double = AxTraversalPolicy.budgetMs,
                                            _ inspect: (AXUIElement, () -> Bool) -> Bool) -> AXUIElementID {
         // 20 bytes: pid (4) + 0 (4) + magic 0x636f636f "coco" (4) + AXUIElementID (8); byte order matters.
         // ONE mutable CFData for the whole sweep, with only the id field rewritten in place. Building a fresh
@@ -254,7 +254,7 @@ extension AXUIElement {
         var magic = Int32(0x636f636f)
         memcpy(bytes + 8, &magic, 4)
         let timer = LightweightTimer()
-        return AxTraversalPolicy.scan(from: startId, elapsedMs: { timer.elapsedMilliseconds }, candidate: { id in
+        return AxTraversalPolicy.scan(from: startId, budget: budgetMs, elapsedMs: { timer.elapsedMilliseconds }, candidate: { id in
             var idField = id
             memcpy(bytes + 12, &idField, 8)
             return _AXUIElementCreateWithRemoteToken(remoteToken)?.takeRetainedValue()
@@ -292,30 +292,21 @@ extension AXUIElement {
         windowsByBruteForce(pid, [wid])[wid]
     }
 
-    /// Find untracked standard windows whose title is one of `titles` — the only way to reach an INACTIVE OS
-    /// TAB's window, which is absent from every CGS list (so normal discovery misses it) yet still reachable
-    /// through the remote token. A tracked window's child elements resolve to its (excluded) wid, so they're
-    /// skipped before the subrole read; only untracked wids pay for it. Returns each match's wid + element +
-    /// title; stops once `titles.count` are found.
-    /// `from` / the returned `nextId` let successive attempts RESUME: this scan is retried per app (see
-    /// `InactiveTabScanPolicy`), and restarting at 0 each time re-inspected the same ids that had already
-    /// failed, so no number of retries could ever reach a long-lived app's windows. The caller owns the cursor.
-    static func untrackedWindowsByBruteForce(_ pid: pid_t, excluding: Set<CGWindowID>, matching titles: [String],
-                                             from startId: AXUIElementID = 0)
-                                             -> (found: [(CGWindowID, AXUIElement, String)], nextId: AXUIElementID) {
+    /// Inactive OS tabs are absent from every CGS list. Their standard window elements are still reachable
+    /// by remote token. A title identifies a candidate; the caller checks its physical window before it counts.
+    static func discoverInactiveTabs(_ pid: pid_t, excluding: Set<CGWindowID>, titles: [String], from startId: AXUIElementID,
+                                     budgetMs: Double, adopt: (CGWindowID, AXUIElement, String) -> Bool)
+                                     -> (adopted: Int, nextId: AXUIElementID) {
         var seen = Set<CGWindowID>()
-        var result = [(CGWindowID, AXUIElement, String)]()
-        let titleSet = Set(titles)
-        let nextId = bruteForceElements(pid, from: startId) { candidate, mayStartIpc in
-            guard mayStartIpc(), let wid = try? candidate.cgWindowId(), wid != 0,
-                  !excluding.contains(wid), !seen.contains(wid), mayStartIpc(),
-                  let a = try? candidate.attributes([kAXSubroleAttribute, kAXTitleAttribute]),
-                  a.subrole == kAXStandardWindowSubrole, let title = a.title, titleSet.contains(title) else { return false }
+        var missing = MissingTabTitles(titles)
+        let nextId = bruteForceElements(pid, from: startId, budgetMs: budgetMs) { element, mayStartIpc in
+            guard mayStartIpc(), let wid = try? element.cgWindowId(), wid != 0, !excluding.contains(wid), !seen.contains(wid),
+                  mayStartIpc(), let a = try? element.attributes([kAXSubroleAttribute, kAXTitleAttribute]),
+                  a.subrole == kAXStandardWindowSubrole, let title = a.title else { return false }
             seen.insert(wid)
-            result.append((wid, candidate, title))
-            return result.count >= titles.count
+            return missing.consider(title) { mayStartIpc() && adopt(wid, element, title) }
         }
-        return (result, nextId)
+        return (missing.adopted, nextId)
     }
 }
 
