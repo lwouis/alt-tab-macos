@@ -59,9 +59,10 @@ final class TileGridLayoutTests: XCTestCase {
 
     func testSingleTileWiderThanTheGrid() {
         let result = layout([200], widthMax: 100)
-        XCTAssertEqual(result.rows, [[], [0]])
-        XCTAssertEqual(result.origins, [CGPoint(x: 5, y: 110)])
-        XCTAssertEqual(result.maxX, 0)
+        XCTAssertEqual(result.rows, [[0]])
+        XCTAssertEqual(result.origins, [CGPoint(x: 5, y: 5)])
+        XCTAssertEqual(result.maxX, 210)
+        XCTAssertEqual(result.maxY, 110)
     }
 
     // MARK: - C. Right to left
@@ -145,6 +146,65 @@ final class TileGridLayoutTests: XCTestCase {
     func testARowWiderThanTheSpaceIsNotPulledBack() {
         let offsets = TileGridLayout.centeringOffsets(rowWidths: [[400]], padding: padding, within: 95)
         XCTAssertEqual(offsets, [0])
+    }
+
+    func testChangingWidthWithTheSameSlotsRebindsLabelEdgesInBothDirections() {
+        for rtl in [false, true] {
+            var bounds = [Int: (x: CGFloat, width: CGFloat)]()
+            for available: CGFloat in [330, 225, 330] {
+                let grid = layout(Array(repeating: 100, count: 6), widthMax: available, isLeftToRight: !rtl)
+                grid.forEachPosition(leftToRight: !rtl) { index, _, position in
+                    bounds[index] = position.labelBounds(tileWidth: 100, titleWidth: 300, viewportWidth: available, inset: 4, edgePadding: 8)
+                }
+                XCTAssertEqual(grid.rows.count, available == 330 ? 2 : 3)
+                let isPhysicalLeft = (available == 225) != rtl
+                XCTAssertEqual(bounds[2]?.x, isPhysicalLeft ? 8 : -92)
+                XCTAssertEqual(bounds[2]?.width, 184)
+            }
+        }
+    }
+
+    func testIconLabelWithNeighboursCentersAndSingleShortLabelFitsItsTile() {
+        for rtl in [false, true] {
+            let middle = TileGridLayout.RowPosition(column: 1, count: 3, leftToRight: !rtl)
+            let label = middle.labelBounds(tileWidth: 100, titleWidth: 310, viewportWidth: 600, inset: 4, edgePadding: 8)
+            XCTAssertEqual(label.x, -46)
+            XCTAssertEqual(label.width, 192)
+            let single = TileGridLayout.RowPosition(column: 0, count: 1, leftToRight: !rtl)
+            let short = single.labelBounds(tileWidth: 100, titleWidth: 40, viewportWidth: 100, inset: 4, edgePadding: 8)
+            XCTAssertEqual(short.x, 8)
+            XCTAssertEqual(short.width, 84)
+        }
+    }
+
+    func testAWiderTileStartingALaterRowSetsThePanelWidth() {
+        for ltr in [false, true] {
+            let grid = layout([40, 80], widthMax: 100, isLeftToRight: ltr)
+            XCTAssertEqual(grid.rows, [[0], [1]])
+            XCTAssertEqual(grid.maxX, 90)
+            XCTAssertEqual(grid.maxY, 215)
+        }
+    }
+
+    func testGridInvariantsAcrossFractionalAndOversizedTiles() {
+        for limit in [CGFloat(65), 99, 145, 210, 480] {
+            for count in 0...12 {
+                let widths = (0..<count).map { CGFloat(($0 * 37 + count * 11) % 160) + 10.5 }
+                let left = layout(widths, widthMax: limit)
+                let right = layout(widths, widthMax: limit, isLeftToRight: false)
+                XCTAssertEqual(left.rows, right.rows)
+                XCTAssertEqual(left.rows.flatMap { $0 }, Array(widths.indices))
+                XCTAssertEqual(left.maxX, right.maxX)
+                XCTAssertEqual(left.maxY, right.maxY)
+                XCTAssertEqual(left.rows.contains(where: { $0.isEmpty }), count == 0)
+                for i in widths.indices {
+                    XCTAssertEqual(right.origins[i].y, left.origins[i].y)
+                    XCTAssertEqual(left.origins[i].x + right.origins[i].x + widths[i], max(limit, left.maxX))
+                    XCTAssertLessThanOrEqual(left.origins[i].x + widths[i], left.maxX)
+                }
+                XCTAssertEqual(left.maxY, CGFloat(left.rows.count) * (tileHeight + padding) + padding)
+            }
+        }
     }
 
     // MARK: - F. The auto size

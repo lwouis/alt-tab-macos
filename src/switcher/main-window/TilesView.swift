@@ -18,7 +18,6 @@ class TilesView {
     static var noWindowLabel = NSTextField(labelWithString: NSLocalizedString("No Window", comment: ""))
     private(set) static var searchMode: SearchMode = .off
     static var rows = [[TileView]]()
-    private static var lastRowSignature = [Int]()
     static var recycledViews = [TileView]()
     static var thumbnailsWidth = CGFloat(0.0)
     static var thumbnailsHeight = CGFloat(0.0)
@@ -383,7 +382,6 @@ class TilesView {
         thumbnailUnderLayer = TileUnderLayer()
         thumbnailOverView = TileOverView()
         thumbnailOverView.scrollView = scrollView
-        lastRowSignature.removeAll()
         cachedSearchBarHeight = nil
         Self.updateCachedSizes()
     }
@@ -446,20 +444,9 @@ class TilesView {
             Self.updateCachedSizes()
             widthMax = TilesPanel.maxThumbnailsWidth().rounded()
         }
-        if let (maxX, maxY, labelHeight, rowSignature) = layoutTileViews(widthMax) {
+        if let (maxX, maxY, labelHeight) = layoutTileViews(widthMax) {
             layoutParentViews(maxX, widthMax, maxY, labelHeight)
             centerRows(TilesView.thumbnailsWidth)
-            if rowSignature != lastRowSignature {
-                for row in rows {
-                    for (j, view) in row.enumerated() {
-                        view.numberOfViewsInRow = row.count
-                        view.isFirstInRow = j == 0
-                        view.isLastInRow = j == row.count - 1
-                        view.indexInRow = j
-                    }
-                }
-                lastRowSignature = rowSignature
-            }
             if let preservedScrollOrigin {
                 restoreScrollOrigin(preservedScrollOrigin)
             }
@@ -529,22 +516,24 @@ class TilesView {
             isLeftToRight: App.shared.userInterfaceLayoutDirection == .leftToRight)
     }
 
-    private static func layoutTileViews(_ widthMax: CGFloat) -> (CGFloat, CGFloat, CGFloat, [Int])? {
+    private static func layoutTileViews(_ widthMax: CGFloat) -> (CGFloat, CGFloat, CGFloat)? {
         let labelHeight = Self.layoutCache.labelHeight
         let height = TileView.height(labelHeight)
         let filled = fillTiles(height)
         guard !filled.aborted else { return nil }
         let tiles = filled.tiles
-        let layout = TileGridLayout.compute(gridInput(tiles, height, widthMax))
+        let input = gridInput(tiles, height, widthMax)
+        let layout = TileGridLayout.compute(input)
         for (position, tile) in tiles.enumerated() {
             tile.view.frame.origin = layout.origins[position]
         }
         rows = layout.rows.map { $0.map { tiles[$0].view } }
-        for (rowIndex, row) in layout.rows.enumerated() {
-            for position in row { Windows.list[tiles[position].index].rowIndex = rowIndex }
+        layout.forEachPosition(leftToRight: input.isLeftToRight) { position, rowIndex, rowPosition in
+            let tile = tiles[position]
+            tile.view.rowPosition = rowPosition
+            Windows.list[tile.index].rowIndex = rowIndex
         }
         let newViews = tiles.map { $0.view }
-        let rowSignature = tiles.map { $0.index }
         let maxX = layout.maxX
         let maxY = layout.maxY
         scrollView.documentView!.subviews = newViews
@@ -554,7 +543,7 @@ class TilesView {
         if thumbnailUnderLayer.superlayer !== docLayer {
             docLayer.insertSublayer(thumbnailUnderLayer, at: 0)
         }
-        return (maxX, maxY, labelHeight, rowSignature)
+        return (maxX, maxY, labelHeight)
     }
 
     private static func layoutParentViews(_ maxX: CGFloat, _ widthMax: CGFloat, _ maxY: CGFloat, _ labelHeight: CGFloat) {
@@ -646,7 +635,7 @@ class TilesView {
                 return SwitcherGridNavigation.Cell(id: id, minX: frame.minX, maxX: frame.maxX)
             }
         }
-        session.navigation = SwitcherGridNavigation(rows: navigationRows, middleX: contentView.frame.midX, leftToRight: leftToRight)
+        session.navigation = SwitcherGridNavigation(rows: navigationRows, middleX: scrollView.documentVisibleRect.midX, leftToRight: leftToRight)
     }
 
     static func windowIdsInViewport() -> Set<CGWindowID> {

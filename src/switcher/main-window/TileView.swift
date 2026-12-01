@@ -26,10 +26,7 @@ class TileView: FlippedView {
 
     private var boundIndex = 0
 
-    var isFirstInRow = false
-    var isLastInRow = false
-    var indexInRow = 0
-    var numberOfViewsInRow = 0
+    var rowPosition = TileGridLayout.RowPosition(column: 0, count: 1, leftToRight: true)
 
     // for VoiceOver cursor; gate on window != nil so recycled TileViews not in the
     // current hierarchy are skipped by AppKit's key-view loop walker (called e.g.
@@ -223,53 +220,15 @@ class TileView: FlippedView {
         rebuildDockLabelIcon()
     }
 
-    private func getMaxAllowedLabelWidth() -> CGFloat {
-        let viewWidth = frame.width
-        let maxAllowedWidth = min(viewWidth * 2, TilesView.thumbnailsWidth)
-        let availableLeftWidth = isFirstInRow ? 0 : CGFloat(indexInRow) * viewWidth
-        let availableRightWidth = isLastInRow ? 0 : CGFloat(numberOfViewsInRow - 1 - indexInRow) * viewWidth
-        let totalWidth = availableLeftWidth + availableRightWidth + viewWidth
-        let maxLabelWidth = min(totalWidth, maxAllowedWidth)
-        return maxLabelWidth - Appearance.intraCellPadding * 2
-    }
-
     private func updateAppIconsLabelFrame() {
-        let viewWidth = frame.width
-        let labelWidth = fullTitleWidth
         let padding = (Appearance.resolvedSize == .small ? 0 : (Appearance.resolvedSize == .medium ? 1 : 2)) * Appearance.intraCellPadding
-        let maxAllowedLabelWidth = getMaxAllowedLabelWidth()
-        let sidesToOffset: CGFloat = (isFirstInRow ? 1 : 0) + (isLastInRow ? 1 : 0)
-        let paddingForOffset = sidesToOffset * padding
-        var effectiveLabelWidth = max(min(labelWidth, maxAllowedLabelWidth), viewWidth) - paddingForOffset
-        // if the label is small, and with an offset only on one side, we reduce its width to center its text
-        if sidesToOffset == 1 && labelWidth <= (effectiveLabelWidth - paddingForOffset) {
-            effectiveLabelWidth -= paddingForOffset
-        }
-        var leftOffset = CGFloat(0)
-        if isFirstInRow {
-            leftOffset = -padding
-        } else if isLastInRow {
-            leftOffset = effectiveLabelWidth - viewWidth + padding
-        } else {
-            let halfNeededOffset = max(0, (effectiveLabelWidth - viewWidth) / 2)
-            let availableLeftWidth = isFirstInRow ? 0 : CGFloat(indexInRow) * viewWidth
-            let availableRightWidth = isLastInRow ? 0 : CGFloat(numberOfViewsInRow - 1 - indexInRow) * viewWidth
-            if availableLeftWidth >= halfNeededOffset && availableRightWidth >= halfNeededOffset {
-                leftOffset = halfNeededOffset
-            } else if availableLeftWidth <= halfNeededOffset && availableRightWidth <= halfNeededOffset {
-                leftOffset = availableLeftWidth
-            } else if availableRightWidth <= halfNeededOffset {
-                leftOffset = min(effectiveLabelWidth - viewWidth - availableRightWidth, availableLeftWidth)
-            } else if availableLeftWidth <= halfNeededOffset {
-                leftOffset = availableLeftWidth
-            }
-        }
-        let xPosition = -leftOffset
+        let bounds = rowPosition.labelBounds(tileWidth: frame.width, titleWidth: fullTitleWidth,
+            viewportWidth: TilesView.thumbnailsWidth, inset: Appearance.intraCellPadding, edgePadding: padding)
         let height = TilesView.layoutCache.labelHeight
         let yPosition = appIcon.frame.maxY + Appearance.intraCellPadding * 2
-        label.frame = NSRect(x: xPosition, y: yPosition, width: effectiveLabelWidth, height: height)
-        label.setWidth(effectiveLabelWidth)
-        label.toolTip = labelWidth >= label.frame.size.width ? fullTitle : nil
+        label.frame = NSRect(x: bounds.x, y: yPosition, width: bounds.width, height: height)
+        label.setWidth(bounds.width)
+        label.toolTip = fullTitleWidth >= label.frame.size.width ? fullTitle : nil
         applySearchHighlight()
     }
 

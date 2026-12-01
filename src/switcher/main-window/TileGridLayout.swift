@@ -34,39 +34,64 @@ enum TileGridLayout {
         /// last row. Both include the padding that follows the tile.
         var maxX: CGFloat
         var maxY: CGFloat
+
+        func forEachPosition(leftToRight: Bool, _ apply: (Int, Int, RowPosition) -> Void) {
+            for (rowIndex, row) in rows.enumerated() {
+                for (column, index) in row.enumerated() {
+                    apply(index, rowIndex, RowPosition(column: column, count: row.count, leftToRight: leftToRight))
+                }
+            }
+        }
+    }
+
+    struct RowPosition {
+        let columnFromLeft: Int
+        let count: Int
+
+        init(column: Int, count: Int, leftToRight: Bool) {
+            self.count = count
+            columnFromLeft = leftToRight ? column : count - 1 - column
+        }
+
+        /// The label may extend into a neighbouring icon's space, up to twice its own tile width.
+        /// At a physical edge it grows inward, including when the reading direction is RTL.
+        func labelBounds(tileWidth: CGFloat, titleWidth: CGFloat, viewportWidth: CGFloat,
+                         inset: CGFloat, edgePadding: CGFloat) -> (x: CGFloat, width: CGFloat) {
+            let atLeft = columnFromLeft == 0
+            let atRight = columnFromLeft == count - 1
+            let edges = (atLeft ? 1 : 0) + (atRight ? 1 : 0)
+            let padding = CGFloat(edges) * edgePadding
+            let maximum = min(tileWidth * CGFloat(min(count, 2)), viewportWidth) - inset * 2
+            var width = max(min(titleWidth, maximum), tileWidth) - padding
+            if edges == 1 && titleWidth <= width - padding { width -= padding }
+            if atLeft { return (edgePadding, width) }
+            if atRight { return (tileWidth - width - edgePadding, width) }
+            return (-max(0, (width - tileWidth) / 2), width)
+        }
     }
 
     static func compute(_ input: Input) -> Result {
-        let startingX = input.isLeftToRight ? input.padding : input.widthMax - input.padding
-        var currentX = startingX
-        var currentY = input.padding
+        var advance = input.padding
+        var y = input.padding
         var maxX = CGFloat(0)
-        var maxY = currentY + input.tileHeight + input.padding
         var origins = [CGPoint]()
-        var rows = [[Int]]()
-        rows.append([Int]())
+        var rows = [[Int]()]
         for (index, width) in input.widths.enumerated() {
-            let nextX = projectedX(currentX, width, input).rounded(.down)
-            if needsNewRow(nextX, input) {
-                currentX = startingX
-                currentY = (currentY + input.tileHeight + input.padding).rounded(.down)
-                origins.append(CGPoint(x: originX(currentX, width, input), y: currentY))
-                currentX = projectedX(currentX, width, input).rounded(.down)
-                maxY = max(currentY + input.tileHeight + input.padding, maxY)
-                rows.append([Int]())
-            } else {
-                origins.append(CGPoint(x: originX(currentX, width, input), y: currentY))
-                currentX = nextX
-                // Deliberately not updated on the branch above: a tile that OPENS a row does not widen the
-                // grid. Row 1 always fills to within one tile of `widthMax` before it wraps, so no later row
-                // can be wider than what row 1 already recorded — except when the very first tile is wider
-                // than `widthMax` on its own, which wraps immediately and leaves `maxX` at 0.
-                // `TileGridLayoutTests.testSingleTileWiderThanTheGrid` pins that case.
-                maxX = max(input.isLeftToRight ? currentX : input.widthMax - currentX, maxX)
+            if !rows[rows.count - 1].isEmpty && (advance + width + input.padding).rounded(.down) > input.widthMax {
+                rows.append([])
+                advance = input.padding
+                y = (y + input.tileHeight + input.padding).rounded(.down)
             }
+            origins.append(CGPoint(x: advance, y: y))
             rows[rows.count - 1].append(index)
+            advance = (advance + width + input.padding).rounded(.down)
+            maxX = max(maxX, advance)
         }
-        return Result(origins: origins, rows: rows, maxX: maxX, maxY: maxY)
+        if !input.isLeftToRight {
+            let rightEdge = max(input.widthMax, maxX)
+            for i in origins.indices { origins[i].x = rightEdge - origins[i].x - input.widths[i] }
+        }
+        return Result(origins: origins, rows: rows, maxX: maxX, maxY: y + input.tileHeight + input.padding)
     }
 
     /// How far each row has to move along the writing direction to sit centered in `within`. Zero for a row
@@ -95,16 +120,4 @@ enum TileGridLayout {
         return nil
     }
 
-    private static func needsNewRow(_ projectedX: CGFloat, _ input: Input) -> Bool {
-        input.isLeftToRight ? projectedX > input.widthMax : projectedX < 0
-    }
-
-    private static func projectedX(_ currentX: CGFloat, _ width: CGFloat, _ input: Input) -> CGFloat {
-        input.isLeftToRight ? currentX + width + input.padding : currentX - width - input.padding
-    }
-
-    /// In RTL `currentX` is the tile's trailing edge, so the frame's origin is one width before it.
-    private static func originX(_ currentX: CGFloat, _ width: CGFloat, _ input: Input) -> CGFloat {
-        input.isLeftToRight ? currentX : currentX - width
-    }
 }

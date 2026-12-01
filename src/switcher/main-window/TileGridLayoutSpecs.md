@@ -19,9 +19,9 @@ so every tile's height) shipped in every version from 10 onwards.
 
 ### Coordinates
 
-The document view is flipped, so **y grows downward**. In LTR the origin is the top-left and tiles advance
-to the right; in RTL the origin is the top-right, `currentX` tracks the tile's *trailing* edge, and the
-frame's origin is one tile width before it.
+The document view is flipped, so **y grows downward**. A tile's frame always starts at its physical left
+edge. Placement advances from the left in LTR. In RTL the same rows are mirrored so their first tile
+starts at the right.
 
 ## Behavior & edge cases
 
@@ -30,13 +30,14 @@ frame's origin is one tile width before it.
   must not push a row that fits onto the next one.
 - **`maxY` always counts at least one row**, even with no tiles at all, because the panel reserves a row's
   height before it knows what is in it.
-- **`maxX` is not updated by a tile that opens a row.** Row 1 always fills to within one tile of `widthMax`
-  before it wraps, so a later row cannot be wider than what row 1 already recorded — and the panel is sized
-  from `maxX`. The exception is a single tile wider than the whole grid: it wraps on the first step and
-  leaves `maxX` at 0. Pinned rather than fixed, because it is what shipped and the panel has its own minimum
-  width for that case.
-- **`rows` always holds at least one row**, and a first tile that is wider than the grid leaves row 0 empty
-  (it wraps before it is placed). `TilesView.centerRows` and `TilesView.nextRow` both skip empty rows.
+- **The document width includes the widest tile and its surrounding padding on every row.** A wider tile
+  can open a later row after a narrow tile. A first oversized tile occupies row zero, with its full width
+  in the document. An empty list alone has an empty row and zero content width.
+- **Wrapping uses the same advance in both writing directions.** Mirror the completed positions against
+  the layout width, or the document width for an oversized tile, so fractional widths wrap identically.
+- **Each layout supplies the current physical column and row length to every icon label.** A change of
+  width can turn the rightmost tile into the leftmost while all window indices stay the same. A long label
+  grows inward from a row edge in either writing direction.
 - **A row is centered only when it is narrower than the space it is given.** A full row's offset is zero,
   never negative, so no row is ever pulled backwards off the edge. Half-pixels round away from zero
   (`(22.5).rounded() == 23`), the same as the shipped code.
@@ -58,7 +59,7 @@ frame's origin is one tile width before it.
 
 ## Test scenarios
 
-Mirrors `TileGridLayoutTests.swift` 1:1.
+Coverage spans the grid, tile presentation and the actual AppKit panel.
 
 ### A. One row
 - **testTilesAdvanceByTheirOwnWidthPlusPadding** — three tiles that fit sit on one row, each one width and
@@ -70,8 +71,7 @@ Mirrors `TileGridLayoutTests.swift` 1:1.
 - **testATileThatWouldCrossTheEdgeStartsANewRow** — the third of three 40pt tiles in a 100pt grid drops to
   row 1 at the starting x, and `maxY` grows by one row.
 - **testEachRowIsOneTileHeightPlusPaddingBelowTheLast** — four rows of one tile each are evenly spaced.
-- **testSingleTileWiderThanTheGrid** — one 200pt tile in a 100pt grid wraps immediately: row 0 is left
-  empty, the tile is on row 1, and `maxX` stays 0.
+- **testSingleTileWiderThanTheGrid** — one 200pt tile in a 100pt viewport occupies row zero and makes a 210pt document including padding.
 
 ### C. Right to left
 - **testRtlPlacesTilesFromTheRightEdge** — the same three tiles mirrored: origins measured from `widthMax`,
@@ -88,7 +88,7 @@ Mirrors `TileGridLayoutTests.swift` 1:1.
 ### E. Centering
 - **testAFullRowIsNotMoved** — a row that already spans the width gets a zero offset.
 - **testAShortRowIsCentered** — a half-empty last row is offset by half the slack, rounded away from zero.
-- **testAnEmptyRowGetsNoOffset** — the empty row 0 left by an oversized first tile.
+- **testAnEmptyRowGetsNoOffset** — the empty input has a zero centering offset.
 - **testARowWiderThanTheSpaceIsNotPulledBack** — the offset is clamped at zero, never negative.
 
 ### F. The auto size
@@ -97,3 +97,17 @@ Mirrors `TileGridLayoutTests.swift` 1:1.
 - **testAutoKeepsTheSmallestWhenNothingFits** — every candidate is measured and the last one is returned.
 - **testAutoMeasuresEachCandidateExactlyOnce** — the measurement has side effects in production
   (`Appearance.applySize`), so the call order and count are part of the contract.
+
+### G. Reflow and the surrounding panel
+
+- `TileGridLayoutTests` checks a live sequence of three widths with the same six slots, inward-facing
+  long labels in both directions, a short singleton label, and a later row wider than the first.
+  A deterministic matrix varies tile count, fractional widths, oversized tiles and viewport width.
+- `PanelGeometryTests` observes actual AppKit setters on plain and titled panels, including when their
+  content views have already been resized, after external movement, on offset screens and while search
+  keeps its top center fixed.
+- `AppearanceTests` covers the tile size bounds in landscape and portrait and fallback geometry when a
+  thumbnail, window size or capture permission is missing. `TilePoolTests` covers the pool at launch and
+  growth. `CoalescedWorkTests` covers published grid navigation and wrap. AltTab QA U-23 selects a tile
+  whose row edge changed after a size switch and checks its displayed label frame. WL-25 compares drawn
+  frames after multiline title changes, and DB-06 checks the icon style when switching shortcut slots.

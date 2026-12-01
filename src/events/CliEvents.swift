@@ -342,6 +342,7 @@ class CliServer {
                 thumbnailSize: view.thumbnail.isHidden ? nil : view.thumbnail.frame.size,
                 x: frame.origin.x, y: frame.origin.y, w: frame.size.width, h: frame.size.height,
                 thumbY: view.thumbnail.frame.origin.y, labelY: view.label.frame.origin.y,
+                visibleLabelX: view.label.isHidden ? nil : view.label.frame.minX, visibleLabelWidth: view.label.isHidden ? nil : view.label.frame.width,
                 row: window.rowIndex ?? -1,
                 pointerTarget: pointerTarget(view))
         }
@@ -472,6 +473,8 @@ class CliServer {
         var h: CGFloat
         var thumbY: CGFloat
         var labelY: CGFloat
+        var visibleLabelX: CGFloat?
+        var visibleLabelWidth: CGFloat?
         var row: Int
         /// Where to post a pointer event to land on the tile (`pointerTarget`); nil when it is not on screen.
         var pointerTarget: CGPoint?

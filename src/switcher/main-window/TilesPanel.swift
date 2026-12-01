@@ -52,7 +52,7 @@ class TilesPanel: NSPanel, SwitcherAuxiliarySurface {
         caTransaction {
             TilesView.updateItemsAndLayout(preservedScrollOrigin)
             guard SwitcherSession.isActive else { return }
-            setContentSize(TilesView.contentView.frame.size)
+            setContentSizeIfNeeded(TilesView.contentView.frame.size)
             guard SwitcherSession.isActive else { return }
             repositionOrFreeze()
         }
@@ -74,7 +74,8 @@ class TilesPanel: NSPanel, SwitcherAuxiliarySurface {
             highWaterHeight = size.height
             frozenTopCenter = NSPoint(x: frame.midX, y: frame.maxY)
         } else if let topCenter = frozenTopCenter {
-            setFrameOrigin(NSPoint(x: topCenter.x - size.width * 0.5, y: topCenter.y - size.height))
+            let origin = NSPoint(x: topCenter.x - size.width * 0.5, y: topCenter.y - size.height)
+            setFrameOriginIfNeeded(origin)
         }
     }
 
