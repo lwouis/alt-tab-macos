@@ -18,7 +18,24 @@ the resulting actions.
   ("save the day") and otherwise degrades predictably ("can not save the day").
 - **Out-of-order events** are tolerated.
 - Each registered Tab pressed under one uninterrupted Option hold advances the same selection, even if the modifier release reaches the main thread before the remaining hotkeys. The gesture commits the final window once.
-- In-switcher shortcuts (close window) act on the selection.
+- With focus on release, a configured Close Window or Quit App pressed under the hold modifier acts on that
+  gesture’s window before dismissal. The passive tap records the press and destination. The local AppKit
+  event (or an explicitly absorbed Escape binding) authorizes the command. A missing destination ends the
+  command. A catalogue change or a new session cannot retarget it.
+- Earlier Tab and arrow presses contribute to the command’s selection even when the Carbon and AppKit
+  deliveries catch up in the opposite order. Adding a modifier for a custom Close or Quit and immediately
+  releasing the hold still acts on the window reached by the earlier navigation. A later Carbon gesture
+  waits for the preceding local command.
+- Modifier-only navigation (such as Shift for the previous window) counts only if it physically precedes Close or Quit. A delivered command waits for earlier modifier changes to finish. If identical unclaimed Tab presses straddle the command, Carbon cannot identify which press was delivered. The command leaves all windows and applications intact.
+- Plain switching has no additional wait. If an observed command is still missing when main reaches the
+  release or a later hotkey, a 100 ms timer lets an intercepted command expire. A released burst shares
+  the grace period. Expiry never performs a destructive action. The run loop can delay any timer.
+  A new key or repeat after the physical release cannot invoke a switcher shortcut during this wait.
+  Only a command pressed under the original hold can still close a window or quit an app.
+  A command already received survives this timeout. If an earlier Tab was intercepted, the command acts
+  on its original destination before the switcher dismisses.
+- Search editing retains its usual ownership of printable input. Search-on-release, stay-open sessions,
+  unrelated keys and automatic repeats create no pending close/quit command.
 - Release behavior depends on style: `doNothingOnRelease` doesn't focus; the search-on-release path does
   **not** focus the window on release (it enters search instead).
 - Switching directly from one shortcut slot to another is handled.
@@ -37,7 +54,7 @@ the resulting actions.
 
 ## Test scenarios
 
-Mirrors `KeyboardEventsTests.swift` 1:1.
+`KeyboardEventsTests.swift` exercises these input sequences.
 
 - **testMostCommonSequence** — the canonical hold-modifier → next-window → release flow.
 - **testSecondMostCommonSequence** / **testSecondMostCommonSequenceVariation** — the next most common flows resolve correctly.
@@ -65,3 +82,9 @@ Mirrors `KeyboardEventsTests.swift` 1:1.
 - **testTransitionFromOneShortcutToAnother** — switching slots mid-stream is handled.
 - **testEscapeFiresCancelShortcutWhileSwitcherActiveWithOptionHeld** — Escape → cancel while active.
 - **testEscapeDoesNothingWhenSwitcherIsClosed** — Escape is a no-op when the switcher is closed.
+
+The held-command tests cover both main-loop drain orders, exact destinations through a catalogue change,
+an AppKit event overtaking either tap or Carbon, a later Carbon gesture, a swallowed burst, late delivery
+after reopening, remapped keys, Caps Lock and an absorbed Escape. AltTab QA U-18 through U-22 exercise
+close/quit, interception, AltTab’s own About window and navigation preceding a close in a stalled session.
+U-24 closes the target externally while W is queued and checks that both neighbouring windows survive.

@@ -1,34 +1,14 @@
 import Cocoa
 import ShortcutRecorder
 
-/// Pairs delayed Carbon hotkeys with the modifier release that followed their physical key press.
+/// Carbon timestamps a delayed hotkey at dequeue (F-08). The passive tap therefore retains the order of
+/// registered switching chords and modifier changes. Carbon claims the oldest matching non-repeat press.
+/// Registration changes, an intercepted press's expiry and Carbon overtaking the tap must all preserve
+/// that pairing. The fixed-size log contains no ordinary typing.
 ///
-/// Carbon delivers registered hotkeys on the main run loop, while the session event tap sees the physical
-/// input on its own thread. When main stalls, two complete Alt-Tab gestures can accumulate there and the
-/// two sources may drain in either order. Live modifier state cannot separate them: by then it belongs to a
-/// later gesture. Nor can Carbon's `EventRef` timestamp them: `GetEventTime` reports dequeue time for a
-/// delayed hotkey, not when the key was pressed (measured by F-08).
-///
-/// The passive event tap therefore records just enough source order to answer the exact question Carbon
-/// cannot: did the hold modifier go up after THIS shortcut key-down and before the NEXT switch shortcut?
-/// It observes keyDown but never handles or suppresses one; the active HID keyDown tap remains disabled
-/// outside a switcher session, preserving the input-method isolation required by #5766.
-///
-/// Invariant: the log holds exactly the key-downs Carbon will report, one per physical press. A claim takes
-/// the OLDEST unclaimed key-down, so one entry Carbon never reports shifts every later pairing onto a stale
-/// press, and its answer is then about the wrong gesture. Three things keep the invariant:
-/// - Only the registered switching chords are recorded (`setSwitchingChords`). Every other key-down is the
-///   user typing, which Carbon never reports; recording it kept the key codes of shifted typing in memory
-///   for nothing and let a burst of it evict the one entry a delayed hotkey needed.
-/// - Auto-repeats are not recorded. Carbon stays silent through a held key's repeats (measured: a 3s ⌥⇥
-///   hold posted 30 repeat key-downs and fired one hotkey; `KeyRepeatTimer` exists because of that).
-/// - Registration changes reset the log, so a key-down Carbon could not report is never claimed after
-///   re-registration.
-/// - A key-down Carbon has still not reported once main has had time to receive it is forgotten
-///   (`forgetUnreported`). The tap sees presses Carbon never gets: another app's tap after ours swallowed it,
-///   the front app had hotkeys off, or the press stopped the screensaver (QA F-11, F-12, DS-04).
-/// Carbon can also overtake the tap's key-down callback. A claim made while its modifiers are physically
-/// held consumes that late callback instead of leaving it available to poison the next gesture.
+/// AppKit local events retain their physical timestamp. During a focus-on-release hold, the tap can
+/// identify an earlier close/quit command still awaiting AppKit and its logical window. Only delivery
+/// to the app can authorize the action (QA U-18…U-21). Both sources share this lock and sequence.
 enum ModifierReleaseLog {
     struct Chord: Hashable {
         let keyCode: UInt32
@@ -53,6 +33,168 @@ enum ModifierReleaseLog {
         }
     }
 
+    struct ModifierChange {
+        let sequence: UInt64
+        let timestamp: UInt64
+    }
+
+    private struct WindowCommand {
+        let sequence: UInt64
+        let timestamp: UInt64
+        let chord: Chord
+        var target: String?
+        let precedingModifierSequence: UInt64
+        var ambiguous = false
+        var received = false
+    }
+
+    private final class WindowCommands {
+        let chords: Set<Chord>
+        let hold: CarbonModifierFlags
+        let opened: UInt64
+        var target: String?
+        var releasedAt: UInt64?
+        var released: Bool { releasedAt != nil }
+        var deliveredThrough: UInt64 = 0
+        var observedModifierSequence: UInt64 = 0
+        var handledModifier = ModifierChange(sequence: 0, timestamp: 0)
+        var pending = [WindowCommand]()
+
+        init(_ chords: Set<Chord>, _ hold: CarbonModifierFlags, _ opened: UInt64, _ target: String?) {
+            self.chords = chords
+            self.hold = hold
+            self.opened = opened
+            self.target = target
+        }
+    }
+
+    enum LocalDelivery {
+        case ordinary, stale, awaitingSwitch
+        case command(target: String?, released: Bool)
+    }
+
+    private static var commands: WindowCommands?
+    private static var claimedSwitchSequence: UInt64?
+
+    /// Only configured close/quit chords in a focus-on-release session can postpone dismissal.
+    /// The tap reads a copy; it never consults a session, a preference or an AppKit object.
+    static func trackWindowCommands(in session: SwitcherSession?, since timestamp: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        var config: WindowCommands?
+        if let session, !session.forceDoNothingOnRelease, Preferences.effectiveShortcutStyle(session.shortcutIndex) == .focusOnRelease,
+           let hold = ControlsTab.shortcuts[Preferences.indexToName("holdShortcut", session.shortcutIndex)]?.shortcut.carbonModifierFlags.cleaned(), hold != 0 {
+            let chords = WindowCommandAction.allCases.compactMap { action -> Chord? in
+                guard let binding = ControlsTab.shortcuts[action.rawValue], binding.scope == .local, binding.triggerPhase == .down,
+                      binding.index == nil || binding.index == session.shortcutIndex, binding.shortcut.keyCode != .none else { return nil }
+                return Chord(keyCode: binding.shortcut.carbonKeyCode, modifiers: binding.shortcut.carbonModifierFlags | hold)
+            }
+            config = WindowCommands(Set(chords), hold, timestamp, session.selectedTarget)
+        }
+        lock.lock()
+        commands = config
+        lock.unlock()
+    }
+
+    static func updateWindowCommandTarget(_ target: String?) {
+        lock.lock()
+        commands?.target = target
+        lock.unlock()
+    }
+
+    /// The tap can see W before main has finished applying the Tab or arrow physically preceding it.
+    static func didNavigate(to target: String?, at timestamp: UInt64?, modifier: ModifierChange? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let config = commands else { return }
+        // Modifier edges and W/Q can carry timestamps in the opposite order to the passive tap.
+        // AppKit identifies its W/Q by timestamp. The tap orders it against the surrounding modifiers.
+        let sequence = modifier?.sequence ?? (timestamp == nil ? claimedSwitchSequence : nil)
+        for i in config.pending.indices {
+            let press = config.pending[i]
+            if sequence.map({ press.sequence > $0 }) ?? (timestamp.map { press.timestamp > $0 } == true) {
+                config.pending[i].target = target
+            }
+        }
+    }
+
+    /// A native key event retains its physical timestamp even when its AppKit monitor runs after Option-up.
+    static func takeWindowCommand(_ chord: Chord, timestamp: UInt64, isARepeat: Bool) -> LocalDelivery {
+        lock.lock()
+        defer { lock.unlock() }
+        guard timestamp != 0, let config = commands else { return .ordinary }
+        guard !isARepeat, config.chords.contains(chord) else {
+            // AppKit can deliver the next letter while the released session still awaits a held command.
+            // Its own flags also identify an unheld press if it overtakes the modifier tap.
+            if let release = config.releasedAt, timestamp >= release { return .stale }
+            if !config.pending.isEmpty, chord.modifiers & config.hold != config.hold { return .stale }
+            return .ordinary
+        }
+        if let i = config.pending.firstIndex(where: { $0.timestamp == timestamp && $0.chord == chord }) {
+            if switchPrecedesLocked(config.pending[i], config) {
+                config.pending[i].received = true
+                return .awaitingSwitch
+            }
+            let press = config.pending.remove(at: i)
+            config.deliveredThrough = max(config.deliveredThrough, timestamp)
+            return .command(target: press.ambiguous ? nil : press.target, released: config.released)
+        }
+        guard timestamp >= config.opened, !config.released, timestamp > config.deliveredThrough else { return .stale }
+        config.deliveredThrough = timestamp
+        let press = WindowCommand(sequence: nextSequence(), timestamp: timestamp, chord: chord, target: config.target, precedingModifierSequence: config.observedModifierSequence)
+        guard config.handledModifier.timestamp <= timestamp, !switchPrecedesLocked(press, config) else { return .stale }
+        return .command(target: config.target, released: false)
+    }
+
+    static func switchPrecedesWindowCommand(_ chord: Chord, timestamp: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let config = commands, let press = config.pending.first(where: { $0.timestamp == timestamp && $0.chord == chord }) else { return false }
+        return switchPrecedesLocked(press, config)
+    }
+
+    private static func switchPrecedesLocked(_ press: WindowCommand, _ config: WindowCommands) -> Bool {
+        if press.precedingModifierSequence > config.handledModifier.sequence { return true }
+        for input in inputs.reversed() where input.sequence < press.sequence {
+            switch input {
+            case let .flags(_, modifiers) where modifiers & config.hold != config.hold: return false
+            case let .keyDown(_, _, claimed): return !claimed
+            default: continue
+            }
+        }
+        return false
+    }
+
+    static func windowCommandAwaited(before hotkey: Chord? = nil) -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let first = commands?.pending.first else { return nil }
+        if let hotkey, let earlier = inputs.first(where: {
+            if case let .keyDown(_, chord, claimed) = $0 { return !claimed && chord == hotkey }
+            return false
+        }), earlier.sequence < first.sequence { return nil }
+        return first.sequence
+    }
+
+    static var windowHoldWasReleased: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return commands?.released == true
+    }
+
+    static func forgetWindowCommand(_ sequence: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let config = commands, let i = config.pending.firstIndex(where: { $0.sequence == sequence }) else { return false }
+        if config.released {
+            // The whole hold has ended. A burst of intercepted commands shares one grace period.
+            config.pending.removeAll { !$0.received }
+        } else {
+            guard !config.pending[i].received else { return false }
+            let press = config.pending.remove(at: i)
+            config.deliveredThrough = max(config.deliveredThrough, press.timestamp)
+        }
+        return true
+    }
+
     private static let capacity = 64
     private static var inputs = [Input]()
     // Expiry callbacks outlive registration changes, so sequence identities must not be reused.
@@ -73,28 +215,65 @@ enum ModifierReleaseLog {
         resetLocked()
     }
 
-    static func record(_ flags: NSEvent.ModifierFlags) {
+    @discardableResult
+    static func record(_ flags: NSEvent.ModifierFlags, timestamp: UInt64 = DispatchTime.now().uptimeNanoseconds) -> ModifierChange {
         let modifiers = cocoaToCarbonFlags(flags).cleaned()
         lock.lock()
         defer { lock.unlock() }
+        let change = ModifierChange(sequence: nextSequence(), timestamp: timestamp)
         latestModifiers = modifiers
-        appendLocked(.flags(sequence: nextSequence(), modifiers: modifiers))
+        if let config = commands, !config.released, timestamp >= config.opened {
+            if modifiers & config.hold == config.hold {
+                config.observedModifierSequence = change.sequence
+            } else {
+                config.releasedAt = timestamp
+            }
+        }
+        appendLocked(.flags(sequence: change.sequence, modifiers: modifiers))
         if modifiers == 0 { claimsAwaitingKeyDown.removeAll(keepingCapacity: true) }
+        return change
+    }
+
+    static func handled(_ change: ModifierChange) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let config = commands, change.timestamp >= config.opened, change.sequence > config.handledModifier.sequence else { return }
+        config.handledModifier = change
     }
 
     /// Identifies the observed press for cleanup after the main loop can process its hotkey.
     @discardableResult
-    static func recordKeyDown(_ keyCode: UInt32, _ flags: NSEvent.ModifierFlags, isARepeat: Bool = false) -> UInt64? {
+    static func recordKeyDown(_ keyCode: UInt32, _ flags: NSEvent.ModifierFlags, isARepeat: Bool = false, timestamp: UInt64 = DispatchTime.now().uptimeNanoseconds) -> UInt64? {
         guard !isARepeat else { return nil }
         let chord = Chord(keyCode: keyCode, modifiers: cocoaToCarbonFlags(flags))
         lock.lock()
         defer { lock.unlock() }
-        guard switchingChords.contains(chord) else { return nil }
+        guard switchingChords.contains(chord) else {
+            recordWindowCommandLocked(chord, timestamp)
+            return nil
+        }
         let count = claimsAwaitingKeyDown[chord] ?? 0
         if count > 0 { claimsAwaitingKeyDown[chord] = count == 1 ? nil : count - 1 }
         let keySequence = nextSequence()
         appendLocked(.keyDown(sequence: keySequence, chord: chord, claimed: count > 0))
         return keySequence
+    }
+
+    /// The active HID tap consumes a bound Escape before the passive tap can observe it.
+    static func recordAbsorbedCommand(_ key: UInt32, _ flags: NSEvent.ModifierFlags, timestamp: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        recordWindowCommandLocked(Chord(keyCode: key, modifiers: cocoaToCarbonFlags(flags)), timestamp)
+    }
+
+    private static func recordWindowCommandLocked(_ chord: Chord, _ timestamp: UInt64) {
+        guard let config = commands, !config.released, timestamp >= config.opened, timestamp > config.deliveredThrough,
+              config.chords.contains(chord) else { return }
+        guard config.pending.count < capacity else {
+            config.deliveredThrough = timestamp
+            return
+        }
+        config.pending.append(WindowCommand(sequence: nextSequence(), timestamp: timestamp, chord: chord, target: config.target, precedingModifierSequence: config.observedModifierSequence))
     }
 
     /// Drops this key-down if Carbon never claimed it. Its position is not kept as a boundary either: as far
@@ -142,11 +321,24 @@ enum ModifierReleaseLog {
             if case let .keyDown(_, candidate, claimed) = input { return !claimed && candidate == chord }
             return false
         }), case let .keyDown(keySequence, _, _) = inputs[index] else {
+            claimedSwitchSequence = nil
             if latestModifiers == (latestModifiers | chord.modifiers) {
                 claimsAwaitingKeyDown[chord, default: 0] += 1
             }
             return false
         }
+        // Carbon cannot identify which identical press survived a later event tap. If the possible
+        // presses straddle a destructive command, neither side of the move is a safe destination.
+        if let config = commands, !config.pending.isEmpty,
+           let last = inputs.last(where: {
+               if case let .keyDown(_, candidate, claimed) = $0 { return !claimed && candidate == chord }
+               return false
+           }) {
+            for i in config.pending.indices where keySequence < config.pending[i].sequence && config.pending[i].sequence < last.sequence {
+                config.pending[i].ambiguous = true
+            }
+        }
+        claimedSwitchSequence = keySequence
         inputs[index] = .keyDown(sequence: keySequence, chord: chord, claimed: true)
         let nextKeySequence = inputs.dropFirst(index + 1).first(where: { input in
             if case .keyDown = input { return true }
@@ -164,13 +356,12 @@ enum ModifierReleaseLog {
         return sequence
     }
 
-    /// Consecutive flags entries fold into one carrying the AND of their modifiers. A claim only asks whether
-    /// SOME entry between two key-downs lacked a hold modifier, and a bit is missing from the AND exactly
-    /// when it is missing from some entry, so nothing a claim can read changes. What it buys is that typing
-    /// during a stall (two flags changes per capital letter) no longer grows the log or evicts the one
-    /// key-down a delayed hotkey needs.
+    /// Folding modifier changes preserves whether a hold was released without letting typing evict a delayed
+    /// hotkey. Close and Quit are recorded separately: folding across a pending command would move a later
+    /// release ahead of it and hide the navigation that determines its target.
     private static func appendLocked(_ input: Input) {
-        if case let .flags(_, modifiers) = input, case let .flags(sequence, previous)? = inputs.last {
+        if case let .flags(_, modifiers) = input, case let .flags(sequence, previous)? = inputs.last,
+           (commands?.pending.last?.sequence ?? 0) <= sequence {
             inputs[inputs.count - 1] = .flags(sequence: sequence, modifiers: previous & modifiers)
             return
         }
@@ -188,5 +379,10 @@ enum ModifierReleaseLog {
         inputs.removeAll(keepingCapacity: true)
         claimsAwaitingKeyDown.removeAll(keepingCapacity: true)
         latestModifiers = 0
+        claimedSwitchSequence = nil
+        if let config = commands, let last = config.pending.last {
+            config.deliveredThrough = max(config.deliveredThrough, last.timestamp)
+            config.pending.removeAll(keepingCapacity: true)
+        }
     }
 }

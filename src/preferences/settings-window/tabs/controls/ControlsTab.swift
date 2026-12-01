@@ -723,6 +723,7 @@ class ControlsTab {
         let atShortcut = ATShortcut(shortcut, controlId, scope, triggerPhase, index)
         removeShortcutIfExists(controlId)
         shortcuts[controlId] = atShortcut
+        updateTrackedWindowCommands(controlId)
         if scope == .global {
             KeyboardEvents.addGlobalShortcut(controlId, atShortcut.shortcut)
             ControlsTab.toggleNativeCommandTabIfNeeded()
@@ -917,12 +918,19 @@ class ControlsTab {
         text.replacingOccurrences(of: " ", with: "\u{00A0}")
     }
 
+    private static func updateTrackedWindowCommands(_ id: String) {
+        guard let session = SwitcherSession.current,
+              WindowCommandAction(rawValue: id) != nil || id == Preferences.indexToName("holdShortcut", session.shortcutIndex) else { return }
+        ModifierReleaseLog.trackWindowCommands(in: session)
+    }
+
     private static func removeShortcutIfExists(_ controlId: String) {
         if let atShortcut = shortcuts[controlId] {
             if atShortcut.scope == .global {
                 KeyboardEvents.removeGlobalShortcut(controlId, atShortcut.shortcut)
             }
             shortcuts.removeValue(forKey: controlId)
+            updateTrackedWindowCommands(controlId)
             if atShortcut.scope == .global {
                 ControlsTab.toggleNativeCommandTabIfNeeded()
             }

@@ -8,6 +8,87 @@ class KeyboardEventsTestable {
         (0..<Preferences.maxShortcutCount).forEach { ids[Preferences.indexToName("holdShortcut", $0)] = Preferences.maxShortcutCount + $0 }
         return ids
     }
+
+    private struct Hotkey {
+        let id: Int
+        let state: ShortcutState
+        let claimRelease: () -> Bool
+
+        var precedingCommand: UInt64? {
+            guard state == .down, let name = globalShortcutsIds.first(where: { $0.value == id })?.key,
+                  let binding = ControlsTab.shortcuts[name]?.shortcut else { return nil }
+            return ModifierReleaseLog.windowCommandAwaited(before: .init(keyCode: binding.carbonKeyCode, modifiers: binding.carbonModifierFlags))
+        }
+
+        func deliver() { handleKeyboardEvent(id, state, nil, nil, false, nil, claimRelease()) }
+    }
+
+    private struct DeliveredCommand {
+        weak var session: SwitcherSession?
+        let event: NSEvent?
+        let flags: NSEvent.ModifierFlags
+        let chord: ModifierReleaseLog.Chord
+        let timestamp: UInt64
+    }
+
+    private static var deliveredCommands = [DeliveredCommand]()
+    private static var pending = [Hotkey]()
+    private static var draining = false
+
+    static func receiveHotkey(_ id: Int, _ state: ShortcutState, claimRelease: @escaping () -> Bool = { false }) {
+        if pending.isEmpty && ModifierReleaseLog.windowCommandAwaited() == nil {
+            handleKeyboardEvent(id, state, nil, nil, false, nil, claimRelease())
+            return
+        }
+        let event = Hotkey(id: id, state: state, claimRelease: claimRelease)
+        if pending.isEmpty && event.precedingCommand == nil { event.deliver(); return }
+        pending.append(event)
+        drainHotkeys()
+    }
+
+    static func waitForEarlierSwitch(_ event: NSEvent?, _ flags: NSEvent.ModifierFlags, _ chord: ModifierReleaseLog.Chord, _ timestamp: UInt64) {
+        guard let session = SwitcherSession.current else { return }
+        deliveredCommands.append(DeliveredCommand(session: session, event: event, flags: flags, chord: chord, timestamp: timestamp))
+    }
+
+    static func drainHotkeys() {
+        guard !draining, !pending.isEmpty || !deliveredCommands.isEmpty else { return }
+        draining = true
+        defer { draining = false }
+        while true {
+            if let local = deliveredCommands.first {
+                if local.session == nil || local.session !== SwitcherSession.current { deliveredCommands.removeFirst(); continue }
+                if !ModifierReleaseLog.switchPrecedesWindowCommand(local.chord, timestamp: local.timestamp) {
+                    deliveredCommands.removeFirst()
+                    handleKeyboardEvent(nil, nil, local.chord.keyCode, local.flags, false, local.event, timestamp: local.timestamp)
+                    continue
+                }
+            }
+            guard let event = pending.first else { return }
+            if let command = event.precedingCommand, let session = SwitcherSession.current {
+                expireUndeliveredCommand(command, session)
+                return
+            }
+            pending.removeFirst().deliver()
+        }
+    }
+
+    /// Start the grace only when main has regained control and actually needs this command.
+    /// A later event tap may have swallowed it, in which case waiting must never execute the action.
+    static func expireUndeliveredCommand(_ sequence: UInt64, _ session: SwitcherSession) {
+        guard session.expiringWindowCommand != sequence else { return }
+        session.expiringWindowCommand = sequence
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak session] in
+            expireWindowCommand(sequence, session)
+        }
+    }
+
+    static func expireWindowCommand(_ sequence: UInt64, _ session: SwitcherSession?) {
+        if let session, SwitcherSession.current === session, ModifierReleaseLog.forgetWindowCommand(sequence) {
+            settleLostHoldRelease(ModifierReleaseLog.windowHoldWasReleased)
+        }
+        drainHotkeys()
+    }
 }
 
 /// After dismissal starts, a key still addressed to AltTab belongs to neither its closed switcher nor
@@ -32,27 +113,52 @@ enum DismissalInput {
     }
 }
 
+func handleModifierChange(_ modifiers: NSEvent.ModifierFlags, _ change: ModifierReleaseLog.ModifierChange) {
+    handleKeyboardEvent(nil, nil, nil, modifiers, false, modifier: change)
+    ModifierReleaseLog.handled(change)
+    KeyboardEventsTestable.drainHotkeys()
+}
+
 @discardableResult
 func handleKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?, _ keyCode: UInt32?,
                          _ modifiers: NSEvent.ModifierFlags?, _ isARepeat: Bool, _ event: NSEvent? = nil,
-                         _ recordedHoldRelease: @autoclosure () -> Bool = false) -> Bool {
+                         _ recordedHoldRelease: @autoclosure () -> Bool = false, timestamp physicalTimestamp: UInt64? = nil,
+                         modifier: ModifierReleaseLog.ModifierChange? = nil) -> Bool {
     // The Escape absorption tap can consume the key before NSEvent dismissal monitors see it.
     if keyCode == UInt32(kVK_Escape) { Day15HardGatePopover.dismissOnEscape() }
+    let timestamp = keyCode != nil && SwitcherSession.isActive ? (physicalTimestamp ?? event?.cgEvent?.timestamp) : nil
+    var delivery = ModifierReleaseLog.LocalDelivery.ordinary
+    if let keyCode, let modifiers, let timestamp {
+        let chord = ModifierReleaseLog.Chord(keyCode: keyCode, modifiers: cocoaToCarbonFlags(modifiers))
+        delivery = ModifierReleaseLog.takeWindowCommand(chord, timestamp: timestamp, isARepeat: isARepeat)
+        if case .awaitingSwitch = delivery {
+            KeyboardEventsTestable.waitForEarlierSwitch(event, modifiers, chord, timestamp)
+            return true
+        }
+    }
+    if case .stale = delivery { return true }
+    defer { KeyboardEventsTestable.drainHotkeys() }
     if let event, shouldAbsorbSearchEditingKeyDown(event) {
         switch TilesView.handleSearchEditingKeyDown(event) {
-        case .handled: return true
-        case .passToField:
-            TilesView.giveTheFieldTheCaretNow()
-            return false
         case .passToShortcuts: break
+        case let result:
+            if case let .command(_, released) = delivery { settleLostHoldRelease(released) }
+            if case .passToField = result {
+                TilesView.giveTheFieldTheCaretNow()
+                return false
+            }
+            return true
         }
     }
     logKeyboardEvent(globalId, shortcutState, keyCode, modifiers, isARepeat)
-    // A queued press still belongs to the previous selection until the release check has seen it.
-    settleLostHoldRelease()
-    let someShortcutTriggered = triggerMatchingShortcuts(globalId, shortcutState, keyCode, modifiers,
-                                                          isARepeat, recordedHoldRelease())
-    return someShortcutTriggered
+    let released: Bool
+    if case let .command(_, observedRelease) = delivery {
+        released = observedRelease
+    } else {
+        settleLostHoldRelease()
+        released = recordedHoldRelease()
+    }
+    return triggerMatchingShortcuts(globalId, shortcutState, keyCode, modifiers, isARepeat, released, delivery, timestamp, modifier)
 }
 
 private func logKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?, _ keyCode: UInt32?, _ modifiers: NSEvent.ModifierFlags?, _ isARepeat: Bool) {
@@ -84,6 +190,7 @@ private func settleLostHoldRelease(_ recordedHoldRelease: Bool = false) {
 }
 
 func expireSwitchPress(_ sequence: UInt64) {
+    defer { KeyboardEventsTestable.drainHotkeys() }
     let unreported = ModifierReleaseLog.forgetUnreported(sequence)
     guard let session = SwitcherSession.current, session.pendingReleaseKeyDown == sequence else { return }
     settleLostHoldRelease(unreported)
@@ -98,11 +205,23 @@ private func shouldAbsorbSearchEditingKeyDown(_ event: NSEvent?) -> Bool {
 
 private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: ShortcutState?, _ keyCode: UInt32?,
                                       _ modifiers: NSEvent.ModifierFlags?, _ isARepeat: Bool,
-                                      _ recordedHoldRelease: Bool) -> Bool {
+                                      _ recordedHoldRelease: Bool, _ delivery: ModifierReleaseLog.LocalDelivery, _ timestamp: UInt64?,
+                                      _ modifier: ModifierReleaseLog.ModifierChange?) -> Bool {
+    let owner: SwitcherSession?
+    if case .command = delivery { owner = SwitcherSession.current } else { owner = nil }
     var someShortcutTriggered = false
     for shortcut in ControlsTab.shortcuts.values {
+        if let owner, SwitcherSession.current !== owner { return someShortcutTriggered }
         if shortcut.matches(globalId, shortcutState, keyCode, modifiers) && shortcut.shouldTrigger() {
-            shortcut.executeAction(isARepeat)
+            let previous = SwitcherSession.current?.selectedTarget
+            if case let .command(target, _) = delivery, let action = WindowCommandAction(rawValue: shortcut.id) {
+                if let target { ShortcutActions.executeWindowCommand(action, target: target, isARepeat: isARepeat) }
+            } else {
+                shortcut.executeAction(isARepeat)
+            }
+            if case .ordinary = delivery, let session = SwitcherSession.current, session.selectedTarget != previous {
+                ModifierReleaseLog.didNavigate(to: session.selectedTarget, at: timestamp, modifier: modifier)
+            }
             // we want to pass-through alt-up to the active app, since it saw alt-down previously
             if !shortcut.id.starts(with: "holdShortcut") {
                 someShortcutTriggered = true
@@ -110,7 +229,7 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
         }
         shortcut.stopRepeatIfUp()
     }
-    settleLostHoldRelease(recordedHoldRelease)
+    if owner == nil || SwitcherSession.current === owner { settleLostHoldRelease(recordedHoldRelease) }
     // TODO if we manage to move all keyboard listening to the background thread, we'll have issues returning this boolean
     // this function uses many objects that are also used on the main-thread. It also executes the actions
     // we'll have to rework this whole approach. Today we rely on somewhat in-order events/actions

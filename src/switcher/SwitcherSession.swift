@@ -7,7 +7,9 @@ import Cocoa
 /// user. Lifetime is owned by `App.showUiOrCycleSelection` (creates) and
 /// `App.hideUi` (destroys).
 final class SwitcherSession {
-    static var current: SwitcherSession?
+    static var current: SwitcherSession? {
+        didSet { if current !== oldValue { ModifierReleaseLog.trackWindowCommands(in: current) } }
+    }
     /// The physical press whose input or hotkey callback must catch up before release can commit.
     var pendingReleaseKeyDown: UInt64?
     static var isActive: Bool { current != nil }
@@ -15,10 +17,14 @@ final class SwitcherSession {
     /// Used by every per-shortcut effective preference read in `Appearance`, `TileView`, etc.
     static var activeShortcutIndex: Int { current?.shortcutIndex ?? 0 }
 
-    var shortcutIndex: Int = 0
+    var shortcutIndex: Int = 0 {
+        didSet { if oldValue != shortcutIndex && Self.current === self { ModifierReleaseLog.trackWindowCommands(in: self) } }
+    }
     let searchDiscovery = SearchDiscoveryPolicy.Opportunity()
     var isFirstSummon: Bool = true
-    var forceDoNothingOnRelease: Bool = false
+    var forceDoNothingOnRelease: Bool = false {
+        didSet { if oldValue != forceDoNothingOnRelease && Self.current === self { ModifierReleaseLog.trackWindowCommands(in: self) } }
+    }
 
     /// `systemUptime` at which the panel's pixels actually reached the screen this summon — set when our own
     /// panel's WindowServer `orderedIn` arrives (WindowServerEvents), which can lag the show's main-thread work
@@ -98,7 +104,10 @@ final class SwitcherSession {
 
     var selectedIndex: Int = 0
     var hoveredIndex: Int?
-    var selectedTarget: String?
+    var selectedTarget: String? {
+        didSet { if oldValue != selectedTarget && Self.current === self { ModifierReleaseLog.updateWindowCommandTarget(selectedTarget) } }
+    }
+    var expiringWindowCommand: UInt64?
     /// The window `hoveredIndex` MEANS, so the highlight can be re-anchored when the list changes under it.
     /// An index alone survives a structural change as a valid number pointing at a different window: insert
     /// or remove a tile before the hovered one and the hover silently moves to its neighbour, which the

@@ -207,6 +207,10 @@ class ControlsTab {
 
     static func executeAction(_ action: String) {
         shortcutsActionsTriggered.append(action)
+        if let session = SwitcherSession.current, session.selectedTarget != nil {
+            if action == "previousWindowShortcut" { session.selectedTarget = "previous" }
+            if action == "nextWindowShortcut" { session.selectedTarget = "next" }
+        }
         if action.starts(with: "holdShortcut") {
             SwitcherSession.current = nil
         }
@@ -224,6 +228,13 @@ class ControlsTab {
 }
 
 enum ShortcutActions {
+    static var windowCommandTargets = [String]()
+
+    static func executeWindowCommand(_ action: WindowCommandAction, target: String, isARepeat: Bool) {
+        windowCommandTargets.append(target)
+        ControlsTab.executeAction(action.rawValue)
+    }
+
     static func execute(_ id: String) {
         ControlsTab.executeAction(id)
     }

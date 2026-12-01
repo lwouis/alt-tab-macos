@@ -85,6 +85,10 @@ class ATShortcut {
     }
 
     private func deferHoldRelease(_ session: SwitcherSession, confirmed: Bool) -> Bool {
+        if let command = ModifierReleaseLog.windowCommandAwaited() {
+            KeyboardEventsTestable.expireUndeliveredCommand(command, session)
+            return true
+        }
         session.pendingReleaseKeyDown = ModifierReleaseLog.pressAwaitedByRelease(shortcut.carbonModifierFlags.cleaned(), confirmed: confirmed)
         return session.pendingReleaseKeyDown != nil
     }
@@ -124,6 +128,11 @@ class ATShortcut {
             KeyRepeatTimer.stopTimerForRepeatingKey(id)
         }
     }
+}
+
+enum WindowCommandAction: String, CaseIterable {
+    case close = "closeWindowShortcut"
+    case quit = "quitAppShortcut"
 }
 
 enum ShortcutTriggerPhase {

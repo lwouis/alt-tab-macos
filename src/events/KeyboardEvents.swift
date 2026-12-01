@@ -21,7 +21,7 @@ class KeyboardEvents {
     private static var hotKeyReleasedEventHandler: EventHandlerRef?
     private static var globalShortcutsAreDisabled = false
     /// Permanent passive tap on `cgSessionEventTap` + `.listenOnly`. Flags drive hold-shortcut triggering;
-    /// key-downs only preserve source order for Carbon hotkeys delayed behind a main-thread stall.
+    /// key-downs preserve the order of registered hotkeys and held window commands during a main-thread stall.
     private static var eventTap: CFMachPort?
     /// `.keyDown` tap on `cghidEventTap` + `.defaultTap`, used only to absorb Esc ahead of macOS 26
     /// Game Overlay (#5585). Created DISABLED; enabled only while a switcher session is open and a
@@ -56,16 +56,16 @@ class KeyboardEvents {
         switch type {
         case .flagsChanged:
             let modifiers = NSEvent.ModifierFlags(rawValue: UInt(cgEvent.flags.rawValue))
-            ModifierReleaseLog.record(modifiers)
+            let change = ModifierReleaseLog.record(modifiers, timestamp: cgEvent.timestamp)
             DispatchQueue.main.async {
-                handleKeyboardEvent(nil, nil, nil, modifiers, false)
+                handleModifierChange(modifiers, change)
             }
             return Unmanaged.passUnretained(cgEvent)
         case .keyDown:
             let modifiers = NSEvent.ModifierFlags(rawValue: UInt(cgEvent.flags.rawValue))
             let keyCode = UInt32(cgEvent.getIntegerValueField(.keyboardEventKeycode))
             let isARepeat = cgEvent.getIntegerValueField(.keyboardEventAutorepeat) != 0
-            if let keySequence = ModifierReleaseLog.recordKeyDown(keyCode, modifiers, isARepeat: isARepeat) {
+            if let keySequence = ModifierReleaseLog.recordKeyDown(keyCode, modifiers, isARepeat: isARepeat, timestamp: cgEvent.timestamp) {
                 forgetIfNeverReported(keySequence)
             }
             return Unmanaged.passUnretained(cgEvent)
@@ -89,8 +89,10 @@ class KeyboardEvents {
             }
             let modifiers = NSEvent.ModifierFlags(rawValue: UInt(cgEvent.flags.rawValue))
             let isARepeat = cgEvent.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            let timestamp = cgEvent.timestamp
+            if !isARepeat { ModifierReleaseLog.recordAbsorbedCommand(UInt32(kVK_Escape), modifiers, timestamp: timestamp) }
             DispatchQueue.main.async {
-                handleKeyboardEvent(nil, nil, UInt32(kVK_Escape), modifiers, isARepeat, nil)
+                handleKeyboardEvent(nil, nil, UInt32(kVK_Escape), modifiers, isARepeat, nil, timestamp: timestamp)
             }
             return nil
         case .tapDisabledByUserInput, .tapDisabledByTimeout:
@@ -250,7 +252,7 @@ class KeyboardEvents {
         // filtered out at the system level for both.
         //
         // Two taps. The session tap is passive: flags drive hold-shortcut triggering, while key-downs are
-        // only recorded to preserve their order relative to those flags when Carbon drains late. It never
+        // recorded only for registered navigation or the active session’s close/quit commands. It never
         // handles or suppresses typing. The Esc tap is cghid + defaultTap (the only way to swallow Esc ahead
         // of macOS 26 Game Overlay, #5585); it is disabled outside a switcher session, keeping the active HID
         // path out of normal typing for #5766.
@@ -294,8 +296,7 @@ class KeyboardEvents {
                 #if DEBUG
                 KeyboardEvents.traceTabDelivery(globalId, down: true)
                 #endif
-                handleKeyboardEvent(globalId, .down, nil, nil, false, nil,
-                                    KeyboardEvents.claimRecordedRelease(globalId))
+                KeyboardEventsTestable.receiveHotkey(globalId, .down) { KeyboardEvents.claimRecordedRelease(globalId) }
                 return noErr
             }, eventTypes.count, &eventTypes, nil, &hotKeyPressedEventHandler)
         }
@@ -307,7 +308,7 @@ class KeyboardEvents {
                 #if DEBUG
                 KeyboardEvents.traceTabDelivery(Int(id.id), down: false)
                 #endif
-                handleKeyboardEvent(Int(id.id), .up, nil, nil, false)
+                KeyboardEventsTestable.receiveHotkey(Int(id.id), .up)
                 return noErr
             }, eventTypes.count, &eventTypes, nil, &hotKeyReleasedEventHandler)
         }
