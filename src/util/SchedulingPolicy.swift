@@ -66,7 +66,7 @@ struct ThrottleSlot<Work> {
     }
 }
 
-/// **When the open switcher repaints after an external event** (`App.switcherUiRepaintCoalescer`).
+/// Timing for catalogue changes in the open switcher (see `RepaintCoalescer`).
 ///
 /// Trailing edge, not leading: a repaint is scheduled one frame out and everything arriving before it
 /// collapses into it. A leading edge paints on the FIRST event of a burst, which is the one moment the

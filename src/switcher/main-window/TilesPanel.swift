@@ -171,7 +171,10 @@ class TilesPanel: NSPanel, SwitcherAuxiliarySurface {
         }
         ContextMenuEvents.toggle(true)
         CursorEvents.toggle(true)
-        DispatchQueue.main.async { TilesView.scrollView.flashScrollers() }
+        DispatchQueue.main.async { [weak session = SwitcherSession.current] in
+            guard let session, SwitcherSession.current === session, session.gridIsPresented else { return }
+            TilesView.scrollView.flashScrollers()
+        }
         SearchDiscoveryHint.shared.switcherShown()
     }
 
@@ -221,18 +224,21 @@ extension TilesPanel: NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         // other windows can steal key focus from alt-tab; we make sure that if it's active, if keeps key focus
         // dispatching to the main queue is necessary to introduce a delay in scheduling the makeKey; otherwise it is ignored
-        DispatchQueue.main.async {
-            if SwitcherSession.isActive {
-                TilesPanel.shared.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.async { [weak session = SwitcherSession.current] in
+            if let current = SwitcherSession.current {
+                guard session === current, current.gridIsPresented else { return }
+                if !self.isKeyWindow { self.makeKeyAndOrderFront(nil) }
+            } else {
+                MainMenu.toggle(true)
             }
-            MainMenu.toggle(true)
         }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         // we toggle the mainMenu off when showing the main window
         // this avoids command+q from quitting AltTab itself, or command+p from printing
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak session = SwitcherSession.current] in
+            guard let session, SwitcherSession.current === session, self.isKeyWindow else { return }
             MainMenu.toggle(false)
             if TilesView.isSearchEditing {
                 MainMenu.toggleEditMenu(true)

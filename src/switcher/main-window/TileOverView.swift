@@ -29,7 +29,7 @@ class TileOverView: FlippedView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         for button in windowControlButtons {
-            guard !button.isHidden else { continue }
+            guard !button.isHidden, button.window_?.id == SwitcherSession.current?.hoveredTarget else { continue }
             let buttonPoint = button.convert(point, from: self)
             if button.bounds.contains(buttonPoint) {
                 return button.hitTest(button.convert(point, from: self))
@@ -50,7 +50,7 @@ class TileOverView: FlippedView {
                 target.statusIcons.ensureTooltipsInstalled()
             }
         }
-        guard newTarget !== previousTarget else {
+        guard newTarget !== previousTarget || newTarget?.window_?.id != SwitcherSession.current?.hoveredTarget else {
             updateButtonHover(location)
             return
         }
@@ -69,7 +69,7 @@ class TileOverView: FlippedView {
     /// Find the TrafficLightButton at the given point (in TileOverView's coordinate space)
     func findButton(_ location: NSPoint) -> TrafficLightButton? {
         guard isShowingWindowControls else { return nil }
-        for button in windowControlButtons where !button.isHidden {
+        for button in windowControlButtons where !button.isHidden && button.window_?.id == SwitcherSession.current?.hoveredTarget {
             let buttonPoint = button.convert(location, from: self)
             if button.bounds.contains(buttonPoint) {
                 return button
@@ -106,11 +106,9 @@ class TileOverView: FlippedView {
 
     func resetHoveredWindow() {
         previousTarget = nil
-        SwitcherSession.current?.hoveredTarget = nil
-        if let oldIndex = SwitcherSession.current?.hoveredIndex {
-            SwitcherSession.current?.hoveredIndex = nil
-            TilesView.highlight(oldIndex)
-        }
+        guard let session = SwitcherSession.current, session.hoveredTarget != nil else { return hideWindowControls() }
+        session.clearHover()
+        App.requestPresentation(.selection, for: session)
         hideWindowControls()
     }
 

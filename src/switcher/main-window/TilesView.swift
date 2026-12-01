@@ -46,9 +46,13 @@ class TilesView {
     static var isSearchEditing: Bool { searchMode == .editing }
 
     static func startSearchSession(_ startInSearchMode: Bool) {
-        searchField.stringValue = ""
         Windows.updateSearchQuery("")
         searchMode = SearchModeResolver.startMode(startInSearch: startInSearchMode)
+    }
+
+    static func prepareSearchFieldForPresentation(_ session: SwitcherSession) {
+        let query = session.searchQuery
+        if searchField.stringValue != query { searchField.stringValue = query }
         updateSearchFieldEditability()
     }
 
@@ -70,8 +74,9 @@ class TilesView {
     /// `focusingSelectedTile` moves the tile focus into the same deferred turn: handing first responder to the
     /// tile resigns the field just the same.
     private static func takeTheCaretFromTheField(focusingSelectedTile: Bool = false) {
-        DispatchQueue.main.async {
-            guard searchMode == .off else { return } // search restarted meanwhile and owns the field now
+        let owner = SwitcherSession.current
+        DispatchQueue.main.async { [weak owner] in
+            guard SwitcherSession.current === owner, searchMode == .off else { return } // search restarted meanwhile and owns the field now
             if focusingSelectedTile && SwitcherSession.current != nil { focusSelectedTileIfPossible() }
             searchField.stringValue = ""
             updateSearchFieldEditability()
@@ -92,7 +97,7 @@ class TilesView {
         searchMode = .off
         clearHover()
         Windows.updateSearchQuery("")
-        App.refreshUi(true)
+        App.refreshUiAfterSearchChange()
         takeTheCaretFromTheField(focusingSelectedTile: true)
     }
 
@@ -108,7 +113,7 @@ class TilesView {
                 SwitcherSession.current?.forceDoNothingOnRelease = true
                 clearHover()
                 stopKeyRepeatTimers()
-                App.refreshUi(true)
+                App.refreshUiAfterSearchChange()
                 giveTheFieldTheCaret()
             default:
                 return
@@ -121,8 +126,8 @@ class TilesView {
     /// `TilesPanel.show()` has only SET alpha at this point, so a stall here would keep the old frame on
     /// screen. Measured under 1ms on macOS 26.6.2; the deferral is for the tail, not the median.
     private static func giveTheFieldTheCaret() {
-        DispatchQueue.main.async {
-            guard searchMode == .editing, SwitcherSession.isActive else { return }
+        DispatchQueue.main.async { [weak session = SwitcherSession.current] in
+            guard let session, SwitcherSession.current === session, session.gridIsPresented, searchMode == .editing else { return }
             giveTheFieldTheCaretNow()
         }
     }
@@ -210,13 +215,12 @@ class TilesView {
         clearHover()
         Windows.updateSearchQuery(query)
         stopKeyRepeatTimers()
-        App.refreshUi(true)
+        App.refreshUiAfterSearchChange()
     }
 
     private static func clearHover() {
         guard let session = SwitcherSession.current, session.hoveredIndex != nil else { return }
         thumbnailOverView.resetHoveredWindow()
-        TilesView.highlight(session.selectedIndex)
     }
 
     private static func stopKeyRepeatTimers() {
@@ -226,10 +230,8 @@ class TilesView {
     }
 
     private static func focusSelectedTileIfPossible() {
-        let index = SwitcherSession.current?.selectedIndex ?? 0
-        guard index >= 0, index < TilesView.recycledViews.count else { return }
-        let tile = TilesView.recycledViews[index]
-        guard tile.window_ != nil, tile.window != nil else { return }
+        guard let session = SwitcherSession.current, let tile = boundTile(session.selectedTarget, session.selectedIndex),
+              tile.window != nil else { return }
         TilesPanel.shared.makeFirstResponder(tile)
     }
 
@@ -386,67 +388,54 @@ class TilesView {
         Self.updateCachedSizes()
     }
 
-    static func highlight(_ indexInRecycledViews: Int) {
-        guard indexInRecycledViews >= 0, indexInRecycledViews < recycledViews.count else { return }
-        let view = recycledViews[indexInRecycledViews]
-        view.indexInRecycledViews = indexInRecycledViews
-        guard view.frame != .zero else { return }
-        view.drawHighlight()
-        let underLayer = TilesView.thumbnailUnderLayer
-        let selectedIndex = SwitcherSession.current?.selectedIndex ?? 0
-        guard selectedIndex >= 0, selectedIndex < recycledViews.count else { return }
-        let focusedView = recycledViews[selectedIndex]
-        let hoveredView = SwitcherSession.current?.hoveredIndex.flatMap { $0 >= 0 && $0 < recycledViews.count ? recycledViews[$0] : nil }
-        underLayer.updateHighlight(
-            focusedView: focusedView.frame != .zero ? focusedView : nil,
-            hoveredView: hoveredView != focusedView && hoveredView?.frame != .zero ? hoveredView : nil
-        )
+    private static weak var visibleIconLabel: TileView?
+
+    /// The displayed grid can still have the previous order while a structural repaint is pending.
+    /// A recycled tile can only receive the scroll, label or first responder for its bound destination.
+    private static func boundTile(_ id: String?, _ index: Int?) -> TileView? {
+        guard let id, let document = scrollView?.documentView else { return nil }
+        if let index, recycledViews.indices.contains(index), recycledViews[index].window_?.id == id,
+           recycledViews[index].superview === document { return recycledViews[index] }
+        return recycledViews.first { $0.window_?.id == id && $0.superview === document }
     }
 
-    static func nextRow(_ direction: Direction, allowWrap: Bool = true) -> [TileView]? {
-        let step = direction == .down ? 1 : -1
-        if let currentRow = Windows.selectedWindow()?.rowIndex {
-            var nextRow = currentRow + step
-            if nextRow >= rows.count {
-                if allowWrap {
-                    nextRow = nextRow % rows.count
-                } else {
-                    return nil
-                }
-            } else if nextRow < 0 {
-                if allowWrap {
-                    nextRow = rows.count + nextRow
-                } else {
-                    return nil
-                }
-            }
-            if ((step > 0 && nextRow < currentRow) || (step < 0 && nextRow > currentRow)) &&
-                   (ATShortcut.lastEventIsARepeat || !KeyRepeatTimer.timerIsSuspended) {
-                return nil
-            }
-            return rows[nextRow]
+    static func presentSelection(_ session: SwitcherSession, scrollTo: String?) {
+        let focused = boundTile(session.selectedTarget, session.selectedIndex)
+        let hovered = boundTile(session.hoveredTarget, session.hoveredIndex)
+        if Preferences.effectiveAppearanceStyle(session.shortcutIndex) == .appIcons {
+            let label = hovered ?? focused
+            if visibleIconLabel !== label { visibleIconLabel?.label.isHidden = true }
+            label?.showAppIconsLabel()
+            visibleIconLabel = label
+        } else {
+            visibleIconLabel = nil
         }
-        return nil
+        thumbnailUnderLayer.updateHighlight(focusedView: focused, hoveredView: hovered !== focused ? hovered : nil)
+        if thumbnailOverView.previousTarget !== hovered { thumbnailOverView.previousTarget = nil }
+        if let hovered {
+            if thumbnailOverView.isShowingWindowControls { thumbnailOverView.showWindowControls(for: hovered) }
+        } else if thumbnailOverView.isShowingWindowControls {
+            thumbnailOverView.hideWindowControls()
+        }
+        if let id = scrollTo, let focused, focused.window_?.id == id {
+            scrollView.contentView.scrollToVisible(focused.frame)
+        }
     }
 
-    static func navigateUpOrDown(_ direction: Direction, allowWrap: Bool = true) {
-        let selectedIndex = SwitcherSession.current?.selectedIndex ?? 0
-        guard selectedIndex < TilesView.recycledViews.count else { return }
-        let focusedViewFrame = TilesView.recycledViews[selectedIndex].frame
-        let originCenter = NSMidX(focusedViewFrame)
-        guard let targetRow = nextRow(direction, allowWrap: allowWrap), !targetRow.isEmpty else { return }
-        let leftSide = originCenter < NSMidX(contentView.frame)
-        let leadingSide = App.shared.userInterfaceLayoutDirection == .leftToRight ? leftSide : !leftSide
-        let iterable = leadingSide ? targetRow : targetRow.reversed()
-        guard let targetView = iterable.first(where: {
-            if App.shared.userInterfaceLayoutDirection == .leftToRight {
-                return leadingSide ? NSMaxX($0.frame) > originCenter : NSMinX($0.frame) < originCenter
-            }
-            return leadingSide ? NSMinX($0.frame) < originCenter : NSMaxX($0.frame) > originCenter
-        }) ?? iterable.last else { return }
-        guard let targetIndex = TilesView.recycledViews.firstIndex(of: targetView) else { return }
-        SwitcherSession.current?.performUserSelection {
-            Windows.updateSelectedAndHoveredWindowIndex(targetIndex)
+    static func requestTileResponder(_ id: String?, _ session: SwitcherSession) {
+        guard let id else { return }
+        session.responderTarget = id
+        guard !session.responderScheduled, TilesPanel.shared.isKeyWindow, !isSearchEditing else { return }
+        session.responderScheduled = true
+        // AppKit can delay showing the panel if a tile takes first responder before it is on screen.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(10)) { [weak session] in
+            guard let session, SwitcherSession.current === session else { return }
+            session.responderScheduled = false
+            guard session.gridIsPresented, !isSearchEditing, TilesPanel.shared.isKeyWindow, let id = session.responderTarget,
+                  id == session.selectedTarget || id == session.hoveredTarget,
+                  let tile = boundTile(id, id == session.selectedTarget ? session.selectedIndex : session.hoveredIndex),
+                  tile.window != nil, TilesPanel.shared.firstResponder !== tile else { return }
+            TilesPanel.shared.makeFirstResponder(tile)
         }
     }
 
@@ -471,7 +460,6 @@ class TilesView {
                 }
                 lastRowSignature = rowSignature
             }
-            highlightStartView()
             if let preservedScrollOrigin {
                 restoreScrollOrigin(preservedScrollOrigin)
             }
@@ -643,35 +631,22 @@ class TilesView {
     }
 
     static func centerRows(_ maxX: CGFloat) {
+        guard let session = SwitcherSession.current else { return }
         let offsets = TileGridLayout.centeringOffsets(rowWidths: rows.map { $0.map { $0.frame.size.width } },
             padding: Appearance.interCellPadding, within: maxX)
-        let sign: CGFloat = App.shared.userInterfaceLayoutDirection == .leftToRight ? 1 : -1
-        for (rowIndex, row) in rows.enumerated() {
-            guard SwitcherSession.isActive else { return }
-            guard offsets[rowIndex] > 0 else { continue }
-            for view in row { view.frame.origin.x += sign * offsets[rowIndex] }
-        }
-    }
-
-    private static func highlightStartView() {
-        let session = SwitcherSession.current
-        if Windows.selectedWindow() != nil {
-            TilesView.highlight(session?.selectedIndex ?? 0)
-        } else {
-            thumbnailUnderLayer.updateHighlight(focusedView: nil, hoveredView: nil)
-            thumbnailOverView.hideWindowControls()
-        }
-        if let hoveredWindowIndex = session?.hoveredIndex,
-           hoveredWindowIndex >= 0,
-           hoveredWindowIndex < Windows.list.count,
-           Windows.shouldDisplay(Windows.list[hoveredWindowIndex]) {
-            TilesView.highlight(hoveredWindowIndex)
-            if thumbnailOverView.isShowingWindowControls {
-                thumbnailOverView.showWindowControls(for: TilesView.recycledViews[hoveredWindowIndex])
+        let leftToRight = App.shared.userInterfaceLayoutDirection == .leftToRight
+        let navigationRows = rows.enumerated().map { rowIndex, row in
+            row.compactMap { view -> SwitcherGridNavigation.Cell? in
+                guard let id = view.window_?.id else { return nil }
+                var frame = view.frame
+                if offsets[rowIndex] > 0 {
+                    frame.origin.x += (leftToRight ? 1 : -1) * offsets[rowIndex]
+                    view.frame.origin = frame.origin
+                }
+                return SwitcherGridNavigation.Cell(id: id, minX: frame.minX, maxX: frame.maxX)
             }
-        } else {
-            thumbnailOverView.hideWindowControls()
         }
+        session.navigation = SwitcherGridNavigation(rows: navigationRows, middleX: contentView.frame.midX, leftToRight: leftToRight)
     }
 
     static func windowIdsInViewport() -> Set<CGWindowID> {
@@ -838,7 +813,7 @@ class TilesDocumentView: FlippedView {
             if let target {
                 dragTarget = target
                 if restartTimer { restartDraggingTimer(location) }
-                target.mouseMovedCallback()
+                target.hoverBoundWindow()
             }
             return .link
         }
@@ -847,9 +822,10 @@ class TilesDocumentView: FlippedView {
     private func restartDraggingTimer(_ location: NSPoint) {
         timerResetLocation = location
         dragAndDropTimer?.invalidate()
-        dragAndDropTimer = Timer(timeInterval: Self.dragAndDropTimerDelay, repeats: false, block: { [weak self] _ in
-            guard let self, let dragTarget = self.dragTarget else { return }
-            dragTarget.mouseUpCallback()
+        dragAndDropTimer = Timer(timeInterval: Self.dragAndDropTimerDelay, repeats: false, block: { [weak self, weak session = SwitcherSession.current, weak destination = dragTarget?.window_] _ in
+            guard let session, SwitcherSession.current === session, let destination,
+                  let target = self?.dragTarget, target.window_ === destination else { return }
+            target.focusBoundWindow()
         })
         dragAndDropTimer?.tolerance = 0.2
         if let dragAndDropTimer { RunLoop.main.add(dragAndDropTimer, forMode: .common) }

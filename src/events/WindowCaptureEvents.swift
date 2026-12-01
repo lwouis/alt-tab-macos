@@ -27,7 +27,8 @@ class WindowCaptureScreenshots {
         let size: CGSize
         let scaleFactor: CGFloat
         let isFullscreen: Bool
-        let fullRes: Bool
+        let previewSession: UUID?
+        var fullRes: Bool { previewSession != nil }
         /// top-left global, like `Window.position`; nil when AX hasn't reported the position
         let frame: CGRect?
         let pid: pid_t
@@ -52,13 +53,15 @@ class WindowCaptureScreenshots {
         // races with main-thread mutation and can corrupt the heap.
         // Trade-off: size is fixed at call time, so a window resized between snapshot and capture will be captured
         // at the old size. Acceptable because the next refresh will re-snapshot.
+        let previewSession = fullRes ? SwitcherSession.current?.previewCaptureId : nil
+        guard !fullRes || previewSession != nil else { return }
         var requests = [CGWindowID: CaptureRequest]()
         let candidatesByPid = childCandidatesByPid()
         for window in windowsToScreenshot {
             guard let wid = window.cgWindowId, let size = window.size else { continue }
             let scaleFactor = WindowThumbnails.captureScaleFactor(window)
             requests[wid] = CaptureRequest(window: window, size: size, scaleFactor: scaleFactor,
-                isFullscreen: window.isFullscreen, fullRes: fullRes,
+                isFullscreen: window.isFullscreen, previewSession: previewSession,
                 frame: window.position.map { CGRect(origin: $0, size: size) }, pid: window.application.pid,
                 childCandidates: candidatesByPid[window.application.pid] ?? [])
         }
@@ -232,16 +235,16 @@ class WindowCaptureScreenshots {
                 // that one case stays on captureSampleBuffer. Its CGImage copy (vs a shared IOSurface) is acceptable
                 // even at full resolution now that Preview frames are fetched lazily, a few per session (#5861).
                 if #available(macOS 26.0, *), !request.isFullscreen {
-                    captureScreenshot(filter, config, window, source, request.fullRes, area, finish)
+                    captureScreenshot(filter, config, window, source, request.previewSession, area, finish)
                 } else {
-                    captureSampleBuffer(filter, config, window, source, request.fullRes, area, finish)
+                    captureSampleBuffer(filter, config, window, source, request.previewSession, area, finish)
                 }
             }
         }
     }
 
     @available(macOS 26.0, *)
-    private static func captureScreenshot(_ filter: SCContentFilter, _ streamConfig: SCStreamConfiguration, _ window: Window, _ source: RefreshCausedBy, _ fullRes: Bool, _ area: CGRect?, _ finish: @escaping () -> Void) {
+    private static func captureScreenshot(_ filter: SCContentFilter, _ streamConfig: SCStreamConfiguration, _ window: Window, _ source: RefreshCausedBy, _ previewSession: UUID?, _ area: CGRect?, _ finish: @escaping () -> Void) {
         let config = SCScreenshotConfiguration()
         config.width = streamConfig.width
         config.height = streamConfig.height
@@ -254,28 +257,29 @@ class WindowCaptureScreenshots {
             // fullscreen transition, and the next refresh re-routes it. Retrying here would silently reintroduce
             // the stream churn this path exists to avoid, and would hide new failure modes from the logs.
             guard let cgImage = output?.sdrImage, error == nil else { Logger.error { "\(window.debugId) \(output == nil) \(error)" }; return }
-            deliver(window, source, .cgImage(cgImage), fullRes, area)
+            deliver(window, source, .cgImage(cgImage), previewSession, area)
         }
     }
 
-    private static func captureSampleBuffer(_ filter: SCContentFilter, _ config: SCStreamConfiguration, _ window: Window, _ source: RefreshCausedBy, _ fullRes: Bool, _ area: CGRect?, _ finish: @escaping () -> Void) {
+    private static func captureSampleBuffer(_ filter: SCContentFilter, _ config: SCStreamConfiguration, _ window: Window, _ source: RefreshCausedBy, _ previewSession: UUID?, _ area: CGRect?, _ finish: @escaping () -> Void) {
         SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config) { [weak window] sampleBuffer, error in
             finish()
             guard let window else { return }
             guard let sampleBuffer, error == nil else { Logger.error { "\(window.debugId) \(sampleBuffer == nil) \(error)" }; return }
             guard let pixelBuffer = sampleBuffer.pixelBuffer() ?? sampleBuffer.imageBuffer else { Logger.error { "\(window.debugId) no pixelBuffer" }; return }
-            deliver(window, source, .pixelBuffer(pixelBuffer), fullRes, area)
+            deliver(window, source, .pixelBuffer(pixelBuffer), previewSession, area)
         }
     }
 
-    private static func deliver(_ window: Window, _ source: RefreshCausedBy, _ contents: CALayerContents, _ fullRes: Bool, _ area: CGRect?) {
+    private static func deliver(_ window: Window, _ source: RefreshCausedBy, _ contents: CALayerContents, _ previewSession: UUID?, _ area: CGRect?) {
         guard source != .refreshOnlyThumbnailsAfterShowUi || SwitcherSession.isActive else { return }
         DispatchQueue.main.async { [weak window] in
             guard let window, source != .refreshOnlyThumbnailsAfterShowUi || SwitcherSession.isActive else { return }
-            if fullRes {
+            if let previewSession {
                 // full-res Preview frames go to the session's capped cache, not Window.thumbnail, so they
                 // are released when the session ends; swap the sharp frame in if it's the one being previewed
-                guard let session = SwitcherSession.current, let wid = window.cgWindowId else { return }
+                guard let session = SwitcherSession.current, session.gridIsPresented, session.previewCaptureId == previewSession,
+                      let wid = window.cgWindowId, Windows.byWindowId[wid] === window else { return }
                 // a mid-animation frame is refused here too; leaving the cache empty makes the next selection
                 // move re-fetch it, and the thumbnail stands in as the Preview's placeholder meanwhile
                 guard !WindowThumbnails.isPartialFrame(window, contents, fullRes: true) else { return }

@@ -39,7 +39,6 @@ class App: AppCenterApplication {
     static var sparkleDelegate: SparkleDelegate?
     static var updaterController: SPUStandardUpdaterController?
     private static var delayedDisplayWork: DispatchWorkItem?
-    private static let switcherUiRepaintCoalescer = RepaintCoalescer()
 
     override init() {
         super.init()
@@ -84,7 +83,8 @@ class App: AppCenterApplication {
     private static func beginHideUi(_ keepPreview: Bool, focusing window: Window? = nil) -> Bool {
         MainThreadStall.step()
         Logger.debug { "active:\(SwitcherSession.isActive)" }
-        guard SwitcherSession.current != nil else { return false } // already hidden
+        guard let session = SwitcherSession.current else { return false }
+        session.repaints.cancel()
         DismissalInput.begin()
         SwitcherSession.current = nil
         // The badge read only runs while a session is open, so once this one closes its quiet period has no
@@ -321,13 +321,13 @@ class App: AppCenterApplication {
 
     static func cycleSelection(_ direction: Direction, allowWrap: Bool = true) {
         SwitcherSession.current?.searchDiscovery.lastNavigationAt = ProcessInfo.processInfo.systemUptime
-        (TilesView.scrollView?.documentView as? TilesDocumentView)?.cancelDraggingTimer()
-        CursorEvents.resetDeadzone()
         if direction == .up || direction == .down {
-            TilesView.navigateUpOrDown(direction, allowWrap: allowWrap)
+            Windows.navigateVertically(down: direction == .down, allowWrap: allowWrap)
         } else {
             Windows.cycleSelectedWindowIndex(direction.step(), allowWrap: allowWrap)
         }
+        (TilesView.scrollView?.documentView as? TilesDocumentView)?.cancelDraggingTimer()
+        CursorEvents.resetDeadzone()
     }
 
     static func previousWindowShortcutWithRepeatingKey() {
@@ -357,35 +357,63 @@ class App: AppCenterApplication {
     static func refreshOpenUiAfterExternalEvent(_ windowsToScreenshot: [Window], windowRemoved: Bool = false,
                                               immediately: Bool = false) {
         WindowThumbnails.refreshAsync(windowsToScreenshot, .refreshUiAfterExternalEvent, windowRemoved: windowRemoved)
-        let repaint = {
-            guard SwitcherSession.isActive else { return }
-            if !Windows.updatesBeforeShowing() { hideUi(); return }
-            refreshUi(true)
+        guard let session = SwitcherSession.current else { return }
+        session.catalogueNeedsRefresh = !immediately
+        if immediately {
+            // Attention changes the default destination. A release can be next in the input queue.
+            guard Windows.updatesBeforeShowing() else { return hideUi() }
+            Windows.updateSelectedWindow()
         }
-        if immediately { switcherUiRepaintCoalescer.requestImmediately(repaint) }
-        else { switcherUiRepaintCoalescer.request(repaint) }
+        requestPresentation(.layout, for: session, urgent: immediately)
+    }
+
+    static func requestPresentation(_ work: RepaintCoalescer.Work, for session: SwitcherSession, urgent: Bool = false) {
+        guard session.gridIsPresented, SwitcherSession.current === session else { return }
+        session.repaints.request(work, urgent: urgent) { [weak session] work in
+            guard let session, SwitcherSession.current === session, session.gridIsPresented else { return }
+            switch work {
+            case .selection: presentSelection(session)
+            case .layout:
+                let reconcile = session.catalogueNeedsRefresh
+                session.catalogueNeedsRefresh = false
+                if reconcile, !Windows.updatesBeforeShowing() { return hideUi() }
+                refreshUi(true, reconcileSelection: reconcile)
+            }
+        }
     }
 
     #if DEBUG
     static func deferRepaintsForQa(_ milliseconds: Int) {
-        switcherUiRepaintCoalescer.deferRepaints(milliseconds: milliseconds)
+        SwitcherSession.current?.repaints.deferRepaints(milliseconds: milliseconds)
     }
     #endif
 
-    static func refreshUi(_ preserveScrollPosition: Bool = false) {
-        MainThreadStall.step()
-        guard SwitcherSession.isActive else { return }
-        let preservedScrollOrigin = preserveScrollPosition ? TilesView.currentScrollOrigin() : nil
+    static func refreshUiAfterSearchChange() {
+        guard let session = SwitcherSession.current else { return }
         Windows.updateSelectedWindow()
+        if session.gridIsPresented { refreshUi(true, reconcileSelection: false) }
+    }
+
+    private static func refreshUi(_ preserveScrollPosition: Bool = false, reconcileSelection: Bool = true) {
+        MainThreadStall.step()
+        guard let session = SwitcherSession.current else { return }
+        if reconcileSelection { Windows.updateSelectedWindow() }
+        let preservedScrollOrigin = preserveScrollPosition ? TilesView.currentScrollOrigin() : nil
         Windows.logTileDump("refreshUi")
-        guard SwitcherSession.isActive else { return }
+        guard SwitcherSession.current === session else { return }
         TilesPanel.shared.updateContents(preservedScrollOrigin)
-        guard SwitcherSession.isActive else { return }
-        Windows.voiceOverWindow() // at this point TileViews are assigned to the window, and ready
-        guard SwitcherSession.isActive else { return }
-        WindowThumbnails.previewSelectedIfNeeded()
-        guard SwitcherSession.isActive else { return }
+        guard SwitcherSession.current === session else { return }
+        presentSelection(session, afterLayout: true)
         Applications.refreshBadgesAsync()
+    }
+
+    private static func presentSelection(_ session: SwitcherSession, afterLayout: Bool = false) {
+        let intent = session.takePresentation()
+        TilesView.presentSelection(session, scrollTo: intent.scrollTarget ?? (session.gridIsPresented ? nil : session.selectedTarget))
+        guard session.gridIsPresented, SwitcherSession.current === session else { return }
+        TilesView.requestTileResponder(intent.responderTarget ?? (afterLayout ? session.selectedTarget : nil), session)
+        if afterLayout || intent.refreshPreview { WindowThumbnails.previewSelectedIfNeeded() }
+        if intent.refreshPreview { WindowThumbnails.fetchPreviewFrames() }
     }
 
     static func showUiOrCycleSelection(_ shortcutIndex: Int, _ forceDoNothingOnRelease_: Bool) {
@@ -417,11 +445,9 @@ class App: AppCenterApplication {
             if !session.isFirstSummon { SearchDiscoveryHint.shared.cancel() }
             session.isFirstSummon = false
             session.shortcutIndex = shortcutIndex
-            // Hide instantly so the rebuild for a different shortcut (Appearance change, layout
-            // recalc) is invisible. `TilesPanel.show()` flips alpha back to 1 once everything is
-            // in its final state. No-op on first summon (panel was orderOut'd with alpha=0).
-            TilesPanel.shared.alphaValue = 0
-            ProTransitionManager.shared.onSwitcherShown()
+            session.gridIsPresented = false
+            session.navigation = SwitcherGridNavigation()
+            session.repaints.cancel()
             let shouldStartInSearchMode = Preferences.effectiveShortcutStyle(shortcutIndex) == .searchOnRelease
             TilesView.startSearchSession(shouldStartInSearchMode)
             if shouldStartInSearchMode {
@@ -429,6 +455,9 @@ class App: AppCenterApplication {
             }
             if !Windows.updatesBeforeShowing() { hideUi(); return }
             Windows.setInitialSelectedAndHoveredWindowIndex()
+            // A second shortcut can change the appearance while the panel is still ordered front.
+            TilesPanel.shared.alphaValue = 0
+            ProTransitionManager.shared.onSwitcherShown()
             // Discovery lands one window at a time: a nonempty list can still omit the front app. C-01
             // caught TextEdit arriving 13ms before Finder and bypassing the empty-list grace. Wait for a
             // pending inventory too, capped so an unavailable app cannot hold the first summon forever.
@@ -456,20 +485,24 @@ class App: AppCenterApplication {
 
     static func buildUiAndShowPanel(_ listChangedSincePress: Bool = false) {
         MainThreadStall.step()
-        guard SwitcherSession.isActive else { return }
+        guard let opening = SwitcherSession.current else { return }
         // A delayed show renders a list that was filtered at the PRESS. Windows discovered during the delay
         // are appended with `shouldShowTheUser` still at its default `true`, and the repaint that would
         // filter them is coalesced onto a trailing edge, so the first frame can draw a window the filters exclude.
         // Measured on a cold start: three tabs of a 4-tab Finder group were adopted 28ms before the grace
         // expired, and the group opened unfolded as 3 tiles, then folded a beat later (measured live).
         if listChangedSincePress, !Windows.updatesBeforeShowing() { hideUi(); return }
+        TilesView.prepareSearchFieldForPresentation(opening)
         Appearance.update()
-        guard SwitcherSession.isActive else { return }
+        guard SwitcherSession.current === opening else { return }
         TilesView.swapBackgroundViewIfNeeded()
-        guard SwitcherSession.isActive else { return }
+        guard SwitcherSession.current === opening else { return }
         refreshUi()
-        guard SwitcherSession.isActive else { return }
+        guard SwitcherSession.current === opening else { return }
         TilesPanel.shared.show()
+        guard SwitcherSession.current === opening else { return }
+        opening.gridIsPresented = true
+        TilesView.requestTileResponder(opening.selectedTarget, opening)
         WindowThumbnails.previewSelectedIfNeeded()
         // enqueue the full-res Preview fetches BEFORE the thumbnail pass below, so the Preview sharpens first
         WindowThumbnails.fetchPreviewFrames()

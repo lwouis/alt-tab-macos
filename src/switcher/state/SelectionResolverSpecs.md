@@ -18,8 +18,8 @@
 `SelectionResolver` decides **which tile is highlighted** while the switcher is open. Every time the
 window list changes (a window opens/closes, an app steals focus, a search query filters the list), the
 switcher calls `SelectionResolver.decide(_:)` with a snapshot of the current state and gets back a
-`SelectionDecision` enum; the wrapper (`Windows`) turns that into highlight redraws, scroll-to-visible,
-target bookkeeping, and the preview. Pure data in, `Equatable` decision out — no globals, no AppKit.
+`SelectionDecision` enum; the wrapper (`Windows`) commits that decision to the current session. Presentation then reads the
+latest target and updates the highlight, scroll position and preview. Pure data in, `Equatable` decision out — no globals, no AppKit.
 
 ### The core idea: a stable "target"
 
@@ -258,3 +258,18 @@ tab-switch interval where attention still names the outgoing background tab.
   intent before changing the selected index, so an immediate model refresh follows the chosen window.
 - **testDefaultDoesNotTrailAWindowThatSlidDownTheList** — the captured failure: the default locked onto a
   window that then slid down the list, dragging the highlight to a nonsense slot.
+
+## Selection while presentation is pending
+
+Navigation commits its window identity to the session before requesting presentation. The next Tab
+starts from that identity in the current list, even when removing another window shifted its index.
+Release uses the same identity throughout the display delay. Vertical navigation uses the last complete
+grid's destination bounds. Before the first grid exists, up and down follow cycling order.
+
+Keyboard movement can scroll the chosen tile into view. Hovering can change the highlight with selection
+fixed, according to the hover preference. A catalogue refresh reanchors a pending scroll to the same
+destination. The renderer applies the scroll, highlight, label and tile responder only to a currently
+bound view. Editing a search keeps the caret in the field.
+
+Unit cases live in `CoalescedWorkTests`. The two VM scenarios F-13 and F-14 verify the actual focus
+after a removal and another Tab, and after rapidly reopening during a pending redraw.

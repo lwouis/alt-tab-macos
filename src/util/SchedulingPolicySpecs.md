@@ -9,7 +9,7 @@ testable without real clocks or queues (same pattern as `SelectionResolver` / `A
   window) schedule a single trailing run and coalesce the rest. Used by `Throttler` and `ThrottlerWithKey`.
 - **`RepaintCoalescingPolicy`** — when the open switcher repaints after an external event: a trailing
   edge one frame out that the whole burst collapses into, then a quiet period derived from what the paint
-  actually cost. Used by `RepaintCoalescer`, which `App.refreshOpenUiAfterExternalEvent` owns.
+  actually cost. Each switcher session applies this to its structural repaint requests.
 - **`RetryPolicy`** — backoff schedule (200ms → 1s → 2s → 5s, then 5s) and the 60s give-up, for retrying
   an AX call against an unresponsive app. Used by `AXCallScheduler`.
 - **`SurfaceAcquisitionPolicy`** — may the inventory sweep spend another brute-force acquisition on a
@@ -49,8 +49,8 @@ A fresh request waits 16ms so a burst can merge before drawing. If the previous 
 period, the request waits for that deadline instead. Quiet time is four times the measured paint cost,
 floored at 16ms and capped at 200ms. This targets one fifth of main-thread time until paint cost exceeds
 50ms; the ceiling then prioritizes freshness over the duty-cycle target. Main-queue stalls can delay any
-scheduled repaint beyond its deadline. Committed attention bypasses this delay because painting also
-reconciles the default selection that a modifier release commits.
+scheduled repaint beyond its deadline. Committed attention settles the default target synchronously and
+requests layout on the next available turn. Selection can paint during the quiet period.
 
 Measured over a QA pass (785 requests), trailing coalescing used 361 paints against 392 for leading-edge
 throttling. An app quitting with 34 windows emitted its destruction burst within 14ms. The scheduling

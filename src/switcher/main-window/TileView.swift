@@ -24,9 +24,7 @@ class TileView: FlippedView {
     private typealias TruncatedTitle = (text: String, visibleToOriginal: [Int?], ellipsisIndex: Int?)
     private static var truncationCache = [TruncationKey: TruncatedTitle]()
 
-    var mouseUpCallback: (() -> Void)!
-    var mouseMovedCallback: (() -> Void)!
-    var indexInRecycledViews: Int!
+    private var boundIndex = 0
 
     var isFirstInRow = false
     var isLastInRow = false
@@ -55,7 +53,17 @@ class TileView: FlippedView {
 
     func mouseMoved() {
         updateLabelTooltipIfNeeded()
-        mouseMovedCallback()
+        hoverBoundWindow()
+    }
+
+    func hoverBoundWindow() {
+        guard let window_, let index = Windows.index(of: window_, hint: boundIndex) else { return }
+        Windows.updateSelectedAndHoveredWindowIndex(index, true)
+    }
+
+    func focusBoundWindow() {
+        guard let window_, Windows.index(of: window_, hint: boundIndex) != nil, Windows.shouldDisplay(window_) else { return }
+        App.focusSelectedWindow(window_)
     }
 
     private func updateLabelTooltipIfNeeded() {
@@ -80,32 +88,19 @@ class TileView: FlippedView {
 
     func updateRecycledCellWithNewContent(_ element: Window, _ index: Int, _ newHeight: CGFloat) {
         window_ = element
+        boundIndex = index
         label.toolTip = nil
         applyCurrentStyle()
-        updateValues(element, index)
+        updateValues(element)
         updateSizes(newHeight)
         updatePositions()
         applySearchHighlight()
     }
 
-    func drawHighlight() {
-        if Preferences.effectiveAppearanceStyle(SwitcherSession.activeShortcutIndex) == .appIcons {
-            let session = SwitcherSession.current
-            let isFocused = indexInRecycledViews == (session?.selectedIndex ?? 0)
-            let isHovered = indexInRecycledViews == session?.hoveredIndex
-            let shouldBeVisible = isFocused || isHovered
-            // Update the frame BEFORE unhiding. `applyCurrentStyle()` already set
-            // `label.isHidden = true` in `updateRecycledCellWithNewContent`; the label's frame is
-            // still at its previous-style position (e.g. right-of-icon from thumbnails). Setting
-            // `isHidden = false` first would briefly reveal the label at the stale position before
-            // `updateAppIconsLabelFrame()` moves it under the icon — that's the "title slides from
-            // right of icon to under the icon" frame the user reported during cross-style summons.
-            if shouldBeVisible {
-                updateAppIconsLabelFrame()
-            }
-            label.isHidden = !shouldBeVisible
-            updateAppIconsLabel(isFocused: isFocused, isHovered: isHovered)
-        }
+    func showAppIconsLabel() {
+        // A reused label can still have its side-by-side frame from thumbnail mode until this point.
+        updateAppIconsLabelFrame()
+        label.isHidden = false
     }
 
     func updateDockLabelIcon(_ dockLabel: String?) {
@@ -228,28 +223,6 @@ class TileView: FlippedView {
         rebuildDockLabelIcon()
     }
 
-    private func updateAppIconsLabel(isFocused: Bool, isHovered: Bool) {
-        let selectedIndex = SwitcherSession.current?.selectedIndex ?? 0
-        let focusedView = TilesView.recycledViews[selectedIndex]
-        var hoveredView: TileView? = nil
-        if let hovered = SwitcherSession.current?.hoveredIndex {
-            hoveredView = TilesView.recycledViews[hovered]
-        }
-        // Always move the frame BEFORE unhiding (see comment in `drawHighlight`). Hide-before-show
-        // is fine in either order because hiding doesn't reveal a stale position.
-        if isFocused || (!isFocused && !isHovered) {
-            hoveredView?.label.isHidden = true
-            focusedView.updateAppIconsLabelFrame()
-            focusedView.label.isHidden = false
-        } else if isHovered {
-            focusedView.label.isHidden = true
-            if let hoveredView {
-                hoveredView.updateAppIconsLabelFrame()
-                hoveredView.label.isHidden = false
-            }
-        }
-    }
-
     private func getMaxAllowedLabelWidth() -> CGFloat {
         let viewWidth = frame.width
         let maxAllowedWidth = min(viewWidth * 2, TilesView.thumbnailsWidth)
@@ -307,7 +280,7 @@ class TileView: FlippedView {
         appIcon.updateContents(.cgImage(element.icon), appIconSize)
     }
 
-    private func updateValues(_ element: Window, _ index: Int) {
+    private func updateValues(_ element: Window) {
         assignIfDifferent(&windowlessAppIndicator.isHidden, !element.isWindowlessApp)
         statusIcons.update(
             isHidden: element.isHidden && !Preferences.hideStatusIcons,
@@ -355,8 +328,6 @@ class TileView: FlippedView {
         updateAppIcon(element)
         updateDockLabelIcon(element.dockLabel)
         setAccessibilityHelp(getAccessibilityHelp(element.application.localizedName, element.dockLabel))
-        mouseUpCallback = { () -> Void in App.focusSelectedWindow(element) }
-        mouseMovedCallback = { () -> Void in Windows.updateSelectedAndHoveredWindowIndex(index, true) }
     }
 
     private func applySearchHighlight() {

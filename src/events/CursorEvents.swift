@@ -97,7 +97,7 @@ class CursorEvents {
         if movement.takePending() != nil { overlay.updateHover(at: screenPoint) }
         let button = overlay.findButton(location)
         mouseDownTarget = button ?? overlay.findTarget(location)
-        mouseDownWindow = button?.window_
+        mouseDownWindow = button?.window_ ?? (mouseDownTarget as? TileView)?.window_
         return nil
     }
 
@@ -135,8 +135,8 @@ class CursorEvents {
             button.onClick()
             return nil
         }
-        if let target = overlay.findTarget(location), target === downTarget {
-            target.mouseUpCallback()
+        if let target = overlay.findTarget(location), target === downTarget, target.window_ === mouseDownWindow {
+            target.focusBoundWindow()
             return nil
         }
         return nil

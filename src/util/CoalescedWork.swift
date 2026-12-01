@@ -1,70 +1,92 @@
 import Foundation
 
-/// Coalesces repaint requests onto a trailing edge, and backs off only as far as the last paint cost.
-/// `RepaintCoalescingPolicy` holds the decisions and the evidence for them.
-///
-/// Ordinary requests never run the caller's block synchronously, so a burst delivered across several
-/// runloop turns still merges into one paint. The block is re-entrant-safe: a paint that itself requests
-/// another one schedules it, and the fire re-checks the floor rather than trusting the deadline it was
-/// given.
-class RepaintCoalescer {
-    private var scheduled = false
-    private var generation: UInt64 = 0
+/// One reschedulable main-queue timer per session. A selection can use the next turn while a
+/// structural refresh is backing off. If both are due, the layout presents the selection too.
+final class RepaintCoalescer {
+    enum Work { case selection, layout }
     private let now: () -> UInt64
-    private let enqueue: (UInt64, @escaping () -> Void) -> Void
-    /// The clock value before which the next paint may not start, written by the previous paint.
-    private var notBeforeNs: UInt64 = 0
+    private let arm: (UInt64, @escaping () -> Void) -> Void
+    private let disarm: () -> Void
+    private var deadline: UInt64?
+    private enum Layout { case urgent, ordinary(requestedAt: UInt64) }
+    private var pendingLayout: Layout?
+    private var selectionPending = false
+    private var notBefore: UInt64 = 0
+    private var paint: ((Work) -> Void)?
 
-    init(now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
-         enqueue: @escaping (UInt64, @escaping () -> Void) -> Void = { delay, work in
-             DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(delay)), execute: work)
-         }) {
+    convenience init() {
+        var timer: DispatchSourceTimer?
+        self.init(now: { DispatchTime.now().uptimeNanoseconds }, arm: { deadline, fire in
+            if timer == nil {
+                timer = DispatchSource.makeTimerSource(queue: .main)
+                timer?.resume()
+            }
+            timer?.setEventHandler(handler: fire)
+            timer?.schedule(deadline: DispatchTime(uptimeNanoseconds: deadline))
+        }, disarm: { timer?.cancel(); timer = nil })
+    }
+
+    init(now: @escaping () -> UInt64, arm: @escaping (UInt64, @escaping () -> Void) -> Void, disarm: @escaping () -> Void) {
         self.now = now
-        self.enqueue = enqueue
+        self.arm = arm
+        self.disarm = disarm
     }
 
-    func request(_ paint: @escaping () -> Void) {
+    func request(_ work: Work, urgent: Bool = false, paint: @escaping (Work) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard !scheduled else { return }
-        schedule(now(), paint)
+        self.paint = paint
+        switch work {
+        case .selection: selectionPending = true
+        case .layout:
+            if urgent { pendingLayout = .urgent }
+            else if pendingLayout == nil { pendingLayout = .ordinary(requestedAt: now()) }
+        }
+        schedule()
     }
 
-    /// Attention changes the default selection as well as the pixels. It must settle before a queued
-    /// modifier release can commit that selection; invalidate the redundant trailing repaint.
-    func requestImmediately(_ paint: () -> Void) {
-        dispatchPrecondition(condition: .onQueue(.main))
-        generation &+= 1
-        scheduled = false
-        paintAndMeasure(paint)
+    func cancel() {
+        selectionPending = false
+        pendingLayout = nil
+        paint = nil
+        if deadline != nil { disarm(); deadline = nil }
     }
 
     #if DEBUG
     func deferRepaints(milliseconds: Int) {
-        notBeforeNs = now() + UInt64(max(0, milliseconds)) * 1_000_000
+        notBefore = now() &+ UInt64(max(0, milliseconds)) * 1_000_000
+        schedule()
     }
     #endif
 
-    private func schedule(_ nowNs: UInt64, _ paint: @escaping () -> Void) {
-        let delayNs = RepaintCoalescingPolicy.delayNs(nowNs: nowNs, notBeforeNs: notBeforeNs)
-        scheduled = true
-        generation &+= 1
-        let ticket = generation
-        enqueue(delayNs) { [self] in
-            guard ticket == generation else { return }
-            let firedAt = now()
-            // The floor may have moved since this was scheduled (a paint requested during a paint), and the
-            // queue may have run us early. Re-aim rather than paying the cost inside someone else's quiet.
-            guard firedAt >= notBeforeNs else { return schedule(firedAt, paint) }
-            scheduled = false
-            paintAndMeasure(paint)
+    private var layoutDeadline: UInt64? {
+        switch pendingLayout {
+        case .urgent: return 0
+        case .ordinary(let start): return start &+ RepaintCoalescingPolicy.delayNs(nowNs: start, notBeforeNs: notBefore)
+        case nil: return nil
         }
     }
 
-    private func paintAndMeasure(_ paint: () -> Void) {
-        let startedAt = now()
-        paint()
-        let endedAt = now()
-        notBeforeNs = endedAt &+ RepaintCoalescingPolicy.quietAfterNs(paintCostNs: endedAt &- startedAt)
+    private func schedule() {
+        guard let next = selectionPending ? 0 : layoutDeadline, deadline != next else { return }
+        deadline = next
+        arm(next) { [weak self] in self?.fire() }
+    }
+
+    private func fire() {
+        guard let paint else { return }
+        deadline = nil
+        let start = now()
+        let layout = layoutDeadline.map { $0 <= start } ?? false
+        guard layout || selectionPending else { return schedule() }
+        if layout { pendingLayout = nil }
+        selectionPending = false
+        if pendingLayout == nil { self.paint = nil }
+        paint(layout ? .layout : .selection)
+        if layout {
+            let end = now()
+            notBefore = end &+ RepaintCoalescingPolicy.quietAfterNs(paintCostNs: end &- start)
+        }
+        schedule()
     }
 }
 

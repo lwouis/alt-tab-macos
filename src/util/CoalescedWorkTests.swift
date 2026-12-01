@@ -9,6 +9,11 @@ final class CoalescedWorkTests: XCTestCase {
             jobs.append((now + delay, work))
         }
 
+        func repaints() -> RepaintCoalescer {
+            RepaintCoalescer(now: { self.now }, arm: { deadline, fire in self.jobs = [(deadline, fire)] },
+                disarm: { self.jobs.removeAll() })
+        }
+
         func runNext() {
             let job = jobs.removeFirst()
             now = max(now, job.deadline)
@@ -16,119 +21,131 @@ final class CoalescedWorkTests: XCTestCase {
         }
     }
 
-    func testOverdueRepaintStillCoalescesUntilItsBlockRuns() {
-        let queue = Queue()
-        let coalescer = RepaintCoalescer(now: { queue.now }, enqueue: queue.enqueue)
-        var paints = 0
-        for _ in 0..<5 {
-            coalescer.request { paints += 1 }
+    func testOverdueWindowBurstStillHasOneTimerAndReadsTheLatestRevision() {
+        let queue = Queue(), session = SwitcherSession()
+        let coalescer = queue.repaints()
+        var painted = [String]()
+        for i in 0..<34 {
+            session.select(index: i, id: String(i), from: .keyboard)
+            coalescer.request(.layout) { _ in painted.append(session.selectedTarget!) }
             queue.now += 25_000_000
         }
         XCTAssertEqual(queue.jobs.count, 1)
+        XCTAssertTrue(painted.isEmpty)
         queue.runNext()
-        XCTAssertEqual(paints, 1)
+        XCTAssertEqual(painted, ["33"])
         XCTAssertTrue(queue.jobs.isEmpty)
-        coalescer.request { paints += 1 }
-        queue.runNext()
-        XCTAssertEqual(paints, 2)
     }
 
-    func testReentrantRepaintWaitsForTheCompletedPaintsQuietPeriod() {
-        let queue = Queue()
-        let coalescer = RepaintCoalescer(now: { queue.now }, enqueue: queue.enqueue)
-        var paints = 0
-        coalescer.request {
-            paints += 1
-            coalescer.request { paints += 1 }
+    func testSelectionCanPaintDuringStructuralQuietWithoutPullingLayoutForward() {
+        let queue = Queue(), coalescer = queue.repaints()
+        var work = [RepaintCoalescer.Work]()
+        let paint = { (kind: RepaintCoalescer.Work) in work.append(kind) }
+        coalescer.request(.layout) { _ in queue.now += 50_000_000 }
+        queue.runNext()
+        let deadline = queue.now + 200_000_000
+        coalescer.request(.layout, paint: paint)
+        coalescer.request(.selection, paint: paint)
+        coalescer.request(.selection, paint: paint)
+        XCTAssertEqual(queue.jobs.count, 1)
+        queue.runNext()
+        XCTAssertEqual(work, [.selection])
+        XCTAssertEqual(queue.jobs.first?.deadline, deadline)
+        queue.runNext()
+        XCTAssertEqual(work, [.selection, .layout])
+    }
+
+    func testDueLayoutIncludesPendingSelectionAndReentrantInputOwnsAnotherTurn() {
+        let queue = Queue(), coalescer = queue.repaints()
+        var work = [RepaintCoalescer.Work]()
+        coalescer.request(.selection) { _ in XCTFail("superseded") }
+        coalescer.request(.layout, urgent: true) { kind in
+            work.append(kind)
+            coalescer.request(.layout) { work.append($0) }
+            coalescer.request(.selection) { work.append($0) }
             queue.now += 21_000_000
         }
         queue.runNext()
         let quietEnds = queue.now + 84_000_000
+        XCTAssertEqual(work, [.layout])
         queue.runNext()
-        XCTAssertEqual(paints, 1)
-        XCTAssertEqual(queue.jobs.count, 1)
+        XCTAssertEqual(work, [.layout, .selection])
         XCTAssertEqual(queue.jobs.first?.deadline, quietEnds)
-        coalescer.request { XCTFail("A re-armed repaint still owns the pending block") }
-        XCTAssertEqual(queue.jobs.count, 1)
         queue.runNext()
-        XCTAssertEqual(paints, 2)
-        XCTAssertTrue(queue.jobs.isEmpty)
+        XCTAssertEqual(work, [.layout, .selection, .layout])
     }
 
-    func testWindowBurstSharesOneRepaint() {
-        let queue = Queue()
-        let coalescer = RepaintCoalescer(now: { queue.now }, enqueue: queue.enqueue)
-        var paints = 0
-        for _ in 0..<34 {
-            coalescer.request { paints += 1 }
-            queue.now += 400_000
-        }
-        XCTAssertEqual(queue.jobs.count, 1)
-        queue.runNext()
-        XCTAssertEqual(paints, 1)
+    func testClosingSessionDiscardsBothKindsOfWorkEvenIfItsWakeIsAlreadyDelivering() {
+        let first = Queue(), second = Queue()
+        let a = first.repaints(), b = second.repaints()
+        var draws = 0
+        a.request(.layout) { _ in XCTFail("closed session") }
+        a.request(.selection) { _ in XCTFail("closed session") }
+        let stale = first.jobs[0].work
+        a.cancel()
+        b.request(.selection) { _ in draws += 1 }
+        stale()
+        XCTAssertEqual(draws, 0)
+        XCTAssertEqual(second.jobs.count, 1)
+        second.runNext()
+        XCTAssertEqual(draws, 1)
     }
 
-    func testAttentionReconcilesSelectionBeforeReleaseDuringRepaintQuietPeriod() {
-        let queue = Queue()
-        let coalescer = RepaintCoalescer(now: { queue.now }, enqueue: queue.enqueue)
-        var order = [1, 2]
-        var paints = 0
-        coalescer.request { queue.now += 50_000_000 }
-        queue.runNext()
-        coalescer.request { XCTFail("Attention superseded this structural repaint") }
-        coalescer.requestImmediately {
-            order = [2, 1]
-            paints += 1
-        }
-        queue.now += 20_000_000
-        XCTAssertEqual(order[1], 1, "Release must leave the newly focused window 2 even before the queued paint")
-        queue.runNext()
-        XCTAssertEqual(paints, 1)
-    }
-
-    func testReleaseFollowsSelectionWhileRemovalRepaintIsPending() {
-        let queue = Queue()
-        let coalescer = RepaintCoalescer(now: { queue.now }, enqueue: queue.enqueue)
+    func testSelectionIsCommittedBeforeTheFirstFrameAndOnlyLastPresentationIsRead() {
         let session = SwitcherSession()
-        session.selectedIndex = 2
-        session.selectedTarget = "c"
-        var windows = ["a", "b", "c", "d"]
-        windows.remove(at: 1)
-        coalescer.request { session.selectedIndex = 1 }
-        XCTAssertEqual(session.selectedIndex, 2)
-        XCTAssertEqual(SelectionResolver.selectedWindow(in: windows, at: session.selectedIndex,
-            target: session.selectedTarget, id: { $0 }), "c")
-        queue.runNext()
-        XCTAssertEqual(SelectionResolver.selectedWindow(in: windows, at: session.selectedIndex,
-            target: session.selectedTarget, id: { $0 }), "c")
-    }
-
-    func testCancelledTailCannotStealTheNextRepaintsSlot() {
-        let queue = Queue()
-        let coalescer = RepaintCoalescer(now: { queue.now }, enqueue: queue.enqueue)
-        var paints = 0
-        coalescer.request { XCTFail("Superseded repaint ran") }
-        coalescer.requestImmediately { paints += 1 }
-        coalescer.request { paints += 1 }
-        queue.runNext()
-        coalescer.request { XCTFail("The newer repaint must still own its slot") }
-        XCTAssertEqual(queue.jobs.count, 1)
-        queue.runNext()
-        XCTAssertEqual(paints, 2)
-    }
-
-    func testRequestDuringImmediatePaintWaitsForItsMeasuredCost() {
-        let queue = Queue()
-        let coalescer = RepaintCoalescer(now: { queue.now }, enqueue: queue.enqueue)
-        var paints = 0
-        coalescer.requestImmediately {
-            coalescer.request { paints += 1 }
-            queue.now += 50_000_000
+        for (i, id) in ["a", "b", "c"].enumerated() {
+            XCTAssertTrue(session.select(index: i, id: id, from: .keyboard))
+            XCTAssertEqual(session.selectedTarget, id)
         }
-        queue.runNext()
-        XCTAssertEqual(paints, 0)
-        queue.runNext()
-        XCTAssertEqual(paints, 1)
+        XCTAssertFalse(session.gridIsPresented)
+        XCTAssertEqual(SelectionResolver.selectedWindow(in: ["a", "c", "d"], at: session.selectedIndex,
+            target: session.selectedTarget, id: { $0 }), "c")
+        let intent = session.takePresentation()
+        XCTAssertEqual(intent.scrollTarget, "c")
+        XCTAssertEqual(intent.responderTarget, "c")
+        XCTAssertTrue(intent.refreshPreview)
+        XCTAssertNil(session.takePresentation().scrollTarget)
+    }
+
+    func testMouseCanHoverWithoutSelectingOrScrollingAndKeyboardDismissesIt() {
+        let s = SwitcherSession()
+        s.select(index: 0, id: "a", from: .keyboard)
+        s.select(index: 1, id: "b", from: .pointer(selects: false))
+        XCTAssertEqual(s.selectedTarget, "a")
+        XCTAssertEqual(s.hoveredTarget, "b")
+        XCTAssertNil(s.takePresentation().scrollTarget)
+        XCTAssertTrue(s.select(index: 0, id: "a", from: .keyboard))
+        XCTAssertNil(s.hoveredTarget)
+        XCTAssertEqual(s.takePresentation().responderTarget, "a")
+        s.select(index: 1, id: "b", from: .pointer(selects: true))
+        XCTAssertEqual(s.selectedTarget, "b")
+        XCTAssertNil(s.takePresentation().scrollTarget)
+    }
+
+    func testCatalogueReanchorsWithoutScrollingWhileKeyboardScrollFollowsItsIdentity() {
+        let s = SwitcherSession()
+        s.select(index: 3, id: "c", from: .keyboard)
+        s.select(index: 2, id: "c", from: .catalogue)
+        XCTAssertEqual(s.takePresentation().scrollTarget, "c")
+        s.select(index: 1, id: "c", from: .catalogue)
+        XCTAssertNil(s.takePresentation().scrollTarget)
+        s.select(index: 0, id: "a", from: .keyboard)
+        s.select(index: 0, id: "replacement", from: .catalogue)
+        XCTAssertNil(s.takePresentation().scrollTarget)
+        XCTAssertEqual(s.selectedTarget, "replacement")
+    }
+
+    func testVerticalNavigationUsesPublishedDestinationBoundsAndRespectsWrap() {
+        typealias Cell = SwitcherGridNavigation.Cell
+        let rows = [[Cell(id: "a", minX: 0, maxX: 50), Cell(id: "b", minX: 50, maxX: 100)],
+                    [Cell(id: "c", minX: 0, maxX: 35), Cell(id: "d", minX: 35, maxX: 100)]]
+        let grid = SwitcherGridNavigation(rows: rows, middleX: 50, leftToRight: true)
+        XCTAssertEqual(grid.neighbour(of: "b", row: 0, step: 1, allowWrap: true), "d")
+        XCTAssertEqual(grid.neighbour(of: "c", row: 1, step: 1, allowWrap: true), "a")
+        XCTAssertNil(grid.neighbour(of: "a", row: 0, step: -1, allowWrap: false))
+        let rtl = SwitcherGridNavigation(rows: rows.map { $0.reversed() }, middleX: 50, leftToRight: false)
+        XCTAssertEqual(rtl.neighbour(of: "a", row: 0, step: 1, allowWrap: true), "c")
+        XCTAssertNil(rtl.neighbour(of: "removed", row: 0, step: 1, allowWrap: true))
     }
 
     func testSlowReadRetainsOneFollowUpAndAppliesEveryCompletedBatch() {
