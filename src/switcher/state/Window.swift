@@ -252,8 +252,7 @@ class Window {
         thumbnail = screenshot
         capturedArea = area
         guard SwitcherSession.current?.gridIsPresented == true, shouldShowTheUser else { return }
-        if let shownArea = thumbnailArea,
-           let view = (TilesView.recycledViews.first { $0.window_ === self }) {
+        if let shownArea = thumbnailArea, let view = TilesView.tileDisplaying(self) {
             if !view.thumbnail.isHidden {
                 let thumbnailSize = TileView.thumbnailSize(shownArea.size, false)
                 let newSize = thumbnailSize.width != view.thumbnail.frame.width || thumbnailSize.height != view.thumbnail.frame.height

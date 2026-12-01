@@ -1,10 +1,11 @@
+import AppKit
 import XCTest
 
 /// Pins when the switcher builds tiles. A tile built before launch applies the real appearance keeps the
 /// placeholder one (red shadows, a title clipped to the height of a 3pt line), so the rule under test is:
 /// nothing is built before the switcher UI, and the UI's first pool covers every window discovered before it.
 ///
-/// Groups: A before the UI · B the first pool · C growth · D a replayed launch.
+/// Groups: A before the UI · B the first pool · C growth · D a replayed launch · E displayed tiles.
 final class TilePoolTests: XCTestCase {
     // MARK: - A. Before the UI
 
@@ -57,5 +58,38 @@ final class TilePoolTests: XCTestCase {
         (1...25).forEach { _ in windowCount += 1; grow() }
         XCTAssertFalse(tilesBuiltWithUi.contains(false))
         XCTAssertEqual(tilesBuiltWithUi.count, 27)
+    }
+
+    // MARK: - E. Displayed tiles
+
+    private final class Tile: NSView {
+        var owner: NSObject?
+    }
+
+    func testFreshCaptureReachesTheDisplayedTileAfterFilteringAndReordering() {
+        let document = NSView(), target = NSObject(), neighbor = NSObject()
+        let pool = [Tile(), Tile(), Tile()]
+        pool[0].owner = target
+        pool[1].owner = neighbor
+        pool[2].owner = target
+        document.addSubview(pool[1])
+        document.addSubview(pool[2])
+        for index: Int? in [nil, 0, 1, 2, 20] {
+            let tile = TilePool.displayedTile(in: pool, document: document, at: index) { $0.owner === target }
+            XCTAssertIdentical(tile, pool[2])
+        }
+    }
+
+    func testAnUndisplayedWindowHasNoDestinationEvenIfItsTileStillExists() {
+        let document = NSView(), oldDocument = NSView(), target = NSObject()
+        let tile = Tile()
+        tile.owner = target
+        oldDocument.addSubview(tile)
+        XCTAssertNil(TilePool.displayedTile(in: [tile], document: document, at: 0) { $0.owner === target })
+        tile.removeFromSuperview()
+        XCTAssertNil(TilePool.displayedTile(in: [tile], document: nil) { $0.owner === target })
+        document.addSubview(tile)
+        tile.owner = NSObject()
+        XCTAssertNil(TilePool.displayedTile(in: [tile], document: document, at: 0) { $0.owner === target })
     }
 }

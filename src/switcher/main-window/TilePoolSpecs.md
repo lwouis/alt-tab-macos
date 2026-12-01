@@ -22,6 +22,9 @@ that none is built in that gap.
   first windows opened after launch need no allocation.
 - **After that, the pool grows to the window count and never shrinks.** Tiles past the list keep no image
   or window (`TilesView.fillTiles` releases them), so a large pool left over from a busy moment is cheap.
+- **A new capture goes to the tile displaying that window.** When filtering and reordering the list,
+  a detached tile may still reference the same window as the displayed tile. A capture updates the
+  window's cache even when it has no tile in the current grid.
 
 ## Test scenarios
 
@@ -42,3 +45,9 @@ that none is built in that gap.
 ### D. A replayed launch
 - **testReplayedLaunchBuildsEveryTileAfterTheUi** — 2 windows arrive during the permission check, the UI is
   built, 25 more arrive: 27 tiles, every one built after the UI.
+
+### E. Displayed tiles
+- **testFreshCaptureReachesTheDisplayedTileAfterFilteringAndReordering** covers a detached duplicate and a
+  neighboring tile, with and without a hint about the target's position.
+- **testAnUndisplayedWindowHasNoDestinationEvenIfItsTileStillExists** covers a replaced grid, a missing
+  grid and a tile now displaying another window.

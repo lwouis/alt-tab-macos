@@ -391,10 +391,12 @@ class TilesView {
     /// The displayed grid can still have the previous order while a structural repaint is pending.
     /// A recycled tile can only receive the scroll, label or first responder for its bound destination.
     private static func boundTile(_ id: String?, _ index: Int?) -> TileView? {
-        guard let id, let document = scrollView?.documentView else { return nil }
-        if let index, recycledViews.indices.contains(index), recycledViews[index].window_?.id == id,
-           recycledViews[index].superview === document { return recycledViews[index] }
-        return recycledViews.first { $0.window_?.id == id && $0.superview === document }
+        guard let id else { return nil }
+        return TilePool.displayedTile(in: recycledViews, document: scrollView?.documentView, at: index) { $0.window_?.id == id }
+    }
+
+    static func tileDisplaying(_ window: Window) -> TileView? {
+        TilePool.displayedTile(in: recycledViews, document: scrollView?.documentView) { $0.window_ === window }
     }
 
     static func presentSelection(_ session: SwitcherSession, scrollTo: String?) {
