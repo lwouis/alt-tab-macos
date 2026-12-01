@@ -85,7 +85,8 @@ class PreviewPanel: NSPanel, SwitcherAuxiliarySurface {
     /// frame in this static view for the rest of the app's lifetime, defeating the session-scoped
     /// Preview-frame cache's release-on-hide (#5861).
     static func hide() {
-        Self.shared.orderOut(nil)
+        if Self.shared.isVisible { Self.shared.orderOut(nil) }
+        guard currentId != nil else { return }
         previewView.releaseImage()
         currentId = nil
     }

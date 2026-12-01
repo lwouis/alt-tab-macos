@@ -134,8 +134,8 @@ class Applications {
 
     /// Refresh Space topology + per-window Space/screen membership via SkyLight, OFF the main thread, then
     /// reconcile the open switcher only if something moved. Deliberately NOT inside
-    /// `Windows.updatesBeforeShowing`, where it blocked the show (#5721): it runs ~0.25s after the show,
-    /// throttled, and first in its pass so its correction lands before the best-effort window passes.
+    /// `Windows.updatesBeforeShowing`, where it blocked the show (#5721). The panel requests this throttled
+    /// pass after frame submission. Space membership is queried first to prioritize its correction.
     /// Capture on main → query off-main → apply on main, like the other cross-thread refreshes here.
     static func syncSpacesState() {
         let mainScreenUuid = Spaces.mainScreenUuid()

@@ -245,15 +245,9 @@ extension TilesPanel: NSWindowDelegate {
                 MainMenu.toggleEditMenu(true)
             }
         }
-        // Refresh the window model once the main run loop next goes idle after showing — i.e. after AppKit has
-        // finished ALL the show's main-thread work for this frame. A one-shot kCFRunLoopBeforeWaiting observer
-        // fires only when the loop is about to sleep, so it provably can't preempt the render, yet still runs
-        // ASAP with no timer guess. (Replaces a 0.25s timer, then a CATransaction-commit hook that fired mid
-        // -render and let the reconcile's re-layout race the first frame.)
-        let refreshObserver = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 0) { observer, _ in
-            if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
-            // The show is its own reason to re-read the world, and it does not wait out any quiet period:
-            // a correction that lands after the user has already chosen is worth nothing.
+        // A before-waiting observer with order zero can launch SkyLight reads before CoreAnimation
+        // flushes. Those reads share its connection lock even on a background queue.
+        let refreshObserver = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max) { _, _ in
             Applications.manuallyRefreshAllWindows()
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), refreshObserver, .commonModes)
