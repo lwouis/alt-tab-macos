@@ -31,12 +31,12 @@ enum WindowElementAcquisition {
     static func elements(for rows: [WsRawWindow], pid: pid_t,
                          route: WindowAcquisitionPolicy.Route) -> [CGWindowID: AXUIElement] {
         let wids = Set(rows.map { $0.wid })
-        guard !wids.isEmpty else { return [:] }
+        guard pid != AXUIElement.currentProcessPid, !wids.isEmpty else { return [:] }
         let app = AXUIElementCreateApplication(pid)
-        let published = AXUIElement.onCorrectThread(pid: pid) { (try? app.windowsIncludingKeyAndMain()) ?? [] }
+        let published = (try? app.windowsIncludingKeyAndMain()) ?? []
         var found = WindowAcquisitionPolicy.matchPublished(published, requested: wids) { try? $0.cgWindowId() }
         guard found.count < wids.count else { return found }
-        guard route == .otherSpaceViaBruteForce, pid != AXUIElement.currentProcessPid else { return found }
+        guard route == .otherSpaceViaBruteForce else { return found }
         let missing = wids.subtracting(Set(found.keys))
         found.merge(AXUIElement.windowsByBruteForce(pid, missing)) { current, _ in current }
         let unresolved = rows.filter { found[$0.wid] == nil }.sorted { $0.wid < $1.wid }
@@ -54,23 +54,15 @@ enum WindowElementAcquisition {
     }
 
     static func outcome(for wid: CGWindowID, pid: pid_t, route: WindowAcquisitionPolicy.Route) -> Outcome {
+        guard pid != AXUIElement.currentProcessPid else { return .noAnswer }
         let app = AXUIElementCreateApplication(pid)
-        // The app's own answer first: one batched read resolves the wid with no brute-force — the common case,
-        // since most newly-discovered windows are on the active Space. The own-process read is routed to main
-        // (own-process AX is an in-process AppKit call, not IPC; off-main it races AppKit teardown). It THROWS
-        // when the app did not answer, which is what separates `.absent` from `.noAnswer`.
-        var appAnswered = true
-        let published = AXUIElement.onCorrectThread(pid: pid) { () -> [AXUIElement]? in
-            do { return try app.windowsIncludingKeyAndMain() } catch { appAnswered = false; return nil }
-        }
+        // A failed read and an answered, empty list give different liveness verdicts.
+        let published = try? app.windowsIncludingKeyAndMain()
         if let found = published?.first(where: { (try? $0.cgWindowId()) == wid }) {
             return .found(found)
         }
-        // Other Space, and not the app's key/main window: the only path left is the targeted remote-token
-        // brute-force. Skipped for the current-Space-only route and for our own process (always current-Space,
-        // and off-main AX on self would crash).
-        guard route == .otherSpaceViaBruteForce, pid != AXUIElement.currentProcessPid else {
-            return appAnswered ? .absent : .noAnswer
+        guard route == .otherSpaceViaBruteForce else {
+            return published == nil ? .noAnswer : .absent
         }
         if let result = AXUIElement.windowByBruteForce(pid, wid) { return .found(result) }
         Logger.debug { "AX unavailable for physical surface (pid:\(pid) wid:\(wid))" }

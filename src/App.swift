@@ -547,6 +547,7 @@ class App: AppCenterApplication {
         InputSourceEvents.observe()
         ScreenLockEvents.observe()
         SleepWakeEvents.observe()
+        NativeAppWindows.source.start()
         Applications.initialDiscovery()
         // The one initial window inventory; later ones ride events + switcher shows. It belongs here, not in
         // the WindowServer tap: the tap is installed before the permission gate, and this needs `Spaces.refresh`

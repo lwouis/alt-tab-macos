@@ -159,7 +159,7 @@ class Application: NSObject {
     func ensureAxUiElement() {
         // The app-level observer registry owns semantic notifications. This element is the separate handle
         // used for discovery reads (subrole/title/tabs), the focused-window seed, and window actions.
-        if activationPolicy != .prohibited && axUiElement == nil {
+        if self.pid != getpid() && activationPolicy != .prohibited && axUiElement == nil {
             axUiElement = AXUIElementCreateApplication(self.pid)
         }
     }

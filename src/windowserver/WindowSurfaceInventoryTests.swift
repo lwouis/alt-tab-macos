@@ -15,6 +15,24 @@ final class WindowSurfaceInventoryTests: XCTestCase {
         replace([])
     }
 
+    func testOwnedDecorationsAreExcludedWhileTitledWindowsAndPanelsRemainDestinations() {
+        _ = NSApplication.shared
+        let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let settings = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+        let about = NSPanel(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+        let preview = SwitcherDecorationWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+        let popover = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        for window in [settings, about, preview, popover] {
+            let row = raw(CGWindowID(window.windowNumber), pid: getpid())
+            XCTAssertEqual(LocalWindowTracking.isAuxiliary(row.wid, pid: nil), window === preview)
+            XCTAssertEqual(LocalWindowTracking.isAuxiliary(row), window === preview)
+            XCTAssertEqual(LocalWindowTracking.isTransient(window), window === preview || window === popover)
+        }
+        let sameNumberDifferentProcess = raw(CGWindowID(preview.windowNumber), pid: getpid() + 1)
+        XCTAssertFalse(LocalWindowTracking.isAuxiliary(sameNumberDifferentProcess))
+        XCTAssertNil(LocalWindowTracking.localWindow(sameNumberDifferentProcess.wid, pid: sameNumberDifferentProcess.pid))
+    }
+
     func testLaunchDiscoveryWaitsForTheRestOfAPartiallyCompletedInventory() {
         replace([raw(1, pid: 10), raw(2, pid: 20), raw(3, pid: 20)])
         WindowSurfaceInventory.beginAcquisitions([1, 2, 3])

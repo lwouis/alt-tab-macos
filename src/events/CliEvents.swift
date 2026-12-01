@@ -255,6 +255,7 @@ class CliServer {
                 focusedAt: w.focusedAt,
                 position: w.position,
                 size: w.size,
+                trackingSource: w.isWindowlessApp ? nil : w.trackingSource.rawValue,
                 axHash: w.axUiElement.map { Int(CFHash($0) % 100000) })
         }
         let groups = TabGroups.membersByGroup.map {
@@ -540,6 +541,7 @@ class CliServer {
         var focusedAt: TimeInterval
         var position: CGPoint?
         var size: CGSize?
+        var trackingSource: String?
         var axHash: Int?
     }
     #endif

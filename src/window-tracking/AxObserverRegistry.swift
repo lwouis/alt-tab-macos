@@ -163,9 +163,7 @@ class AxObserverRegistry {
         var sourceInstalled = false
     }
 
-    /// AltTab's own process is excluded: a same-process AX read runs AppKit on the CALLING thread, and this
-    /// provider's whole point is to do that work off-main. `AXUIElement.onCorrectThread` exists for the reads
-    /// we cannot avoid; an observer we can simply not create.
+    /// AppKit supplies owned window changes through NativeWindowSource.
     func processStarted(_ pid: pid_t) {
         guard pid != AXUIElement.currentProcessPid else { return }
         let process = ProcessGeneration(pid: pid, generation: AttentionEngine.generation(of: pid))

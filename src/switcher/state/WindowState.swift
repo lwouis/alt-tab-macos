@@ -32,18 +32,15 @@ struct WindowState: Equatable {
     var lastFocusOrder: Int
     var creationOrder: Int
     var title: String
-    // cached AXMain (is this the app's main window). Read off-main with the other window attributes; used only
-    // as the one-window-per-app cold-start fallback when attention has not named a representative.
+    /// The owner’s main window is the cold-start fallback when attention has not named a representative.
     var isMainWindow = false
-    /// How much AltTab actually KNOWS about this window, as opposed to what the WindowServer says exists.
-    /// Defaults to `.axVerified` because every window that comes through the ordinary discovery path was
-    /// discriminated against real AX attributes before it was constructed.
-    var axStatus = AxSemanticStatus.axVerified
+    var trackingSource = WindowTrackingSource.accessibility
 }
 
 /// Which source currently backs a tracked switch destination. Unresolved/rejected physical surfaces live in
 /// `WindowSurfaceInventory`, not in the user-facing `Windows` collection.
-enum AxSemanticStatus: Equatable {
-    case axVerified
+enum WindowTrackingSource: String {
+    case accessibility
+    case native
     case attentionCandidate
 }

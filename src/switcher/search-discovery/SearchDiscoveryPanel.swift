@@ -1,6 +1,6 @@
 import Cocoa
 
-final class SearchDiscoveryPanel: NSPanel {
+final class SearchDiscoveryPanel: NSPanel, SwitcherAuxiliarySurface {
     static let message = NSLocalizedString(
         "Press %@",
         comment: "Window search hint; placeholder is the configured keyboard shortcut"

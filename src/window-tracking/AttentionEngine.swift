@@ -250,6 +250,7 @@ class AttentionEngine {
     private static func withRepresentedWindow(_ wid: CGWindowID, pid: pid_t,
                                               success: @escaping () -> Void,
                                               failure: @escaping () -> Void) {
+        guard !LocalWindowTracking.isAuxiliary(wid, pid: pid) else { return failure() }
         let knownRepresentative = WindowSurfaceInventory.representativeWid(wid)
         guard Windows.byWindowId[knownRepresentative] == nil else { return success() }
         let process = ProcessGeneration(pid: pid, generation: generation(of: pid))

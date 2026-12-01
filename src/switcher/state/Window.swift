@@ -26,7 +26,7 @@ class Window {
         s.isTabbed = isTabbed
         s.isPhantom = isPhantom
         s.isHeldVisibleForTab = cgWindowId.map { Windows.windowsHeldVisibleForTab.contains($0) } ?? false
-        s.axStatus = axStatus
+        s.trackingSource = trackingSource
         return s
     }
     /// `TrackedWindow.wid`, under the name the shell has always called it.
@@ -34,9 +34,8 @@ class Window {
         get { tracked.wid }
         set { tracked.wid = newValue }
     }
-    /// Shell-owned, so deliberately NOT in `tracked`: it records how this destination was acquired (AX vs
-    /// attention), which no reducer rule or kernel decides on. Patched into `state` for the kernels.
-    var axStatus = AxSemanticStatus.axVerified
+    /// The shell owns the binding that supports this destination.
+    var trackingSource = WindowTrackingSource.accessibility
     /// The pixels are shell-owned; `tracked.hasThumbnail` is the reducer's view of them, so it mirrors this.
     var thumbnail: CALayerContents? { didSet { tracked.hasThumbnail = thumbnail != nil } }
     /// The screen area `thumbnail` shows, when its capture reported one (`CaptureArea`): a sheet hanging past
@@ -62,6 +61,7 @@ class Window {
     var isHidden: Bool { get { application.isHidden } }
     var dockLabel: String? { get { application.dockLabel } }
     var screenId: ScreenUuid?
+    weak var nativeWindow: NSWindow?
     var axUiElement: AXUIElement?
     lazy var inactiveTabScan = InactiveTabScan()
     /// Behavioral evidence is independent from AX availability. Once exact attention names this destination,
@@ -97,22 +97,22 @@ class Window {
         tracked.hasThumbnail = thumbnail != nil
     }
 
-    /// `axUiElement` is optional for an exact-attention destination whose app has not answered yet.
-    init(_ axUiElement: AXUIElement?, _ application: Application, _ wid: CGWindowID, _ title: String?, _ isFullscreen: Bool?, _ isMinimized: Bool?, _ position: CGPoint?, _ size: CGSize?, _ axStatus: AxSemanticStatus = .axVerified, _ admissionEvidence: WindowAdmissionEvidence = .discovery) {
+    /// Owned windows have a native binding. A foreign attention candidate may still be awaiting its AX element.
+    init(_ axUiElement: AXUIElement?, _ application: Application, _ wid: CGWindowID, _ title: String?, _ isFullscreen: Bool?, _ isMinimized: Bool?, _ position: CGPoint?, _ size: CGSize?, _ trackingSource: WindowTrackingSource = .accessibility, _ admissionEvidence: WindowAdmissionEvidence = .discovery) {
         tracked = TrackedWindow(id: "wid-\(wid)", wid: wid, pid: application.pid,
             spaceIds: [CGSSpaceID.max], spaceIndexes: [SpaceIndex.max])
         self.axUiElement = axUiElement
         self.admissionEvidence = admissionEvidence
         semanticSurface = nil
         self.application = application
-        self.axStatus = axStatus
-        self.lifecycle = axUiElement == nil ? .unverified : .alive
+        self.trackingSource = trackingSource
+        self.lifecycle = axUiElement != nil || trackingSource == .native ? .alive : .unverified
         // Default a new window to the current Space rather than fetching its Space here: that fetch is a
         // blocking CGS call and `Window.init` runs on the main thread (#5721). A brand-new window is on the
         // current Space ~always; the rare exception (an app restoring a window onto another Space) is
         // corrected off-main by Applications.syncSpacesState.
         self.updateSpacesAndScreen([wid: [Spaces.currentSpaceId]])
-        updateFromAxAttributes(title, size, position, isFullscreen, isMinimized)
+        updateDescription(title, size, position, isFullscreen, isMinimized)
         mirrorAxElementForDestroyMatching()
         debugId = "\(self.application.debugId) (wid:\(cgWindowId) title:\(self.title))"
         Window.globalCreationCounter += 1
@@ -150,7 +150,7 @@ class Window {
         Logger.debug { self.debugId }
     }
 
-    func updateFromAxAttributes(_ title: String?, _ size: CGSize?, _ position: CGPoint?, _ isFullscreen: Bool?, _ isMinimized: Bool?) {
+    func updateDescription(_ title: String?, _ size: CGSize?, _ position: CGPoint?, _ isFullscreen: Bool?, _ isMinimized: Bool?) {
         self.title = bestEffortTitle(title)
         self.size = size
         self.position = position
@@ -164,6 +164,7 @@ class Window {
     /// membership recovers shows again immediately. (It was a stored flag written monotonically on every
     /// show, which needed force-clears in three places and flapped with CGS enumeration timing, #5791.)
     /// Composition, most specific first:
+    /// - AppKit retires an owned destination at its source, including retained closed windows;
     /// - a HELD tab (`windowsHeldVisibleForTab`) is never phantom: it just backgrounded as a new tab takes
     ///   over, and must keep its tile through the ~640ms discovery gap (the "window vanishes, then app icon,
     ///   then window" gap) until the incoming tab's claim or the hold release settles it;
@@ -175,6 +176,7 @@ class Window {
     ///   (`tracked.cgsPhantomLatch`, the only place the weak/alpha=0 case can come from — set by
     ///   `WindowEventReducer`) — see #5714.
     var isPhantom: Bool {
+        if trackingSource == .native { return false }
         if let wid = cgWindowId {
             if Windows.windowsHeldVisibleForTab.contains(wid) { return false }
             // Group members are exempt only while their group has a CLAIM TO THE SCREEN (a member on some
@@ -362,13 +364,14 @@ class Window {
     /// `onFronted` runs on main once step 1 has fronted the target (see `TilesPanel.orderOutOnceFronted`).
     func focus(_ onFronted: @escaping () -> Void = {}) {
         MainThreadStall.step()
-        if let altTabWindow = altTabWindow() {
-            // Our windows are only ordered out when closed, and stay listed until the phantom verdict lands.
-            // Ordering one front would reopen what the user just dismissed.
-            guard altTabWindow.isVisible || altTabWindow.isMiniaturized || App.shared.isHidden else { return }
+        if application.pid == getpid(), !self.isWindowlessApp {
+            guard let altTabWindow = altTabWindow(),
+                  altTabWindow.isVisible || altTabWindow.isMiniaturized || App.shared.isHidden else { return onFronted() }
             FocusIntents.shared.supersede()
             App.shared.activate(ignoringOtherApps: true)
+            if altTabWindow.isMiniaturized { altTabWindow.deminiaturize(nil) }
             altTabWindow.makeKeyAndOrderFront(nil)
+            onFronted()
             WindowThumbnails.previewSelectedIfNeeded()
         } else if self.isWindowlessApp || cgWindowId == nil {
             FocusIntents.shared.supersede()
@@ -709,10 +712,9 @@ class Window {
     }
 
     private func altTabWindow() -> NSWindow? {
-        if application.bundleURL == App.bundleURL, let cgWindowId {
-            return App.shared.window(withWindowNumber: Int(cgWindowId))
-        }
-        return nil
+        guard let window = nativeWindow, let wid = cgWindowId, Windows.byWindowId[wid] === self,
+              window.windowNumber == Int(wid) else { return nil }
+        return window
     }
 
     /// Seed the per-app focused-window fact after discovery. An app already frontmost when AltTab starts has

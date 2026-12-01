@@ -57,3 +57,12 @@ focus (Raycast's palette, CoreServicesUIAgent's Gatekeeper alert) is not an app 
 When WindowServer has already named a positive process id, that id remains the application's identity even if
 `NSRunningApplication.processIdentifier` reports `-1` (briefly during lifecycle notifications, or permanently for
 Xcode's Device Hub). Discovery without either positive id is ignored.
+
+## AltTab’s own windows
+
+The switcher panel, selected-window preview, search tip, floating popover anchor and permission confetti
+are presentation surfaces. They cannot become destinations, trigger accessibility discovery for their
+parent, or hold the list open for a newly arriving tab. A sheet belonging to a regular window still
+resolves to its parent. Settings, About and other titled AltTab windows follow ordinary admission rules,
+including when they are implemented as panels. An unmarked borderless AppKit popover remains ineligible
+on attention even during the first frames when its window level is normal.

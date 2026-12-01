@@ -28,7 +28,7 @@ enum ConfettiBurst {
     }
 
     private static func makeWindow(_ frame: NSRect) -> NSWindow {
-        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let window = SwitcherDecorationWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false

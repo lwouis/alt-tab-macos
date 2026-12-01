@@ -1,6 +1,6 @@
 import Cocoa
 
-class TilesPanel: NSPanel {
+class TilesPanel: NSPanel, SwitcherAuxiliarySurface {
     override var canBecomeKey: Bool { true }
     override func accessibilityChildren() -> [Any]? {
         let children = super.accessibilityChildren() ?? []

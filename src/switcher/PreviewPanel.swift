@@ -3,7 +3,7 @@ import Cocoa
 import IOSurface
 #endif
 
-class PreviewPanel: NSPanel {
+class PreviewPanel: NSPanel, SwitcherAuxiliarySurface {
     private static let previewView = LightImageView()
     private static let borderView = BorderView()
     private static var currentId: CGWindowID?

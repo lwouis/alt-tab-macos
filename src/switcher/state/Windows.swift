@@ -610,12 +610,12 @@ class Windows {
             window.semanticSurface = semantic
             window.axTitleIsEmpty = !semantic.hasTitle
             // on any window event, we take the opportunity to refresh all window attributes
-            window.updateFromAxAttributes(semantic.title, raw.bounds.size, raw.bounds.origin, isFullscreen, isMinimized)
+            window.updateDescription(semantic.title, raw.bounds.size, raw.bounds.origin, isFullscreen, isMinimized)
             logAdmission(decision, raw, app)
             return (window, false)
         }
         let window = Window(windowAxUiElement, app, wid, semantic.title, isFullscreen, isMinimized,
-            raw.bounds.origin, raw.bounds.size, .axVerified, evidence)
+            raw.bounds.origin, raw.bounds.size, .accessibility, evidence)
         window.semanticSurface = semantic
         window.axTitleIsEmpty = !semantic.hasTitle
         appendWindow(window)
@@ -673,16 +673,20 @@ class Windows {
     /// `WindowAdmissionResolver.admissiblePlacement`.
     @discardableResult
     static func findOrCreateCandidate(_ raw: WsRawWindow, _ app: Application) -> Window? {
+        if raw.pid == getpid() {
+            guard !LocalWindowTracking.isAuxiliary(raw) else { return nil }
+            return NativeAppWindows.synchronize(WindowSurfaceInventory.representativeWid(raw.wid))
+        }
         let representativeWid = WindowSurfaceInventory.representativeWid(raw.wid)
         if representativeWid != raw.wid {
-            guard let representative = WindowSurfaceInventory.raw(representativeWid), representative.pid == raw.pid else { return nil }
+            guard let representative = WindowSurfaceInventory.raw(representativeWid),
+                  representative.pid == raw.pid else { return nil }
             return findOrCreateCandidate(representative, app)
         }
         if let existing = byWindowId[raw.wid] {
             existing.admissionEvidence = .attention
             return existing
         }
-        guard !isOwnUntitledSurface(raw) else { return nil }
         let decision = WindowAdmissionResolver.resolve(PhysicalSurface(raw), nil, evidence: .attention,
             describedSiblings: describedSurfaces(pid: raw.pid))
         guard decision.isDestination else {
@@ -699,15 +703,6 @@ class Windows {
         appendWindow(window)
         logAdmission(decision, raw, app)
         return window
-    }
-
-    /// AltTab's own popovers read level 0 for the first frames of their show, before AppKit raises them to the
-    /// status bar level, and attention can name them in that gap. Admitted then, a closed popover stayed in the
-    /// list for seconds. AppKit answers for our own surfaces directly: only a titled one is a window.
-    private static func isOwnUntitledSurface(_ raw: WsRawWindow) -> Bool {
-        guard raw.pid == ProcessInfo.processInfo.processIdentifier,
-              let window = NSApp.window(withWindowNumber: Int(raw.wid)) else { return false }
-        return !window.styleMask.contains(.titled)
     }
 
     /// The app's described windows as the model holds them: the model follows each window's moves and Space
@@ -743,7 +738,7 @@ class Windows {
     /// asks again, and the app's own focus notification re-admits the surface the moment it can speak.
     static func dropUndescribedAttentionAdmission(_ wid: CGWindowID) {
         guard let window = byWindowId[wid], window.axUiElement == nil,
-              window.admissionEvidence == .attention, window.axStatus == .attentionCandidate else { return }
+              window.admissionEvidence == .attention, window.trackingSource == .attentionCandidate else { return }
         Logger.debug { "surface not admitted \(window.application.debugId) wid:\(wid) reason:neverDescribed" }
         removeWindows([window], true)
     }
@@ -751,8 +746,8 @@ class Windows {
     /// AX finally answered for a window that was kept on WindowServer evidence alone. Nothing about the
     /// window changes except what may be claimed about it.
     static func promoteVerified(_ wid: CGWindowID) {
-        guard let window = byWindowId[wid], window.axStatus != .axVerified else { return }
-        window.axStatus = .axVerified
+        guard let window = byWindowId[wid], window.trackingSource == .attentionCandidate else { return }
+        window.trackingSource = .accessibility
         window.application.removeWindowlessAppWindow()
     }
 
