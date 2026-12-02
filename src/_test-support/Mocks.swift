@@ -235,7 +235,7 @@ enum ShortcutActions {
         ControlsTab.executeAction(action.rawValue)
     }
 
-    static func execute(_ id: String) {
+    static func execute(_ id: String, pressedAt: DispatchTime? = nil) {
         ControlsTab.executeAction(id)
     }
 }

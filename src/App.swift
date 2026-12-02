@@ -416,7 +416,7 @@ class App: AppCenterApplication {
         if intent.refreshPreview { WindowThumbnails.fetchPreviewFrames() }
     }
 
-    static func showUiOrCycleSelection(_ shortcutIndex: Int, _ forceDoNothingOnRelease_: Bool) {
+    static func showUiOrCycleSelection(_ shortcutIndex: Int, _ forceDoNothingOnRelease_: Bool, _ pressedAt: DispatchTime? = nil) {
         guard !StartupRecovery.isRecovering else { return }
         MainThreadStall.step()
         if !SwitcherSession.isActive { DismissalInput.cancel() }
@@ -427,7 +427,7 @@ class App: AppCenterApplication {
             // the default pick steps over — see `SwitcherSession.windowIdsAtSummon`.
             new.windowIdsAtSummon = Set(Windows.list.map { $0.id })
             SwitcherSession.current = new
-            KeyboardEvents.updateEscapeAbsorptionTap() // session opened: enable Esc keyDown tap if bound (#5585)
+            KeyboardEvents.enableEscapeAbsorptionForSession()
             return new
         }()
         session.forceDoNothingOnRelease = forceDoNothingOnRelease_
@@ -475,7 +475,10 @@ class App: AppCenterApplication {
                     buildUiAndShowPanel(true)
                 }
                 delayedDisplayWork = work
-                DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + displayDelay, execute: work)
+                // Keep the full startup discovery grace. Queue even an elapsed deadline so dismissal can cancel it.
+                let now = DispatchTime.now()
+                let start = awaitingLaunchInventory ? now : min(pressedAt ?? now, now)
+                DispatchQueue.main.asyncAfter(deadline: start + displayDelay, execute: work)
             }
         } else {
             cycleSelection(.leading)

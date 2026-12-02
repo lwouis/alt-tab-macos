@@ -72,7 +72,7 @@ enum ShortcutActions {
         byId[id]
     }
 
-    static func execute(_ id: String) {
+    static func execute(_ id: String, pressedAt: DispatchTime? = nil) {
         // Gate *pressing* a Pro-only shortcut slot (index >= 1). Without this, configured Cmd+Tab
         // variants past the first keep working after Day15 lock. Mirrors the `.search` gate in
         // `TilesView` and the slot-add gate in `addShortcutSlot()`.
@@ -91,7 +91,7 @@ enum ShortcutActions {
             return
         }
         if id.hasPrefix("nextWindowShortcut") {
-            App.showUiOrCycleSelection(Preferences.nameToIndex(id), false)
+            App.showUiOrCycleSelection(Preferences.nameToIndex(id), false, pressedAt)
         }
     }
 }

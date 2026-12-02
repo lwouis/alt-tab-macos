@@ -68,6 +68,7 @@ the resulting actions.
 - **testInputLogDoesNotLetALateKeyDownPoisonTheNextGesture** — a passive-tap key-down that arrives after Carbon claimed it is consumed instead of shifting every later pairing.
 - **testLiveOptionReadCannotOvertakeTheNextPhysicalTab** checks that a newer live modifier reading leaves a registered hold open until its input arrives or the existing missing-event recovery runs.
 - **testNewOptionHoldDoesNotDelayThePreviousRelease** checks the boundary between two distinct holds.
+- **testDisplayDelayUsesTheTimestampOfThePressCarbonClaimed** exercises the pairing between a registered summon and the physical key-down that starts its display delay. If the tap missed the press, the delay starts when AltTab schedules the display. An expired delay still lets a completed gesture dismiss its session. First-launch window discovery retains its own grace.
 - **testThreeQueuedTabsUnderOneReleasedOptionCommitOnce** checks a single release arriving with two registered hotkeys still pending.
 - **testSwallowedContinuationExpiresWithoutClaimingTheNextPress** checks that an unreported continuation can expire and a claimed press is recorded even when Carbon arrives first.
 - **testInputLogIgnoresAutoRepeatsSoAHeldTabDoesNotShiftLaterPairs** — a held Tab's OS auto-repeats are not logged (Carbon never reports them), so two pairs delayed after the hold still each pair with their own release.

@@ -78,10 +78,10 @@ class ATShortcut {
         return false
     }
 
-    func executeAction(_ isARepeat: Bool) {
+    func executeAction(_ isARepeat: Bool, _ pressedAt: DispatchTime?) {
         Logger.debug { self.id }
         ATShortcut.lastEventIsARepeat = isARepeat
-        ShortcutActions.execute(id)
+        ShortcutActions.execute(id, pressedAt: pressedAt)
     }
 
     private func deferHoldRelease(_ session: SwitcherSession, confirmed: Bool) -> Bool {

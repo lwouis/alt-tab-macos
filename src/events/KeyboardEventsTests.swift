@@ -115,7 +115,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         resetState()
         ModifierFlags.current = [.option]
         handleKeyboardEvent(KeyboardEventsTestable.globalShortcutsIds["nextWindowShortcut"], .down,
-                            nil, nil, false, nil, true)
+                            nil, nil, false, nil, .init(pressedAt: .now(), holdReleased: true))
         XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["nextWindowShortcut", "holdShortcut"])
     }
 
@@ -129,16 +129,16 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
 
         ModifierReleaseLog.setSwitchingChords([tab])
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
-        XCTAssertFalse(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertFalse(claimReleasedPress(tab, option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
     }
 
     func testInputLogDoesNotClaimAKeyDownFromBeforeRegistrationChanged() throws {
@@ -151,7 +151,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.setSwitchingChords([tab])
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
-        XCTAssertFalse(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertFalse(claimReleasedPress(tab, option))
     }
 
     func testInputLogDoesNotLetALateKeyDownPoisonTheNextGesture() throws {
@@ -159,13 +159,13 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         let tab = ModifierReleaseLog.Chord(keyCode: 48, modifiers: option)
         ModifierReleaseLog.setSwitchingChords([tab])
         ModifierReleaseLog.record([.option])
-        XCTAssertFalse(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertFalse(claimReleasedPress(tab, option))
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
     }
 
     func testInputLogIgnoresAutoRepeatsSoAHeldTabDoesNotShiftLaterPairs() throws {
@@ -176,7 +176,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         for _ in 0..<5 { ModifierReleaseLog.recordKeyDown(48, [.option], isARepeat: true) }
-        XCTAssertFalse(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertFalse(claimReleasedPress(tab, option))
         ModifierReleaseLog.record([])
         // two complete pairs delayed behind a stall must each pair with their own release
         ModifierReleaseLog.record([.option])
@@ -185,8 +185,8 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
     }
 
     func testInputLogForgetsAKeyDownCarbonNeverReportedSoLaterPairsStayAligned() throws {
@@ -201,17 +201,17 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         // the next ⌥⇥ is still held: its claim must not find the dead press's release
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
-        XCTAssertFalse(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertFalse(claimReleasedPress(tab, option))
         ModifierReleaseLog.record([])
         ModifierReleaseLog.record([.option])
         let claimed = try XCTUnwrap(ModifierReleaseLog.recordKeyDown(48, [.option]))
         ModifierReleaseLog.record([])
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
         // forgetting a key-down Carbon did claim changes nothing
         ModifierReleaseLog.forgetUnreported(claimed)
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
-        XCTAssertFalse(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertFalse(claimReleasedPress(tab, option))
     }
 
     func testInputLogOldExpiryCannotForgetAPressAfterRegistrationChanged() throws {
@@ -223,7 +223,22 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
         ModifierReleaseLog.forgetUnreported(old)
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
+    }
+
+    private func claimReleasedPress(_ chord: ModifierReleaseLog.Chord, _ hold: CarbonModifierFlags) -> Bool {
+        ModifierReleaseLog.claimPress(chord, holdModifiers: hold)?.holdReleased ?? false
+    }
+
+    func testDisplayDelayUsesTheTimestampOfThePressCarbonClaimed() {
+        let option = CarbonModifierFlags(1 << 11)
+        let tab = ModifierReleaseLog.Chord(keyCode: 48, modifiers: option)
+        ModifierReleaseLog.setSwitchingChords([tab])
+        ModifierReleaseLog.recordKeyDown(48, [.option], timestamp: 1_000_000)
+        ModifierReleaseLog.recordKeyDown(48, [.option], timestamp: 2_000_000)
+        XCTAssertEqual(ModifierReleaseLog.claimPress(tab, holdModifiers: option)?.pressedAt, DispatchTime(uptimeNanoseconds: 1_000_000))
+        XCTAssertEqual(ModifierReleaseLog.claimPress(tab, holdModifiers: option)?.pressedAt, DispatchTime(uptimeNanoseconds: 2_000_000))
+        XCTAssertNil(ModifierReleaseLog.claimPress(tab, holdModifiers: option))
     }
 
     func testInputLogDropsAnUnmatchedClaimAtTheGestureRelease() throws {
@@ -231,12 +246,12 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         let tab = ModifierReleaseLog.Chord(keyCode: 48, modifiers: option)
         ModifierReleaseLog.setSwitchingChords([tab])
         ModifierReleaseLog.record([.option])
-        XCTAssertFalse(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertFalse(claimReleasedPress(tab, option))
         ModifierReleaseLog.record([])
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
     }
 
     func testInputLogRecordsOnlySwitchingChordsSoTypingCannotEvictADelayedHotkey() throws {
@@ -252,7 +267,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
             ModifierReleaseLog.recordKeyDown(0, [.shift])
             ModifierReleaseLog.record([])
         }
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
     }
 
     func testInputLogMatchesTheChordWithCapsLockLit() throws {
@@ -262,7 +277,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.record([.option, .capsLock])
         ModifierReleaseLog.recordKeyDown(48, [.option, .capsLock])
         ModifierReleaseLog.record([.capsLock])
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
     }
 
     // alt-down > tab-down > tab-up > w-down > w-up > alt-up
@@ -381,7 +396,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.record([.option])
         handleKeyboardEvent(nil, nil, nil, [.option], false)
         ModifierReleaseLog.recordKeyDown(48, [.option])
-        handleKeyboardEvent(id, .down, nil, nil, false, nil, ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        handleKeyboardEvent(id, .down, nil, nil, false, nil, ModifierReleaseLog.claimPress(tab, holdModifiers: option))
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
@@ -389,7 +404,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         handleKeyboardEvent(nil, nil, nil, [], false)
         handleKeyboardEvent(id, .up, nil, nil, false)
         for _ in 0..<2 {
-            handleKeyboardEvent(id, .down, nil, nil, false, nil, ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+            handleKeyboardEvent(id, .down, nil, nil, false, nil, ModifierReleaseLog.claimPress(tab, holdModifiers: option))
             handleKeyboardEvent(id, .up, nil, nil, false)
         }
         XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["nextWindowShortcut", "nextWindowShortcut", "nextWindowShortcut", "holdShortcut"])
@@ -405,7 +420,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierFlags.current = []
         for _ in 0..<3 {
             ModifierReleaseLog.recordKeyDown(48, [.option])
-            handleKeyboardEvent(id, .down, nil, nil, false, nil, ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+            handleKeyboardEvent(id, .down, nil, nil, false, nil, ModifierReleaseLog.claimPress(tab, holdModifiers: option))
             handleKeyboardEvent(id, .up, nil, nil, false)
         }
         XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, Array(repeating: "nextWindowShortcut", count: 3))
@@ -426,9 +441,9 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
         XCTAssertNil(ModifierReleaseLog.pressAwaitedByRelease(option, confirmed: true))
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
     }
 
     func testSwallowedContinuationExpiresWithoutClaimingTheNextPress() throws {
@@ -437,7 +452,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         let tab = ModifierReleaseLog.Chord(keyCode: 48, modifiers: option)
         ModifierReleaseLog.setSwitchingChords([tab])
         ModifierReleaseLog.record([.option])
-        XCTAssertFalse(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertFalse(claimReleasedPress(tab, option))
         XCTAssertNotNil(ModifierReleaseLog.recordKeyDown(48, [.option]))
         let pending = try XCTUnwrap(ModifierReleaseLog.recordKeyDown(48, [.option]))
         ModifierReleaseLog.record([])
@@ -448,7 +463,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.record([.option])
         ModifierReleaseLog.recordKeyDown(48, [.option])
         ModifierReleaseLog.record([])
-        XCTAssertTrue(ModifierReleaseLog.claimRelease(after: tab, holdModifiers: option))
+        XCTAssertTrue(claimReleasedPress(tab, option))
     }
 
     private let held = NSEvent.ModifierFlags.option
@@ -477,7 +492,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierFlags.current = held
         ModifierReleaseLog.record(held, timestamp: since)
         ModifierReleaseLog.recordKeyDown(48, held, timestamp: since)
-        _ = ModifierReleaseLog.claimRelease(after: tabChord, holdModifiers: UInt32(optionKey))
+        _ = ModifierReleaseLog.claimPress(tabChord, holdModifiers: UInt32(optionKey))
         let session = SwitcherSession()
         session.selectedTarget = "original"
         SwitcherSession.current = session
@@ -655,7 +670,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.recordKeyDown(48, held, timestamp: 140)
         release(at: 150, deliver: false)
         let id = try XCTUnwrap(KeyboardEventsTestable.globalShortcutsIds["nextWindowShortcut"])
-        KeyboardEventsTestable.receiveHotkey(id, .down) { ModifierReleaseLog.claimRelease(after: self.tabChord, holdModifiers: UInt32(optionKey)) }
+        KeyboardEventsTestable.receiveHotkey(id, .down) { ModifierReleaseLog.claimPress(self.tabChord, holdModifiers: UInt32(optionKey)) }
         KeyboardEventsTestable.receiveHotkey(id, .up)
         XCTAssertTrue(ControlsTab.shortcutsActionsTriggered.isEmpty)
         XCTAssertTrue(SwitcherSession.current === session)
@@ -669,7 +684,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         ModifierReleaseLog.recordKeyDown(48, held, timestamp: 105)
         ModifierReleaseLog.recordKeyDown(w, held, timestamp: 110)
         XCTAssertNil(ModifierReleaseLog.windowCommandAwaited(before: tabChord))
-        _ = ModifierReleaseLog.claimRelease(after: tabChord, holdModifiers: UInt32(optionKey))
+        _ = ModifierReleaseLog.claimPress(tabChord, holdModifiers: UInt32(optionKey))
         session.selectedTarget = "next"
         ModifierReleaseLog.didNavigate(to: "next", at: nil)
         ModifierReleaseLog.recordKeyDown(q, held, timestamp: 130)
@@ -693,7 +708,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
             release(at: 120, deliver: false)
             try postKey(key, flags: flags, at: 110)
             XCTAssertTrue(ShortcutActions.windowCommandTargets.isEmpty, action)
-            _ = ModifierReleaseLog.claimRelease(after: tabChord, holdModifiers: UInt32(optionKey))
+            _ = ModifierReleaseLog.claimPress(tabChord, holdModifiers: UInt32(optionKey))
             session.selectedTarget = "after Tab"
             ModifierReleaseLog.didNavigate(to: session.selectedTarget, at: nil)
             KeyboardEventsTestable.drainHotkeys()
@@ -733,7 +748,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
             let last = try XCTUnwrap(ModifierReleaseLog.recordKeyDown(48, held, timestamp: 115))
             try postKey(key, at: 110)
             let id = try XCTUnwrap(KeyboardEventsTestable.globalShortcutsIds["nextWindowShortcut"])
-            KeyboardEventsTestable.receiveHotkey(id, .down) { ModifierReleaseLog.claimRelease(after: self.tabChord, holdModifiers: UInt32(optionKey)) }
+            KeyboardEventsTestable.receiveHotkey(id, .down) { ModifierReleaseLog.claimPress(self.tabChord, holdModifiers: UInt32(optionKey)) }
             release(at: 120)
             expireSwitchPress(last)
             XCTAssertTrue(ShortcutActions.windowCommandTargets.isEmpty)
@@ -749,7 +764,7 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         try postKey(w, at: 110)
         XCTAssertTrue(ControlsTab.shortcutsActionsTriggered.isEmpty)
         let id = try XCTUnwrap(KeyboardEventsTestable.globalShortcutsIds["nextWindowShortcut"])
-        KeyboardEventsTestable.receiveHotkey(id, .down) { ModifierReleaseLog.claimRelease(after: self.tabChord, holdModifiers: UInt32(optionKey)) }
+        KeyboardEventsTestable.receiveHotkey(id, .down) { ModifierReleaseLog.claimPress(self.tabChord, holdModifiers: UInt32(optionKey)) }
         XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["nextWindowShortcut", "closeWindowShortcut", "holdShortcut"])
     }
 

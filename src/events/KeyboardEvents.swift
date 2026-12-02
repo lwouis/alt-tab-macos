@@ -125,13 +125,12 @@ class KeyboardEvents {
         ModifierReleaseLog.setSwitchingChords(switchingChords())
     }
 
-    private static func claimRecordedRelease(_ globalId: Int) -> Bool {
+    private static func claimSwitchPress(_ globalId: Int) -> ModifierReleaseLog.SwitchPress? {
         guard let controlId = KeyboardEventsTestable.globalShortcutsIds.first(where: { $0.value == globalId })?.key,
               controlId.hasPrefix("nextWindowShortcut"), let control = ControlsTab.shortcuts[controlId],
               let hold = ControlsTab.shortcuts[Preferences.indexToName("holdShortcut", Preferences.nameToIndex(controlId))]
-        else { return false }
-        return ModifierReleaseLog.claimRelease(after: chord(control),
-                                               holdModifiers: hold.shortcut.carbonModifierFlags)
+        else { return nil }
+        return ModifierReleaseLog.claimPress(chord(control), holdModifiers: hold.shortcut.carbonModifierFlags)
     }
 
     /// `ControlsTab.shortcuts` still lists a shortcut being removed when its unregistration runs, hence
@@ -176,6 +175,12 @@ class KeyboardEvents {
         // `updateEscapeAbsorptionTap` covers the Esc tap: it compares `tapIsEnabled` against what it
         // wants, so a tap macOS disabled while the switcher is open is re-enabled by that comparison.
         updateEscapeAbsorptionTap()
+    }
+
+    /// Querying the tap before enabling it costs a synchronous event-server round trip on the summon path.
+    static func enableEscapeAbsorptionForSession() {
+        guard anyShortcutUsesEscape, let escapeEventTap else { return }
+        CGEvent.tapEnable(tap: escapeEventTap, enable: true)
     }
 
     /// Enables `escapeEventTap` only while it can do something useful: a switcher session is open AND
@@ -296,7 +301,7 @@ class KeyboardEvents {
                 #if DEBUG
                 KeyboardEvents.traceTabDelivery(globalId, down: true)
                 #endif
-                KeyboardEventsTestable.receiveHotkey(globalId, .down) { KeyboardEvents.claimRecordedRelease(globalId) }
+                KeyboardEventsTestable.receiveHotkey(globalId, .down) { KeyboardEvents.claimSwitchPress(globalId) }
                 return noErr
             }, eventTypes.count, &eventTypes, nil, &hotKeyPressedEventHandler)
         }

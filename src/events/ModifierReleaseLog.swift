@@ -22,13 +22,18 @@ enum ModifierReleaseLog {
         }
     }
 
+    struct SwitchPress {
+        let pressedAt: DispatchTime
+        let holdReleased: Bool
+    }
+
     private enum Input {
         case flags(sequence: UInt64, modifiers: CarbonModifierFlags)
-        case keyDown(sequence: UInt64, chord: Chord, claimed: Bool)
+        case keyDown(sequence: UInt64, chord: Chord, timestamp: UInt64, claimed: Bool)
 
         var sequence: UInt64 {
             switch self {
-                case let .flags(sequence, _), let .keyDown(sequence, _, _): return sequence
+                case let .flags(sequence, _), let .keyDown(sequence, _, _, _): return sequence
             }
         }
     }
@@ -156,7 +161,7 @@ enum ModifierReleaseLog {
         for input in inputs.reversed() where input.sequence < press.sequence {
             switch input {
             case let .flags(_, modifiers) where modifiers & config.hold != config.hold: return false
-            case let .keyDown(_, _, claimed): return !claimed
+            case let .keyDown(_, _, _, claimed): return !claimed
             default: continue
             }
         }
@@ -168,7 +173,7 @@ enum ModifierReleaseLog {
         defer { lock.unlock() }
         guard let first = commands?.pending.first else { return nil }
         if let hotkey, let earlier = inputs.first(where: {
-            if case let .keyDown(_, chord, claimed) = $0 { return !claimed && chord == hotkey }
+            if case let .keyDown(_, chord, _, claimed) = $0 { return !claimed && chord == hotkey }
             return false
         }), earlier.sequence < first.sequence { return nil }
         return first.sequence
@@ -255,7 +260,7 @@ enum ModifierReleaseLog {
         let count = claimsAwaitingKeyDown[chord] ?? 0
         if count > 0 { claimsAwaitingKeyDown[chord] = count == 1 ? nil : count - 1 }
         let keySequence = nextSequence()
-        appendLocked(.keyDown(sequence: keySequence, chord: chord, claimed: count > 0))
+        appendLocked(.keyDown(sequence: keySequence, chord: chord, timestamp: timestamp, claimed: count > 0))
         return keySequence
     }
 
@@ -285,7 +290,7 @@ enum ModifierReleaseLog {
         expiredThrough = max(expiredThrough, keySequence)
         let count = inputs.count
         inputs.removeAll { input in
-            if case let .keyDown(sequence, _, claimed) = input { return !claimed && sequence == keySequence }
+            if case let .keyDown(sequence, _, _, claimed) = input { return !claimed && sequence == keySequence }
             return false
         }
         return count != inputs.count
@@ -297,12 +302,12 @@ enum ModifierReleaseLog {
         lock.lock()
         defer { lock.unlock() }
         guard required != 0, let last = inputs.lastIndex(where: {
-            if case .keyDown(_, _, true) = $0 { return true }
+            if case .keyDown(_, _, _, true) = $0 { return true }
             return false
-        }), case let .keyDown(sequence, lastChord, _) = inputs[last], lastChord.modifiers & required == required else { return nil }
+        }), case let .keyDown(sequence, lastChord, _, _) = inputs[last], lastChord.modifiers & required == required else { return nil }
         for input in inputs.suffix(from: last + 1) {
             switch input {
-            case let .keyDown(sequence, chord, _): return chord.modifiers & required == required ? sequence : nil
+            case let .keyDown(sequence, chord, _, _): return chord.modifiers & required == required ? sequence : nil
             case let .flags(_, modifiers) where modifiers & required != required: return nil
             default: continue
             }
@@ -314,24 +319,24 @@ enum ModifierReleaseLog {
     /// belongs to that later selection, so the search stops at the next recorded key-down, every one of
     /// which is a switching chord. This is what keeps two Tab taps under one held Option as one session
     /// while splitting two Option-Tab pairs.
-    static func claimRelease(after chord: Chord, holdModifiers: CarbonModifierFlags) -> Bool {
+    static func claimPress(_ chord: Chord, holdModifiers: CarbonModifierFlags) -> SwitchPress? {
         lock.lock()
         defer { lock.unlock() }
         guard let index = inputs.firstIndex(where: { input in
-            if case let .keyDown(_, candidate, claimed) = input { return !claimed && candidate == chord }
+            if case let .keyDown(_, candidate, _, claimed) = input { return !claimed && candidate == chord }
             return false
-        }), case let .keyDown(keySequence, _, _) = inputs[index] else {
+        }), case let .keyDown(keySequence, _, timestamp, _) = inputs[index] else {
             claimedSwitchSequence = nil
             if latestModifiers == (latestModifiers | chord.modifiers) {
                 claimsAwaitingKeyDown[chord, default: 0] += 1
             }
-            return false
+            return nil
         }
         // Carbon cannot identify which identical press survived a later event tap. If the possible
         // presses straddle a destructive command, neither side of the move is a safe destination.
         if let config = commands, !config.pending.isEmpty,
            let last = inputs.last(where: {
-               if case let .keyDown(_, candidate, claimed) = $0 { return !claimed && candidate == chord }
+               if case let .keyDown(_, candidate, _, claimed) = $0 { return !claimed && candidate == chord }
                return false
            }) {
             for i in config.pending.indices where keySequence < config.pending[i].sequence && config.pending[i].sequence < last.sequence {
@@ -339,16 +344,17 @@ enum ModifierReleaseLog {
             }
         }
         claimedSwitchSequence = keySequence
-        inputs[index] = .keyDown(sequence: keySequence, chord: chord, claimed: true)
+        inputs[index] = .keyDown(sequence: keySequence, chord: chord, timestamp: timestamp, claimed: true)
         let nextKeySequence = inputs.dropFirst(index + 1).first(where: { input in
             if case .keyDown = input { return true }
             return false
         })?.sequence ?? UInt64.max
         let required = holdModifiers.cleaned()
-        return inputs.dropFirst(index + 1).contains { input in
+        let released = inputs.dropFirst(index + 1).contains { input in
             guard input.sequence < nextKeySequence, case let .flags(_, modifiers) = input else { return false }
             return modifiers != (modifiers | required)
         }
+        return SwitchPress(pressedAt: DispatchTime(uptimeNanoseconds: timestamp), holdReleased: released)
     }
 
     private static func nextSequence() -> UInt64 {

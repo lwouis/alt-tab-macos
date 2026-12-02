@@ -12,7 +12,7 @@ class KeyboardEventsTestable {
     private struct Hotkey {
         let id: Int
         let state: ShortcutState
-        let claimRelease: () -> Bool
+        let claimPress: () -> ModifierReleaseLog.SwitchPress?
 
         var precedingCommand: UInt64? {
             guard state == .down, let name = globalShortcutsIds.first(where: { $0.value == id })?.key,
@@ -20,7 +20,7 @@ class KeyboardEventsTestable {
             return ModifierReleaseLog.windowCommandAwaited(before: .init(keyCode: binding.carbonKeyCode, modifiers: binding.carbonModifierFlags))
         }
 
-        func deliver() { handleKeyboardEvent(id, state, nil, nil, false, nil, claimRelease()) }
+        func deliver() { handleKeyboardEvent(id, state, nil, nil, false, nil, claimPress()) }
     }
 
     private struct DeliveredCommand {
@@ -35,12 +35,12 @@ class KeyboardEventsTestable {
     private static var pending = [Hotkey]()
     private static var draining = false
 
-    static func receiveHotkey(_ id: Int, _ state: ShortcutState, claimRelease: @escaping () -> Bool = { false }) {
+    static func receiveHotkey(_ id: Int, _ state: ShortcutState, claimPress: @escaping () -> ModifierReleaseLog.SwitchPress? = { nil }) {
         if pending.isEmpty && ModifierReleaseLog.windowCommandAwaited() == nil {
-            handleKeyboardEvent(id, state, nil, nil, false, nil, claimRelease())
+            handleKeyboardEvent(id, state, nil, nil, false, nil, claimPress())
             return
         }
-        let event = Hotkey(id: id, state: state, claimRelease: claimRelease)
+        let event = Hotkey(id: id, state: state, claimPress: claimPress)
         if pending.isEmpty && event.precedingCommand == nil { event.deliver(); return }
         pending.append(event)
         drainHotkeys()
@@ -122,7 +122,7 @@ func handleModifierChange(_ modifiers: NSEvent.ModifierFlags, _ change: Modifier
 @discardableResult
 func handleKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?, _ keyCode: UInt32?,
                          _ modifiers: NSEvent.ModifierFlags?, _ isARepeat: Bool, _ event: NSEvent? = nil,
-                         _ recordedHoldRelease: @autoclosure () -> Bool = false, timestamp physicalTimestamp: UInt64? = nil,
+                         _ recordedPress: @autoclosure () -> ModifierReleaseLog.SwitchPress? = nil, timestamp physicalTimestamp: UInt64? = nil,
                          modifier: ModifierReleaseLog.ModifierChange? = nil) -> Bool {
     // The Escape absorption tap can consume the key before NSEvent dismissal monitors see it.
     if keyCode == UInt32(kVK_Escape) { Day15HardGatePopover.dismissOnEscape() }
@@ -152,13 +152,16 @@ func handleKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?, _ ke
     }
     logKeyboardEvent(globalId, shortcutState, keyCode, modifiers, isARepeat)
     let released: Bool
+    var pressedAt: DispatchTime?
     if case let .command(_, observedRelease) = delivery {
         released = observedRelease
     } else {
         settleLostHoldRelease()
-        released = recordedHoldRelease()
+        let press = recordedPress()
+        pressedAt = press?.pressedAt
+        released = press?.holdReleased ?? false
     }
-    return triggerMatchingShortcuts(globalId, shortcutState, keyCode, modifiers, isARepeat, released, delivery, timestamp, modifier)
+    return triggerMatchingShortcuts(globalId, shortcutState, keyCode, modifiers, isARepeat, released, delivery, timestamp, modifier, pressedAt)
 }
 
 private func logKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?, _ keyCode: UInt32?, _ modifiers: NSEvent.ModifierFlags?, _ isARepeat: Bool) {
@@ -206,7 +209,7 @@ private func shouldAbsorbSearchEditingKeyDown(_ event: NSEvent?) -> Bool {
 private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: ShortcutState?, _ keyCode: UInt32?,
                                       _ modifiers: NSEvent.ModifierFlags?, _ isARepeat: Bool,
                                       _ recordedHoldRelease: Bool, _ delivery: ModifierReleaseLog.LocalDelivery, _ timestamp: UInt64?,
-                                      _ modifier: ModifierReleaseLog.ModifierChange?) -> Bool {
+                                      _ modifier: ModifierReleaseLog.ModifierChange?, _ pressedAt: DispatchTime?) -> Bool {
     let owner: SwitcherSession?
     if case .command = delivery { owner = SwitcherSession.current } else { owner = nil }
     var someShortcutTriggered = false
@@ -217,7 +220,7 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
             if case let .command(target, _) = delivery, let action = WindowCommandAction(rawValue: shortcut.id) {
                 if let target { ShortcutActions.executeWindowCommand(action, target: target, isARepeat: isARepeat) }
             } else {
-                shortcut.executeAction(isARepeat)
+                shortcut.executeAction(isARepeat, pressedAt)
             }
             if case .ordinary = delivery, let session = SwitcherSession.current, session.selectedTarget != previous {
                 ModifierReleaseLog.didNavigate(to: session.selectedTarget, at: timestamp, modifier: modifier)
