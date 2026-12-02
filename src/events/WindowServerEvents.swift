@@ -22,6 +22,9 @@ class WindowServerEvents {
     private static let ingressLock = NSLock()
     private static var ingress = WsEventIngress()
     private static var ingressDrainScheduled = false
+    #if DEBUG
+    static var delayNextDestructionForQa: CGWindowID?
+    #endif
 
     /// The cadence the shell re-arms the reducer's re-checks on (hold-release, drag-out). The reducer owns the
     /// attempt CAPS (`WindowEventReducer.holdReleaseMaxAttempts` / `dragOutMaxAttempts`); the wall-clock
@@ -128,6 +131,14 @@ class WindowServerEvents {
     /// other app's window doing the same thing costs one throttled window-list read.
     private static func handle(_ n: WsEventRouting.Notification, _ w0: UInt32, _ space: UInt64, _ widInSpace: UInt32,
                               _ at: TimeInterval) {
+        #if DEBUG
+        if n == .windowDestroyed, delayNextDestructionForQa == w0 {
+            delayNextDestructionForQa = nil
+            // P-11 exercises a silent close while the real destruction notice is still outstanding.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { handle(n, w0, space, widInSpace, at) }
+            return
+        }
+        #endif
         switch n {
         case .activeSpaceChanged, .spaceCurrentChanged:
             // The same clock that mutes the transition's window storm also names the burst's LEADING edge:

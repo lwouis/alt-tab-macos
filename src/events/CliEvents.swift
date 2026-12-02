@@ -145,6 +145,12 @@ class CliServer {
             return QaTelemetryDrain(v: TrackingTelemetryState.schemaVersion,
                 records: TrackingTelemetryRecorder.drain())
         }
+        if rawValue.hasPrefix("--qa-delay-ws-destroy=") {
+            let raw = rawValue.dropFirst("--qa-delay-ws-destroy=".count)
+            guard raw.isEmpty || UInt32(raw).map({ $0 > 0 }) == true else { return error }
+            WindowServerEvents.delayNextDestructionForQa = UInt32(raw)
+            return noOutput
+        }
         // **Fault injection: make an app look like one that never announces its window closes.** Takes a
         // comma-separated pid list and REPLACES the muted set; an empty value clears it. Its
         // `elementDestroyed` deliveries are then dropped on arrival, so the app never proves it delivers and

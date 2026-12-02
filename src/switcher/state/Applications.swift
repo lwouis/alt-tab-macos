@@ -525,7 +525,7 @@ class Applications {
         guard window.trackingSource != .native, let wid = window.cgWindowId,
               AxObserverRegistry.shouldProbeAfterOrderOut(pid: window.application.pid, wid: wid,
                 at: ProcessInfo.processInfo.systemUptime) else { return }
-        removeIfClosed(window, probeLiveness: true)
+        removeIfClosed(window, trigger: .orderOut)
     }
 
     /// The per-show review could not message a window's own element (`reviewExistingWindows`). Same verdict
@@ -533,7 +533,7 @@ class Applications {
     /// destroy correlation: a corpse is precisely a window for which this review obtained no usable answer,
     /// so an earlier notification cannot make the backstop skip its independent check.
     static func confirmClosedAfterNoAnswer(_ window: Window) {
-        removeIfClosed(window, probeLiveness: true)
+        removeIfClosed(window, trigger: .unansweredReview)
     }
 
     /// Reconcile an app-side node end against an independently queried WindowServer surface. A replacement
@@ -683,20 +683,20 @@ class Applications {
         TrackedWindowStateBridge.dispatch(.axElementReconciled(wid: wid, verdict: verdict))
     }
 
-    private static func removeIfClosed(_ window: Window, probeLiveness: Bool) {
+    private enum LivenessTrigger: String { case orderOut, unansweredReview }
+
+    private static func removeIfClosed(_ window: Window, trigger: LivenessTrigger) {
         guard let axWindow = window.axUiElement, let wid = window.cgWindowId else { return }
         let pid = window.application.pid
-        // Same key for both entry points, so a destroy and the order-out that follows it 250ms later collapse
-        // into one read rather than two, and an app that rebuilds elements in a burst pays once.
+        // A review and an order-out for the same window share one scheduled read.
         AXCallScheduler.shared.schedule(key: "wid-\(wid)-liveness", pid: pid) {
-            guard probeLiveness else { return try confirmAbsentFromApp(wid: wid, pid: pid, reason: "axDestroy") }
             let result = axWindow.liveness(pid: pid)
             if result == .cannotComplete { throw AxError.appUnresponsive }
             guard result == .invalidUIElement else {
                 Logger.debug { "liveness #\(wid) result=\(result.rawValue) verdict=alive" }
                 return
             }
-            try confirmAbsentFromApp(wid: wid, pid: pid, reason: "liveness")
+            try confirmAbsentFromApp(wid: wid, pid: pid, trigger: trigger)
         }
     }
 
@@ -705,7 +705,7 @@ class Applications {
     /// Only the cheap published-windows route: the brute-force one is time-budgeted, so on an app with high
     /// AXUIElementIDs it can time out on a window that IS there and hand back the same false "closed" this
     /// guard exists to prevent.
-    private static func confirmAbsentFromApp(wid: CGWindowID, pid: pid_t, reason: String) throws {
+    private static func confirmAbsentFromApp(wid: CGWindowID, pid: pid_t, trigger: LivenessTrigger) throws {
         // A locked screen makes every app publish zero windows, so `.absent` here says "the screen is
         // locked", not "the window is gone" (measured on macOS 26: locking condemned every tracked window
         // 0.7s later, and they stayed gone until the next WindowServer rescan — #6021, which reads as the
@@ -716,7 +716,7 @@ class Applications {
         let outcome = WindowElementAcquisition.outcome(for: wid, pid: pid, route: .currentSpaceViaApplicationWindows)
         // Log all three verdicts: a capture where a window vanished needs to show whether this probe ran
         // at all and what it answered.
-        Logger.debug { "\(reason) #\(wid) verdict=\(outcome == .absent ? "DEAD" : outcome == .noAnswer ? "noAnswer" : "staleRef")" }
+        Logger.debug { "liveness #\(wid) verdict=\(outcome == .absent ? "DEAD" : outcome == .noAnswer ? "noAnswer" : "staleRef")" }
         // The app never answered, so nothing was learned. Throw rather than condemn: the scheduler retries
         // with backoff, and a window whose app is merely busy stays in the switcher. Reading silence as
         // "the app says this window is gone" is what the second opinion exists to prevent.
@@ -734,13 +734,16 @@ class Applications {
                     return ids.isEmpty || ids.contains { Spaces.visibleSpaces.contains($0) }
                 } ?? false
                 if !axQueryCoversWindow {
-                    Logger.debug { "\(reason) #\(wid) verdict=absentButOutOfScope — kept" }
+                    Logger.debug { "liveness #\(wid) verdict=absentButOutOfScope — kept" }
                     return
                 }
                 // Remember the verdict, or the inventory sweep re-acquires this very wid a beat later:
                 // CGS keeps listing it and the app can still hand back an element for it (see
                 // `widsConfirmedClosed`).
                 widsConfirmedClosed.insert(wid)
+                #if DEBUG
+                Logger.debug { "liveness removal #\(wid) source=\(trigger.rawValue)" }
+                #endif
                 TrackedWindowStateBridge.dispatch(.livenessConfirmedDead(wid: wid))
                 return
             }
