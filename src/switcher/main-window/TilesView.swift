@@ -304,14 +304,26 @@ class TilesView {
         return labelHeightProbe.cell!.cellSize.height
     }
 
+    private static var textMetrics = [NSFont: (height: CGFloat, readableWidth: CGFloat?)]()
+    private static var symbolAppearance: (size: CGFloat, color: NSColor)?
+
+    private static func updateTextMetrics() {
+        let font = Appearance.font
+        let metrics = textMetrics[font] ?? (labelLineHeight(), TileView.widthOfComfortableReadability())
+        textMetrics[font] = metrics
+        layoutCache.labelHeight = metrics.0
+        layoutCache.comfortableReadabilityWidth = metrics.1
+    }
+
     static func updateCachedSizes() {
         guard let firstView = TilesView.recycledViews.first else { return }
-        layoutCache.labelHeight = labelLineHeight()
+        updateTextMetrics()
         let iconCellSize = firstView.statusIcons.iconCellSize
         layoutCache.iconWidth = iconCellSize.width
         layoutCache.iconHeight = iconCellSize.height
-        layoutCache.comfortableReadabilityWidth = TileView.widthOfComfortableReadability()
-        TileFontIconView.symbolCache.removeAll()
+        if let previous = symbolAppearance, previous.size == Appearance.fontHeight, previous.color == Appearance.fontColor { return }
+        symbolAppearance = (Appearance.fontHeight, Appearance.fontColor)
+        TileFontIconView.symbolCache.removeAll(keepingCapacity: true)
         let spaceNumberStrings = (0...19).map { StatusIconsView.symbolForSpace($0) }
         TileFontIconView.warmCaches(symbols: [.circledPlusSign, .circledMinusSign, .circledSlashSign, .circledStar], extraStrings: spaceNumberStrings, size: Appearance.fontHeight, color: Appearance.fontColor)
     }
@@ -361,6 +373,7 @@ class TilesView {
     static func reset() {
         // it would be nicer to remove this whole "reset" logic, and instead update each component to check Appearance properties before showing
         // Maybe in some Appkit willDraw() function that triggers before drawing it
+        textMetrics.removeAll(keepingCapacity: true)
         NSScreen.updatePreferred()
         Appearance.update()
         // thumbnails are captured continuously. They will pick up the new size on the next cycle
@@ -439,16 +452,52 @@ class TilesView {
         }
     }
 
+    private static var lastPlan: TileGridLayout.Plan?
+    private static var preparedPlan: TileGridLayout.Plan?
+
+    /// Only dimensions leave main. Cap the snapshot on the input path; larger lists are planned at reveal.
+    /// A late result cannot order a panel, and its dimensions are checked again against the live model.
+    static func prepareGridDuringDelay(_ session: SwitcherSession) {
+        preparedPlan = nil
+        guard let lastPlan, Windows.list.count <= 256, session.searchQuery.isEmpty else { return }
+        let sources = gridSources()
+        guard sources != lastPlan.sources else { return }
+        let metrics = lastPlan.metrics
+        let shortcut = session.shortcutIndex
+        DispatchQueue.global(qos: .utility).async { [weak session] in
+            let plan = TileGridLayout.Plan(sources, metrics)
+            DispatchQueue.main.async {
+                guard let session, SwitcherSession.current === session, session.shortcutIndex == shortcut, !session.gridIsPresented else { return }
+                preparedPlan = plan
+            }
+        }
+    }
+
+    private static func gridSources() -> [TileGridLayout.Source] {
+        Windows.list.prefix(recycledViews.count).compactMap { Windows.shouldDisplay($0) ? TileView.thumbnailSource($0) : nil }
+    }
+
+    private static func gridPlan(_ sources: [TileGridLayout.Source], _ widthMax: CGFloat) -> TileGridLayout.Plan {
+        let metrics = TileView.gridMetrics(widthMax, TileView.height(layoutCache.labelHeight))
+        if let plan = preparedPlan, plan.matches(sources, metrics) { return plan }
+        if let plan = lastPlan, plan.matches(sources, metrics) { return plan }
+        return TileGridLayout.Plan(sources, metrics)
+    }
+
     static func updateItemsAndLayout(_ preservedScrollOrigin: CGPoint?) {
+        let sources = gridSources()
         var widthMax = TilesPanel.maxThumbnailsWidth().rounded()
         if Preferences.effectiveAppearanceSize(SwitcherSession.activeShortcutIndex) == .auto {
-            resolveAutoSize(widthMax)
+            resolveAutoSize(widthMax, sources)
             Self.updateCachedSizes()
             widthMax = TilesPanel.maxThumbnailsWidth().rounded()
         }
-        if let (maxX, maxY, labelHeight) = layoutTileViews(widthMax) {
-            layoutParentViews(maxX, widthMax, maxY, labelHeight)
-            centerRows(TilesView.thumbnailsWidth)
+        let plan = gridPlan(sources, widthMax)
+        preparedPlan = nil
+        if layoutTileViews(plan) {
+            lastPlan = plan
+            layoutParentViews(plan, layoutCache.labelHeight)
+            publishNavigation(plan)
             if let preservedScrollOrigin {
                 restoreScrollOrigin(preservedScrollOrigin)
             }
@@ -470,26 +519,22 @@ class TilesView {
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
-    private static func resolveAutoSize(_ widthMax: CGFloat) {
+    private static func resolveAutoSize(_ widthMax: CGFloat, _ sources: [TileGridLayout.Source]) {
         let searchReservedHeight: CGFloat = searchMode == .off ? 0 : searchBarHeight() + 10
         let heightMax = max(0, TilesPanel.maxThumbnailsHeight() - searchReservedHeight)
         _ = TileGridLayout.firstSizeThatFits([AppearanceSizePreference.large, .medium, .small], heightMax: heightMax) { size in
             Appearance.applySize(size)
-            Self.updateCachedSizes()
-            return dryRunLayoutTileViews(widthMax)
+            updateTextMetrics()
+            let plan = gridPlan(sources, widthMax)
+            if plan.layout.maxY <= heightMax || size == .small { preparedPlan = plan }
+            return plan.layout.maxY
         }
-    }
-
-    private static func dryRunLayoutTileViews(_ widthMax: CGFloat) -> CGFloat {
-        let height = TileView.height(Self.layoutCache.labelHeight)
-        let tiles = fillTiles(height).tiles
-        return TileGridLayout.compute(gridInput(tiles, height, widthMax)).maxY
     }
 
     /// Puts this render's window on every recycled tile that has one, and releases the images the rest are
     /// still holding. Returns the tiles that will be placed, in model order, and whether the session ended
     /// half way — a caller that is about to commit a layout has nothing to commit in that case.
-    private static func fillTiles(_ height: CGFloat) -> (tiles: [(index: Int, view: TileView)], aborted: Bool) {
+    private static func fillTiles(_ plan: TileGridLayout.Plan) -> (tiles: [(index: Int, view: TileView)], aborted: Bool) {
         var tiles = [(index: Int, view: TileView)]()
         for index in 0..<TilesView.recycledViews.count {
             guard SwitcherSession.isActive else { return (tiles, true) }
@@ -506,56 +551,50 @@ class TilesView {
                 view.frame = .zero
                 continue
             }
-            view.updateRecycledCellWithNewContent(window, index, height)
+            let position = tiles.count
+            guard position < plan.widths.count else { return (tiles, true) }
+            let frame = CGRect(origin: plan.layout.origins[position], size: CGSize(width: plan.widths[position], height: plan.metrics.tileHeight))
+            view.updateRecycledCellWithNewContent(window, index, frame, plan.thumbnailSizes[position], iconPlaceholder: plan.sources[position].isIcon)
             tiles.append((index, view))
         }
         return (tiles, false)
     }
 
-    private static func gridInput(_ tiles: [(index: Int, view: TileView)], _ height: CGFloat, _ widthMax: CGFloat) -> TileGridLayout.Input {
-        TileGridLayout.Input(widths: tiles.map { $0.view.frame.size.width }, tileHeight: height, widthMax: widthMax,
-            padding: Appearance.interCellPadding,
-            isLeftToRight: App.shared.userInterfaceLayoutDirection == .leftToRight)
-    }
-
-    private static func layoutTileViews(_ widthMax: CGFloat) -> (CGFloat, CGFloat, CGFloat)? {
-        let labelHeight = Self.layoutCache.labelHeight
-        let height = TileView.height(labelHeight)
-        let filled = fillTiles(height)
-        guard !filled.aborted else { return nil }
+    private static func layoutTileViews(_ plan: TileGridLayout.Plan) -> Bool {
+        let filled = fillTiles(plan)
+        guard !filled.aborted, filled.tiles.count == plan.widths.count else { return false }
         let tiles = filled.tiles
-        let input = gridInput(tiles, height, widthMax)
-        let layout = TileGridLayout.compute(input)
-        for (position, tile) in tiles.enumerated() {
-            tile.view.frame.origin = layout.origins[position]
-        }
+        let layout = plan.layout
         rows = layout.rows.map { $0.map { tiles[$0].view } }
-        layout.forEachPosition(leftToRight: input.isLeftToRight) { position, rowIndex, rowPosition in
+        layout.forEachPosition(leftToRight: plan.metrics.isLeftToRight) { position, rowIndex, rowPosition in
             let tile = tiles[position]
             tile.view.rowPosition = rowPosition
             Windows.list[tile.index].rowIndex = rowIndex
         }
-        let newViews = tiles.map { $0.view }
-        let maxX = layout.maxX
-        let maxY = layout.maxY
-        scrollView.documentView!.subviews = newViews
-        scrollView.documentView!.addSubview(thumbnailOverView)
+        let document = scrollView.documentView!
+        let current = document.subviews
+        if current.count != tiles.count + 1 || current.last !== thumbnailOverView ||
+            !zip(current, tiles).allSatisfy({ $0.0 === $0.1.view }) {
+            document.subviews = tiles.map { $0.view } + [thumbnailOverView]
+        }
         thumbnailOverView.scrollView = scrollView
         let docLayer = scrollView.documentView!.layer!
         if thumbnailUnderLayer.superlayer !== docLayer {
             docLayer.insertSublayer(thumbnailUnderLayer, at: 0)
         }
-        return (maxX, maxY, labelHeight)
+        return true
     }
 
-    private static func layoutParentViews(_ maxX: CGFloat, _ widthMax: CGFloat, _ maxY: CGFloat, _ labelHeight: CGFloat) {
+    private static func layoutParentViews(_ plan: TileGridLayout.Plan, _ labelHeight: CGFloat) {
+        let maxX = plan.layout.maxX
+        let maxY = plan.layout.maxY
+        let widthMax = plan.metrics.widthMax
         let searchBarHeight = searchBarHeight()
         let searchBottomPadding = CGFloat(10)
         let searchReservedHeight = searchMode == .off ? 0 : searchBarHeight + searchBottomPadding
         let heightMax = max(0, TilesPanel.maxThumbnailsHeight() - searchReservedHeight)
         let minSearchWidth = min(widthMax, 320)
-        let minWidth = min(widthMax, 320)
-        TilesView.thumbnailsWidth = max(min(maxX, widthMax), searchMode == .off ? (maxX == 0 ? minWidth : 0) : minWidth)
+        TilesView.thumbnailsWidth = plan.viewportWidth
         TilesView.thumbnailsHeight = min(maxY, heightMax)
         let appIconsBottomViewportPadding = appIconsBottomViewportPadding(maxY, heightMax, labelHeight)
         let frameWidth = TilesView.thumbnailsWidth + Appearance.windowPadding * 2
@@ -588,10 +627,6 @@ class TilesView {
         } else if searchField.superview != nil {
             searchField.removeFromSuperview()
         }
-        if App.shared.userInterfaceLayoutDirection == .rightToLeft {
-            let croppedWidth = TileGridLayout.rightToLeftCropOffset(layoutWidth: widthMax, viewportWidth: TilesView.thumbnailsWidth)
-            scrollView.documentView!.subviews.forEach { $0.frame.origin.x -= croppedWidth }
-        }
         scrollView.documentView!.frame.size = NSSize(width: max(maxX, TilesView.thumbnailsWidth), height: maxY)
         let docSize = scrollView.documentView!.frame.size
         thumbnailOverView.frame = CGRect(origin: .zero, size: docSize)
@@ -621,23 +656,17 @@ class TilesView {
         return max(0, Appearance.windowPadding - labelHeight)
     }
 
-    static func centerRows(_ maxX: CGFloat) {
+    private static func publishNavigation(_ plan: TileGridLayout.Plan) {
         guard let session = SwitcherSession.current else { return }
-        let offsets = TileGridLayout.centeringOffsets(rowWidths: rows.map { $0.map { $0.frame.size.width } },
-            padding: Appearance.interCellPadding, within: maxX)
-        let leftToRight = App.shared.userInterfaceLayoutDirection == .leftToRight
         let navigationRows = rows.enumerated().map { rowIndex, row in
-            row.compactMap { view -> SwitcherGridNavigation.Cell? in
+            row.enumerated().compactMap { column, view -> SwitcherGridNavigation.Cell? in
                 guard let id = view.window_?.id else { return nil }
-                var frame = view.frame
-                if offsets[rowIndex] > 0 {
-                    frame.origin.x += (leftToRight ? 1 : -1) * offsets[rowIndex]
-                    view.frame.origin = frame.origin
-                }
-                return SwitcherGridNavigation.Cell(id: id, minX: frame.minX, maxX: frame.maxX)
+                let index = plan.layout.rows[rowIndex][column]
+                let x = plan.layout.origins[index].x
+                return SwitcherGridNavigation.Cell(id: id, minX: x, maxX: x + plan.widths[index])
             }
         }
-        session.navigation = SwitcherGridNavigation(rows: navigationRows, middleX: scrollView.documentVisibleRect.midX, leftToRight: leftToRight)
+        session.navigation = SwitcherGridNavigation(rows: navigationRows, middleX: scrollView.documentVisibleRect.midX, leftToRight: plan.metrics.isLeftToRight)
     }
 
     static func windowIdsInViewport() -> Set<CGWindowID> {

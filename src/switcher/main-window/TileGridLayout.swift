@@ -1,14 +1,96 @@
 import Foundation
+import CoreGraphics
 
-/// The switcher's grid, as arithmetic. Tiles of a fixed height and their own widths are laid left to right
-/// (or right to left) until the next one would cross `widthMax`, then a new row starts. `TilesView` owns the
-/// AppKit half — measuring a tile, assigning a frame, sizing the panel — and this owns the placement, so the
-/// wrapping, the totals the panel is sized from, and the row centering can be pinned by unit tests at any
-/// width, any tile size and either writing direction.
+/// Thumbnail sizes and tile positions depend only on window dimensions and the viewport. The same
+/// inputs can be laid out off-main while a summon is pending or reused on a later presentation.
 ///
 /// Coordinates are the document view's: y grows downward (`FlippedView`), origin at the top-left in LTR and
 /// at the top-right in RTL.
 enum TileGridLayout {
+    struct Source: Equatable {
+        let size: CGSize?
+        let isIcon: Bool
+    }
+
+    struct Metrics: Equatable {
+        let thumbnailLimit: CGSize
+        let minTileWidth: CGFloat
+        let fixedContentWidth: CGFloat?
+        let horizontalInsets: CGFloat
+        let tileHeight: CGFloat
+        let widthMax: CGFloat
+        let padding: CGFloat
+        let isLeftToRight: Bool
+        var searchVisible = false
+    }
+
+    struct Plan {
+        let sources: [Source]
+        let metrics: Metrics
+        let thumbnailSizes: [CGSize]
+        let widths: [CGFloat]
+        let layout: Result
+        let viewportWidth: CGFloat
+
+        init(_ sources: [Source], _ metrics: Metrics) {
+            self.sources = sources
+            self.metrics = metrics
+            let sizes = sources.map { TileGridLayout.thumbnailSize($0, limit: metrics.thumbnailLimit) }
+            thumbnailSizes = sizes
+            let tileWidths = sizes.map {
+                max(((metrics.fixedContentWidth ?? $0.width) + metrics.horizontalInsets).rounded(), metrics.minTileWidth).rounded()
+            }
+            widths = tileWidths
+            var grid = compute(Input(widths: tileWidths, tileHeight: metrics.tileHeight, widthMax: metrics.widthMax,
+                padding: metrics.padding, isLeftToRight: metrics.isLeftToRight))
+            let minimum = (metrics.searchVisible || widths.isEmpty) ? min(metrics.widthMax, 320) : 0
+            viewportWidth = max(min(grid.maxX, metrics.widthMax), minimum)
+            let crop = metrics.isLeftToRight ? 0 : rightToLeftCropOffset(layoutWidth: metrics.widthMax, viewportWidth: viewportWidth)
+            for row in grid.rows {
+                let offset = centeringOffset(row.lazy.map { tileWidths[$0] }, padding: metrics.padding, within: viewportWidth)
+                let shift = metrics.isLeftToRight ? offset : -crop - offset
+                for index in row { grid.origins[index].x += shift }
+            }
+            layout = grid
+        }
+
+        func matches(_ sources: [Source], _ metrics: Metrics) -> Bool {
+            self.metrics == metrics && self.sources == sources
+        }
+    }
+
+    static func thumbnailSize(_ source: Source, limit: CGSize) -> CGSize {
+        guard let size = source.size, size.width > 0, size.height > 0 else { return .zero }
+        let imageWidth = size.width
+        let imageHeight = size.height
+        let thumbnailWidthMax = limit.width
+        let thumbnailHeightMax = limit.height
+        // don't stretch very small windows; keep them 1:1 in the switcher
+        if !source.isIcon && imageWidth < thumbnailWidthMax && imageHeight < thumbnailHeightMax {
+            return size
+        }
+        let thumbnailHeight = min(imageHeight, thumbnailHeightMax)
+        let thumbnailWidth = min(imageWidth, thumbnailWidthMax)
+        let imageRatio = imageWidth / imageHeight
+        let thumbnailRatio = thumbnailWidth / thumbnailHeight
+        var width: CGFloat
+        var height: CGFloat
+        if thumbnailRatio > imageRatio {
+            // Keep the height and reduce the width
+            width = imageWidth * thumbnailHeight / imageHeight
+            height = thumbnailHeight
+        } else if thumbnailRatio < imageRatio {
+            // Keep the width and reduce the height
+            width = thumbnailWidth
+            height = imageHeight * thumbnailWidth / imageWidth
+        } else {
+            // Enlarge the height to the maximum height and enlarge the width
+            width = thumbnailHeightMax / imageHeight * imageWidth
+            height = thumbnailHeightMax
+        }
+        return NSSize(width: width.rounded(), height: height.rounded())
+    }
+
     struct Input {
         var widths: [CGFloat]
         var tileHeight: CGFloat
@@ -94,14 +176,10 @@ enum TileGridLayout {
         return Result(origins: origins, rows: rows, maxX: maxX, maxY: y + input.tileHeight + input.padding)
     }
 
-    /// How far each row has to move along the writing direction to sit centered in `within`. Zero for a row
-    /// that is already at least that wide, so a full row is never pulled backwards off the edge.
-    static func centeringOffsets(rowWidths: [[CGFloat]], padding: CGFloat, within: CGFloat) -> [CGFloat] {
-        rowWidths.map { row in
-            guard !row.isEmpty else { return 0 }
-            let rowWidth = padding + row.reduce(CGFloat(0)) { $0 + $1 + padding }
-            return max(0, ((within - rowWidth) / 2).rounded())
-        }
+    static func centeringOffset<Widths: Collection>(_ widths: Widths, padding: CGFloat, within: CGFloat) -> CGFloat where Widths.Element == CGFloat {
+        guard !widths.isEmpty else { return 0 }
+        let rowWidth = widths.reduce(padding) { $0 + $1 + padding }
+        return max(0, ((within - rowWidth) / 2).rounded())
     }
 
     /// RTL origins start at the maximum layout width, before the panel shrinks to its content.

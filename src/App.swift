@@ -478,7 +478,9 @@ class App: AppCenterApplication {
                 // Keep the full startup discovery grace. Queue even an elapsed deadline so dismissal can cancel it.
                 let now = DispatchTime.now()
                 let start = awaitingLaunchInventory ? now : min(pressedAt ?? now, now)
-                DispatchQueue.main.asyncAfter(deadline: start + displayDelay, execute: work)
+                let deadline = start + displayDelay
+                DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
+                if deadline > now, !awaitingLaunchInventory { TilesView.prepareGridDuringDelay(session) }
             }
         } else {
             cycleSelection(.leading)

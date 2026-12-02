@@ -8,7 +8,7 @@ the icon alone in **appIcons**), and they are placed along the writing direction
 cross the panel's maximum width, at which point a new row starts.
 
 `TileGridLayout` is that placement as arithmetic, extracted from `TilesView`. `TilesView` keeps the AppKit
-half — measuring a tile by filling it, assigning frames, sizing the panel and the document view — and this
+half — binding window content, assigning frames, sizing the panel and the document view — and this
 owns the decisions: where each tile goes, which row it lands on, the two totals the panel is sized from, how
 much each row moves to be centered, and which appearance size the **auto** setting settles on.
 
@@ -16,6 +16,12 @@ The point of the split is that the grid can now be pinned at any width, any tile
 direction and any number of tiles, without a screen. Before it, every layout question had to be answered by
 looking at a running switcher, which is why #6010 (a multi-line window title inflating the label height and
 so every tile's height) shipped in every version from 10 onwards.
+
+With a display delay, a subsequent summon can prepare thumbnail sizes, row breaks and tile positions
+while Option is held. An unchanged grid can reuse its last plan. Preparation uses numeric dimensions
+and has no access to the panel or keyboard. At the deadline the current window filter, order, thumbnail
+dimensions and viewport govern the first frame. If the prediction is late or its inputs differ, the
+layout is computed immediately. A release during preparation keeps the usual dismissal and focus behavior.
 
 ### Coordinates
 
@@ -41,9 +47,8 @@ starts at the right.
 - **A row is centered only when it is narrower than the space it is given.** A full row's offset is zero,
   never negative, so no row is ever pulled backwards off the edge. Half-pixels round away from zero
   (`(22.5).rounded() == 23`), the same as the shipped code.
-- **Centering is measured against a width the caller chooses** (`TilesView` passes the panel's final
-  `thumbnailsWidth`, not the grid's `maxX`), so the last row of a short list sits under the middle of the
-  panel rather than under the middle of the tiles.
+- **The viewport width sets the center of each row.** When search widens a short grid, its tiles stay
+  centered under the search field.
 - **RTL origins are translated from the maximum layout width into the final viewport before centering.**
   A short row must remain fully visible when the panel shrinks. The document is at least as wide as the
   viewport, including the search field's minimum width, so centered tiles stay inside its bounds.
@@ -53,7 +58,9 @@ starts at the right.
   large → medium → small and stops at the first whose grid is no taller than the space available; if none
   fit, the smallest is used anyway. The measurement is a closure because the production caller has to apply
   the size to `Appearance` before it can measure it — which means the appearance is left on the size that is
-  returned, and the closure is called once per candidate up to and including that one.
+  returned, and the closure is called once per candidate up to and including that one. Candidate layouts
+  measure the displayed windows using the same widths as the final tiles, including placeholder geometry.
+  Only the chosen size populates the tile views and prepares their drawing resources.
 
 ---
 

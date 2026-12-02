@@ -2,7 +2,7 @@ import Foundation
 
 final class Search {
     static func normalizedQuery(_ query: String) -> String {
-        SearchTestable.normalize(query).text
+        query.isEmpty ? "" : SearchTestable.normalize(query).text
     }
 
     static func matches(_ window: Window, query: String) -> Bool {

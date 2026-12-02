@@ -10,6 +10,35 @@ final class TileGridLayoutTests: XCTestCase {
     private let padding = CGFloat(5)
     private let tileHeight = CGFloat(100)
 
+    func testPredictionUsesLiveGeometryAndOrder() {
+        let photo = TileGridLayout.Source(size: CGSize(width: 3840, height: 2160), isIcon: false)
+        let small = TileGridLayout.Source(size: CGSize(width: 30, height: 20), isIcon: false)
+        let icon = TileGridLayout.Source(size: small.size, isIcon: true)
+        let metrics = TileGridLayout.Metrics(thumbnailLimit: CGSize(width: 160, height: 90), minTileWidth: 40,
+            fixedContentWidth: nil, horizontalInsets: 8, tileHeight: 116, widthMax: 210, padding: 1, isLeftToRight: true)
+        let plan = TileGridLayout.Plan([photo, small], metrics)
+        XCTAssertEqual(plan.thumbnailSizes, [CGSize(width: 160, height: 90), small.size!])
+        XCTAssertEqual(plan.widths, [168, 40])
+        XCTAssertEqual(plan.layout.rows, [[0], [1]])
+        XCTAssertTrue(plan.matches([photo, small], metrics))
+        XCTAssertFalse(plan.matches([small, photo], metrics))
+        XCTAssertFalse(plan.matches([photo], metrics))
+        XCTAssertFalse(plan.matches([photo, icon], metrics))
+        let titles = TileGridLayout.Metrics(thumbnailLimit: metrics.thumbnailLimit, minTileWidth: 40,
+            fixedContentWidth: 90, horizontalInsets: 8, tileHeight: 40, widthMax: 210, padding: 1, isLeftToRight: false)
+        XCTAssertFalse(plan.matches([photo, small], titles))
+        let changed = TileGridLayout.Plan([photo, small], titles)
+        XCTAssertEqual(changed.widths, [98, 98])
+        XCTAssertEqual(changed.viewportWidth, 199)
+        XCTAssertEqual(changed.layout.origins.map { $0.x }, [100, 1])
+        XCTAssertEqual(plan.layout.origins.map { $0.x }, [1, 65])
+        var search = titles
+        search.searchVisible = true
+        XCTAssertFalse(changed.matches([photo, small], search))
+        XCTAssertEqual(TileGridLayout.Plan([photo, small], search).layout.origins.map { $0.x }, [105, 6])
+        XCTAssertEqual(TileGridLayout.Plan([], metrics).viewportWidth, 210)
+    }
+
     private func layout(_ widths: [CGFloat], widthMax: CGFloat, tileHeight: CGFloat? = nil,
                         isLeftToRight: Bool = true) -> TileGridLayout.Result {
         TileGridLayout.compute(TileGridLayout.Input(widths: widths, tileHeight: tileHeight ?? self.tileHeight,
@@ -94,7 +123,7 @@ final class TileGridLayoutTests: XCTestCase {
         let result = layout([40, 40], widthMax: 1280, isLeftToRight: false)
         let viewportWidth = CGFloat(320)
         let crop = TileGridLayout.rightToLeftCropOffset(layoutWidth: 1280, viewportWidth: viewportWidth)
-        let centering = TileGridLayout.centeringOffsets(rowWidths: [[40, 40]], padding: padding, within: viewportWidth)[0]
+        let centering = TileGridLayout.centeringOffset([40, 40], padding: padding, within: viewportWidth)
         let frames = result.origins.map { CGRect(x: $0.x - crop - centering, y: $0.y, width: 40, height: tileHeight) }
         XCTAssertEqual(frames.map(\.minX), [162, 117])
         XCTAssertTrue(frames.allSatisfy { $0.minX >= 0 && $0.maxX <= viewportWidth })
@@ -129,23 +158,23 @@ final class TileGridLayoutTests: XCTestCase {
     // MARK: - E. Centering
 
     func testAFullRowIsNotMoved() {
-        let offsets = TileGridLayout.centeringOffsets(rowWidths: [[40, 40]], padding: padding, within: 95)
-        XCTAssertEqual(offsets, [0])
+        let rows: [[CGFloat]] = [[40, 40]]
+        XCTAssertEqual(rows.map { TileGridLayout.centeringOffset($0, padding: padding, within: 95) }, [0])
     }
 
     func testAShortRowIsCentered() {
-        let offsets = TileGridLayout.centeringOffsets(rowWidths: [[40, 40], [40]], padding: padding, within: 95)
-        XCTAssertEqual(offsets, [0, 23])
+        let rows: [[CGFloat]] = [[40, 40], [40]]
+        XCTAssertEqual(rows.map { TileGridLayout.centeringOffset($0, padding: padding, within: 95) }, [0, 23])
     }
 
     func testAnEmptyRowGetsNoOffset() {
-        let offsets = TileGridLayout.centeringOffsets(rowWidths: [[], [40]], padding: padding, within: 95)
-        XCTAssertEqual(offsets, [0, 23])
+        let rows: [[CGFloat]] = [[], [40]]
+        XCTAssertEqual(rows.map { TileGridLayout.centeringOffset($0, padding: padding, within: 95) }, [0, 23])
     }
 
     func testARowWiderThanTheSpaceIsNotPulledBack() {
-        let offsets = TileGridLayout.centeringOffsets(rowWidths: [[400]], padding: padding, within: 95)
-        XCTAssertEqual(offsets, [0])
+        let rows: [[CGFloat]] = [[400]]
+        XCTAssertEqual(rows.map { TileGridLayout.centeringOffset($0, padding: padding, within: 95) }, [0])
     }
 
     func testChangingWidthWithTheSameSlotsRebindsLabelEdgesInBothDirections() {
