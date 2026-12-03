@@ -2,7 +2,6 @@ import Cocoa
 
 class ShortcutsWhenActiveSheet: SheetWindow {
     private static let title = NSLocalizedString("Shortcuts when active", comment: "")
-    private static let labelSearchHint = NSLocalizedString("Show the search hint", comment: "")
     // Row titles come from `ControlsTab.staticShortcutLabels` (single source of truth, also used by
     // the conflict dialog to name these actions).
     private static let labelFocus = ControlsTab.staticShortcutLabels["focusWindowShortcut"]!
@@ -20,7 +19,7 @@ class ShortcutsWhenActiveSheet: SheetWindow {
     static let searchableStrings: [String] = [
         title,
         labelFocus, labelPrevious, labelCancel,
-        labelSearch, labelSearchHint,
+        labelSearch,
         labelClose, labelMinDemin, labelFullscreen, labelQuit, labelHideShow,
         ProBadgeView.proLabel,
     ]
@@ -49,7 +48,6 @@ class ShortcutsWhenActiveSheet: SheetWindow {
         let searchRow = table.addRow(leftText: Self.labelSearch,
             rightViews: [LabelAndControl.makeLabelWithRecorder(Self.labelSearch, "searchShortcut", Preferences.searchShortcut, labelPosition: .right)[0]])
         addProBadgeToLeftLabel(searchRow)
-        table.addRow(leftText: Self.labelSearchHint, rightViews: [LabelAndControl.makeSwitch("showSearchHint")])
         _ = table.addRow(closeWindowShortcut)
         _ = table.addRow(minDeminWindowShortcut)
         _ = table.addRow(toggleFullscreenWindowShortcut)

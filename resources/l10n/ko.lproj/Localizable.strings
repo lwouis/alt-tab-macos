@@ -269,7 +269,6 @@
 "Show only %@ windows (active app)" = "%@ 윈도우만 표시하기 (활성 앱)";
 "Show separate window for each tab" = "각 탭을 별도의 윈도우로 표시";
 "Show single window for all tabs" = "모든 탭을 하나의 윈도우로 표시";
-"Show the search hint" = "검색 도움말 표시";
 "Show titles" = "제목 보이기";
 "Show windows from applications" = "다음 응용 프로그램의 윈도우 보이기";
 "Show windows from screens" = "다음 화면의 윈도우 보이기";

@@ -269,7 +269,6 @@
 "Show only %@ windows (active app)" = "%@のウインドウだけを表示（使用中のアプリ）";
 "Show separate window for each tab" = "タブごとに別のウインドウを表示";
 "Show single window for all tabs" = "すべてのタブを 1 つのウインドウで表示";
-"Show the search hint" = "検索のヒントを表示";
 "Show titles" = "タイトルを表示";
 "Show windows from applications" = "対象のアプリケーション";
 "Show windows from screens" = "対象の画面";
