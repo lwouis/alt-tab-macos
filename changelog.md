@@ -1,3 +1,36 @@
+# [11.11.0](https://github.com/lwouis/alt-tab-macos/compare/v11.10.2...v11.11.0) (2026-12-03)
+
+
+### Bug Fixes
+
+* close the selected window or quit its app after a quick release ([cbc77fc](https://github.com/lwouis/alt-tab-macos/commit/cbc77fc))
+* count rapid Tab presses together while the Mac is busy ([246d2ed](https://github.com/lwouis/alt-tab-macos/commit/246d2ed))
+* find Finder tabs with shared titles after restarting AltTab ([4e11cc7](https://github.com/lwouis/alt-tab-macos/commit/4e11cc7))
+* include AltTab Settings and About in the window switcher ([63ec865](https://github.com/lwouis/alt-tab-macos/commit/63ec865))
+* keep app icons in recent order after a full-screen preview ([64ace4f](https://github.com/lwouis/alt-tab-macos/commit/64ace4f)), closes [#6197](https://github.com/lwouis/alt-tab-macos/issues/6197)
+* keep long titles inside the switcher when icon rows change ([ef1472d](https://github.com/lwouis/alt-tab-macos/commit/ef1472d))
+* keep newly opened Finder tabs with their own window ([434d53f](https://github.com/lwouis/alt-tab-macos/commit/434d53f))
+* keep the selected window when other windows change ([dcedfab](https://github.com/lwouis/alt-tab-macos/commit/dcedfab))
+* keep window buttons under the pointer on busy thumbnail grids ([8484b3a](https://github.com/lwouis/alt-tab-macos/commit/8484b3a))
+* refresh the right thumbnail after filtering windows ([b4e2ad5](https://github.com/lwouis/alt-tab-macos/commit/b4e2ad5))
+* remove the search hint toggle from settings ([90507d8](https://github.com/lwouis/alt-tab-macos/commit/90507d8))
+* return to the right window after a quick Mission Control switch ([2b7c765](https://github.com/lwouis/alt-tab-macos/commit/2b7c765)), closes [#6205](https://github.com/lwouis/alt-tab-macos/issues/6205)
+* show the right update message on Intel Macs ([fd1031a](https://github.com/lwouis/alt-tab-macos/commit/fd1031a)), closes [#6184](https://github.com/lwouis/alt-tab-macos/issues/6184)
+* switch back correctly when an app focuses a different window ([954070c](https://github.com/lwouis/alt-tab-macos/commit/954070c))
+
+
+### Features
+
+* show only windows whose titles match keywords for a chosen app ([96c8369](https://github.com/lwouis/alt-tab-macos/commit/96c8369))
+
+
+### Performance Improvements
+
+* honor the display delay when the Mac handles a shortcut late ([aed9514](https://github.com/lwouis/alt-tab-macos/commit/aed9514))
+* show large window grids sooner ([32c2660](https://github.com/lwouis/alt-tab-macos/commit/32c2660))
+* use less CPU at startup and when finding new windows ([cfd6d32](https://github.com/lwouis/alt-tab-macos/commit/cfd6d32))
+* use less CPU when laying out and reopening window grids ([a8c4334](https://github.com/lwouis/alt-tab-macos/commit/a8c4334))
+
 ## [11.10.2](https://github.com/lwouis/alt-tab-macos/compare/v11.10.1...v11.10.2) (2026-11-16)
 
 
