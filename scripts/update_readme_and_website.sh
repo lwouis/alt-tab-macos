@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-set -exu
+set +x
+set -eu
 
 github_api_request() {
   local url="$1"

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
-set -exu
+# App Center returns a temporary read/write credential in the upload URL.
+set +x
+set -eu
 
 ownerName="alt-tab-macos"
 appName="alt-tab-macos"
@@ -15,26 +17,36 @@ version="$(cat "$VERSION_FILE")"
 # server-side symbols for it.
 function upload_dsym() {
   local symbolFile="$1"
+  echo "Uploading symbols for $symbolFile"
   ditto -c -k --keepParent "$symbolFile" "$symbolFile.zip"
 
-  local c1 symbol_upload_id upload_url
-  c1="$(curl -X POST "$url/symbol_uploads" \
+  local response symbol_upload_id upload_url
+  response="$(curl --disable --fail --silent -X POST "$url/symbol_uploads" \
     -H "X-API-Token: $APPCENTER_TOKEN" \
     -H "accept: application/json" \
     -H "Content-Type: application/json" \
-    -d "{ \"symbol_type\": \"Apple\", \"version\": \"$version\" }")"
-  symbol_upload_id="$(jq -r '.symbol_upload_id' <<<"$c1")"
-  upload_url="$(jq -r '.upload_url' <<<"$c1")"
+    -d "{ \"symbol_type\": \"Apple\", \"version\": \"$version\" }")" || {
+    echo "Could not request an upload for $symbolFile" >&2
+    return 1
+  }
+  symbol_upload_id="$(jq -er '.symbol_upload_id' <<<"$response" 2>/dev/null)"
+  upload_url="$(jq -er '.upload_url' <<<"$response" 2>/dev/null)"
 
-  curl -X PUT "$upload_url" \
+  curl --disable --fail --silent --output /dev/null -X PUT "$upload_url" \
     -H "x-ms-blob-type: BlockBlob" \
-    --upload-file "$symbolFile.zip"
+    --upload-file "$symbolFile.zip" || {
+    echo "Could not upload $symbolFile" >&2
+    return 1
+  }
 
-  curl -X PATCH "$url/symbol_uploads/$symbol_upload_id" \
+  curl --disable --fail --silent --output /dev/null -X PATCH "$url/symbol_uploads/$symbol_upload_id" \
     -H "X-API-Token: $APPCENTER_TOKEN" \
     -H "accept: application/json" \
     -H "Content-Type: application/json" \
-    -d '{ "status": "committed" }'
+    -d '{ "status": "committed" }' || {
+    echo "Could not commit the upload for $symbolFile" >&2
+    return 1
+  }
 }
 
 cd "$XCODE_BUILD_PATH"

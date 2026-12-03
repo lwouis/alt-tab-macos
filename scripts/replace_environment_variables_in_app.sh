@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-set -exu
+set +x
+set -eu
 
 # Inject CI values via the same xcconfig override mechanism used locally.
 # Xcode substitutes $(VAR) refs into Info.plist at build time.

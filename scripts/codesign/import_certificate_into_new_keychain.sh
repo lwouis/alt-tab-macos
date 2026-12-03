@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-set -exu
+set +x
+set -eu
 
 certificateFile="$1"
 certificatePassword="$2"
@@ -17,5 +18,5 @@ security default-keychain -s $keychain
 # unlock keychain
 security unlock-keychain -p $keychainPassword $keychain
 # import p12 into Keychain
-security import $certificateFile.p12 -P "$certificatePassword" -T /usr/bin/codesign
+security import "$certificateFile.p12" -P "$certificatePassword" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple: -s -k $keychainPassword $keychain > /dev/null

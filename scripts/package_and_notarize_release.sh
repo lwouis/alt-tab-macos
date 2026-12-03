@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-set -exu
+set +x
+set -eu
 
 version="$(cat "$VERSION_FILE")"
 appFile="$APP_NAME.app"
