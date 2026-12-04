@@ -50,7 +50,7 @@ class TilesView {
     }
 
     static func prepareSearchFieldForPresentation(_ session: SwitcherSession) {
-        let query = session.searchQuery
+        let query = session.searchQuery.raw
         if searchField.stringValue != query { searchField.stringValue = query }
         updateSearchFieldEditability()
     }
@@ -209,7 +209,7 @@ class TilesView {
     }
 
     private static func updateSearchQuery(_ query: String) {
-        if (SwitcherSession.current?.searchQuery ?? "") == query { return }
+        if (SwitcherSession.current?.searchQuery.raw ?? "") == query { return }
         if !query.isEmpty { UsageStats.recordSearchIfFirst() }
         clearHover()
         Windows.updateSearchQuery(query)
@@ -459,7 +459,7 @@ class TilesView {
     /// A late result cannot order a panel, and its dimensions are checked again against the live model.
     static func prepareGridDuringDelay(_ session: SwitcherSession) {
         preparedPlan = nil
-        guard let lastPlan, Windows.list.count <= 256, session.searchQuery.isEmpty else { return }
+        guard let lastPlan, Windows.list.count <= 256, session.searchQuery.raw.isEmpty else { return }
         let sources = gridSources()
         guard sources != lastPlan.sources else { return }
         let metrics = lastPlan.metrics

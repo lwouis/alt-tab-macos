@@ -16,7 +16,7 @@ enum OrderSortType: Equatable { case recentlyFocused, recentlyCreated, alphabeti
 struct OrderWindow: Equatable {
     let state: WindowState
     let app: ApplicationState
-    let searchMatches: Bool       // Search.matches (only meaningful when search is active)
+    let searchMatches: Bool       // Only meaningful when search is active
     let searchRelevance: Double   // Search.relevance
 }
 

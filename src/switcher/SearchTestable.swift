@@ -9,6 +9,22 @@ struct MatchResult {
     let subspans: [Range<Int>]
 }
 
+struct SearchQuery {
+    static let empty = SearchQuery("")
+    let raw: String
+    let characters: [Character]
+    let normalized: SearchTestable.Normalized
+    let hasUppercase: Bool
+    var isEmpty: Bool { normalized.chars.isEmpty }
+
+    init(_ raw: String) {
+        self.raw = raw
+        characters = Array(raw)
+        normalized = SearchTestable.normalize(characters)
+        hasUppercase = characters.contains(where: { $0.isUppercase })
+    }
+}
+
 class SearchTestable {
     static let tierExactBase = 1000
     static let tierPrefixBase = 800
@@ -25,8 +41,7 @@ class SearchTestable {
         let isHardWordStart: [Bool]  // only non-alphanum boundaries, no camelCase (used by T6)
     }
 
-    static func normalize(_ text: String) -> Normalized {
-        let original = Array(text)
+    fileprivate static func normalize(_ original: [Character]) -> Normalized {
         var chars: [Character] = []
         var toOriginal: [Int] = []
         var isWordStart: [Bool] = []
@@ -53,28 +68,24 @@ class SearchTestable {
         return Normalized(text: String(chars), chars: chars, toOriginal: toOriginal, isWordStart: isWordStart, isHardWordStart: isHardWordStart)
     }
 
-    static func tierMatch(query: String, text: String) -> MatchResult? {
-        let qNorm = normalize(query)
-        let tNorm = normalize(text)
-        if qNorm.chars.isEmpty || tNorm.chars.isEmpty { return nil }
-        let q = qNorm.chars
+    static func tierMatch(query: SearchQuery, text: String) -> MatchResult? {
+        let tNorm = normalize(Array(text))
+        if query.normalized.chars.isEmpty || tNorm.chars.isEmpty { return nil }
+        let q = query.normalized.chars
         let t = tNorm.chars
         let qLen = q.count
         let tLen = t.count
         let words = wordSpans(in: tNorm)
-        let queryHasUpper = query.contains(where: { $0.isUppercase })
 
         // Tier 1: exact
         if qLen == tLen && q == t {
             return makeResult(tierBase: tierExactBase, tier: 1, normSpan: 0..<tLen,
-                              subspans: nil, qNorm: qNorm, tNorm: tNorm, query: query, text: text,
-                              queryHasUpper: queryHasUpper, words: words)
+                              subspans: nil, query: query, tNorm: tNorm, text: text, words: words)
         }
         // Tier 2: text prefix
         if qLen < tLen && Array(t.prefix(qLen)) == q {
             return makeResult(tierBase: tierPrefixBase, tier: 2, normSpan: 0..<qLen,
-                              subspans: nil, qNorm: qNorm, tNorm: tNorm, query: query, text: text,
-                              queryHasUpper: queryHasUpper, words: words)
+                              subspans: nil, query: query, tNorm: tNorm, text: text, words: words)
         }
         // Tier 3: word prefix
         for word in words {
@@ -88,21 +99,18 @@ class SearchTestable {
             if match {
                 let span = word.lowerBound..<(word.lowerBound + qLen)
                 return makeResult(tierBase: tierWordPrefixBase, tier: 3, normSpan: span,
-                                  subspans: nil, qNorm: qNorm, tNorm: tNorm, query: query, text: text,
-                                  queryHasUpper: queryHasUpper, words: words)
+                                  subspans: nil, query: query, tNorm: tNorm, text: text, words: words)
             }
         }
         // Tier 4: contiguous substring
         if let span = findSubarray(in: t, sub: q) {
             return makeResult(tierBase: tierSubstringBase, tier: 4, normSpan: span,
-                              subspans: nil, qNorm: qNorm, tNorm: tNorm, query: query, text: text,
-                              queryHasUpper: queryHasUpper, words: words)
+                              subspans: nil, query: query, tNorm: tNorm, text: text, words: words)
         }
         // Tier 5: acronym (subsequence of word starts)
         if let acronym = matchAcronym(query: q, text: t, words: words) {
             return makeResult(tierBase: tierAcronymBase, tier: 5, normSpan: acronym.span,
-                              subspans: acronym.subspans, qNorm: qNorm, tNorm: tNorm, query: query, text: text,
-                              queryHasUpper: queryHasUpper, words: words)
+                              subspans: acronym.subspans, query: query, tNorm: tNorm, text: text, words: words)
         }
         // Tier 6: fuzzy prefix-of-word match (handles typos AND partial-prefix typing)
         // Use whole words (NOT camelCase-split) so e.g. "gthub" matches "GitHub" as one fuzzy unit.
@@ -124,8 +132,7 @@ class SearchTestable {
                     let baseScore = tierFuzzyBase - 25 * dist - partialPenalty
                     let span = word.lowerBound..<(word.lowerBound + m)
                     let candidate = makeResult(tierBase: baseScore, tier: 6, normSpan: span,
-                                               subspans: nil, qNorm: qNorm, tNorm: tNorm, query: query, text: text,
-                                               queryHasUpper: queryHasUpper, words: words)
+                                               subspans: nil, query: query, tNorm: tNorm, text: text, words: words)
                     if best == nil || candidate.score > best!.score {
                         best = candidate
                     }
@@ -137,11 +144,9 @@ class SearchTestable {
     }
 
     private static func makeResult(tierBase: Int, tier: Int, normSpan: Range<Int>,
-                                   subspans: [Range<Int>]?, qNorm: Normalized, tNorm: Normalized,
-                                   query: String, text: String, queryHasUpper: Bool,
+                                   subspans: [Range<Int>]?, query: SearchQuery, tNorm: Normalized, text: String,
                                    words: [Range<Int>]) -> MatchResult {
-        let bonus = computeBonuses(normSpan: normSpan, tier: tier, qNorm: qNorm, tNorm: tNorm,
-                                   query: query, text: text, queryHasUpper: queryHasUpper, words: words)
+        let bonus = computeBonuses(normSpan: normSpan, tier: tier, query: query, tNorm: tNorm, text: text, words: words)
         let nextTierBase: Int
         switch tier {
         case 1: nextTierBase = tierBase + 1000
@@ -167,8 +172,7 @@ class SearchTestable {
     }
 
     private static func computeBonuses(normSpan: Range<Int>, tier: Int,
-                                       qNorm: Normalized, tNorm: Normalized,
-                                       query: String, text: String, queryHasUpper: Bool,
+                                       query: SearchQuery, tNorm: Normalized, text: String,
                                        words: [Range<Int>]) -> Int {
         var bonus = 0
         let startIdx = normSpan.lowerBound
@@ -193,27 +197,25 @@ class SearchTestable {
             if isStartAtBoundary && isEndAtBoundary { bonus += 10 }
         }
         // Length-ratio bonus
-        let qLen = qNorm.chars.count
+        let qLen = query.normalized.chars.count
         let tLen = tNorm.chars.count
         if tLen > 0 {
             let ratio = Int((Double(30 * qLen) / Double(tLen)).rounded())
             bonus += min(30, max(0, ratio))
         }
         // Case-exact bonus (only when query has uppercase, only for tiers 1-5)
-        if queryHasUpper && tier >= 1 && tier <= 5 {
+        if query.hasUppercase && tier >= 1 && tier <= 5 {
             let caseExact = countCaseExactMatches(normSpan: normSpan, tier: tier,
-                                                   qNorm: qNorm, tNorm: tNorm,
-                                                   query: query, text: text, words: words)
+                                                   query: query, tNorm: tNorm, text: text, words: words)
             bonus += min(30, 5 * caseExact)
         }
         return bonus
     }
 
     private static func countCaseExactMatches(normSpan: Range<Int>, tier: Int,
-                                              qNorm: Normalized, tNorm: Normalized,
-                                              query: String, text: String,
+                                              query: SearchQuery, tNorm: Normalized, text: String,
                                               words: [Range<Int>]) -> Int {
-        let originalQuery = Array(query)
+        let originalQuery = query.characters
         let originalText = Array(text)
         var count = 0
         if tier == 5 {
@@ -221,10 +223,10 @@ class SearchTestable {
             // For acronym, we know the matching follows word starts in order.
             var qi = 0
             for word in words {
-                if qi >= qNorm.chars.count { break }
+                if qi >= query.normalized.chars.count { break }
                 if word.lowerBound >= tNorm.chars.count { continue }
-                if tNorm.chars[word.lowerBound] == qNorm.chars[qi] {
-                    let qOrig = qNorm.toOriginal[qi]
+                if tNorm.chars[word.lowerBound] == query.normalized.chars[qi] {
+                    let qOrig = query.normalized.toOriginal[qi]
                     let tOrig = tNorm.toOriginal[word.lowerBound]
                     if qOrig < originalQuery.count && tOrig < originalText.count
                         && originalQuery[qOrig] == originalText[tOrig] {
@@ -237,12 +239,12 @@ class SearchTestable {
         }
         // Tiers 1-4: contiguous, qLen == normSpan.count
         var seenQOrig = Set<Int>()
-        let qLen = qNorm.chars.count
+        let qLen = query.normalized.chars.count
         for k in 0..<qLen {
             let nIdx = normSpan.lowerBound + k
             if nIdx >= tNorm.toOriginal.count { break }
-            if k >= qNorm.toOriginal.count { break }
-            let qOrig = qNorm.toOriginal[k]
+            if k >= query.normalized.toOriginal.count { break }
+            let qOrig = query.normalized.toOriginal[k]
             let tOrig = tNorm.toOriginal[nIdx]
             if seenQOrig.contains(qOrig) { continue }
             seenQOrig.insert(qOrig)

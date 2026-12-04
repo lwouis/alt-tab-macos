@@ -295,9 +295,9 @@ class TileView: FlippedView {
     }
 
     private func applySearchHighlight() {
-        let query = Search.normalizedQuery(SwitcherSession.current?.searchQuery ?? "")
+        let searchActive = SwitcherSession.current?.searchQuery.isEmpty == false
         let hasAppMatch = window_?.swAppMatchSpan != nil
-        appIconHighlight.isHidden = query.isEmpty || !hasAppMatch
+        appIconHighlight.isHidden = !searchActive || !hasAppMatch
         if !appIconHighlight.isHidden {
             if Preferences.effectiveAppearanceStyle(SwitcherSession.activeShortcutIndex) == .appIcons {
                 // match the blue focus outline's visual curvature: same cornerRadius/height ratio,
@@ -316,7 +316,7 @@ class TileView: FlippedView {
             }
             appIconHighlight.backgroundColor = Appearance.searchMatchHighlightColor.cgColor
         }
-        if query.isEmpty {
+        if !searchActive {
             let title = PlainTitle(text: fullTitle, font: Appearance.font, color: Appearance.fontColor,
                 alignment: label.alignment, lineBreakMode: label.lineBreakMode)
             guard displayedTitle != title else { return }

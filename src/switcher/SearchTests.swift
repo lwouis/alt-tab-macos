@@ -5,7 +5,7 @@ final class SearchTests: XCTestCase {
     // MARK: - Helpers
 
     private func match(_ query: String, _ text: String) -> MatchResult? {
-        SearchTestable.tierMatch(query: query, text: text)
+        SearchTestable.tierMatch(query: SearchQuery(query), text: text)
     }
 
     private func tier(_ query: String, _ text: String) -> Int? {
@@ -219,6 +219,17 @@ final class SearchTests: XCTestCase {
     func testUppercaseQueryBoostsCaseExact() throws {
         XCTAssertGreaterThan(score("Chrome", "ChromeOS"), score("Chrome", "chromeos"))
         XCTAssertGreaterThan(score("Ch", "Chrome"), score("Ch", "chrome"))
+    }
+
+    func testSharedQueryPreservesCaseAndHighlightOffsetsAcrossTitles() throws {
+        let upper = SearchQuery(" É d")
+        let lower = SearchQuery(" é d")
+        let titles = ["Éditeur", "éditeur", "Mon Éditeur"]
+        let matches = try titles.map { try XCTUnwrap(SearchTestable.tierMatch(query: upper, text: $0)) }
+        XCTAssertEqual(matches.map { $0.span }, [0..<2, 0..<2, 4..<6])
+        XCTAssertGreaterThan(matches[0].score, matches[1].score)
+        let lowerScores = try titles.map { try XCTUnwrap(SearchTestable.tierMatch(query: lower, text: $0)).score }
+        XCTAssertEqual(lowerScores[0], lowerScores[1])
     }
 
     func testCaseBonusNeverCrossesTierGap() throws {

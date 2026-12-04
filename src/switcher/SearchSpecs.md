@@ -9,6 +9,9 @@ floats to the top. It's a **6-tier** matcher (best tier wins; ties broken by sco
 against both the **app name** and the **window title** and keeping the higher (app name weighted slightly
 above title). It also produces **highlight spans** so the UI can bold the matched characters.
 
+The session prepares each query once. All windows share its folded characters, original character offsets,
+and smart-case information for filtering, ranking and highlighting. Changing only the case can change the ranking.
+
 The tiers, best to worst:
 1. **Exact** (case-insensitive, whitespace-agnostic)
 2. **Text prefix** (query starts the app/title)
@@ -71,7 +74,7 @@ Mirrors `SearchTests.swift` 1:1.
 - **testEmojiAsBoundary** · **testTitleAllEmojiNoMatch**
 
 ### Case-sensitivity
-- **testLowercaseQueryHasNoCaseBonus** · **testUppercaseQueryBoostsCaseExact** · **testCaseBonusNeverCrossesTierGap** · **testCaseBonusForT3WordPrefix**
+- **testLowercaseQueryHasNoCaseBonus** · **testUppercaseQueryBoostsCaseExact** · **testSharedQueryPreservesCaseAndHighlightOffsetsAcrossTitles** · **testCaseBonusNeverCrossesTierGap** · **testCaseBonusForT3WordPrefix**
 
 ### Tier ordering
 - **testTierOrdering_ChrAcrossCandidates** · **testEarlyMatchBeatsLateMatch**
