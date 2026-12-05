@@ -17,6 +17,7 @@
 "Active app" = "활성화된 앱";
 "Active App Only" = "활성 앱만";
 "Active screen" = "활성화된 화면";
+"Add" = "추가";
 "Add a pattern" = "패턴 추가";
 "Add a running app" = "실행 중인 앱 추가";
 "Add an app from disk" = "디스크에서 앱 추가";
@@ -31,8 +32,10 @@
 "Allowed" = "허용됨";
 "Alphabetical Order" = "알파벳 순서";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "AltTab이 마지막 사용 시 충돌했습니다. 충돌 보고서를 보내면 문제 해결에 도움이 됩니다";
+"AltTab doesn’t support app-specific access. Click %@" = "AltTab은 특정 앱으로 제한된 접근을 지원하지 않습니다\n%@ 클릭";
 "AltTab is ready" = "AltTab 준비 완료";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab이 화면 녹화 권한 없이 실행 중입니다. %@이(가) 표시되지 않습니다.";
+"AltTab needs access to all apps to switch between their windows." = "모든 앱의 윈도우 간에 전환하려면 AltTab에 모든 앱에 대한 접근 권한이 필요합니다.";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "AltTab 환경설정 파일이 심볼릭 링크입니다. macOS는 환경설정에 심볼릭 링크를 지원하지 않습니다. 여기에서 심볼릭 링크 대신 올바른 파일을 사용하십시오:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "AltTab 환경설정 파일을 사용자 계정에서 쓸 수 없습니다. 여기에서 파일의 소유자와 권한을 수정하십시오:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "권한 확인…";
 "Choose a style" = "스타일 선택";
 "Choose which windows to switch between" = "전환할 윈도우를 선택하세요";
+"Click %1$@ below the app list, then choose %2$@" = "앱 목록 아래의 %1$@ 클릭\n그런 다음 %2$@ 선택";
+"Click %1$@ in each section, then click %2$@" = "각 섹션에서 %1$@ 클릭\n그런 다음 %2$@ 클릭";
+"Click %@" = "%@ 클릭";
 "Close" = "닫기";
 "Close window" = "윈도우 닫기";
 "Conflicting shortcut" = "충돌하는 단축키";
@@ -199,6 +205,7 @@
 "Order windows by" = "윈도우 정렬 기준";
 "Ordering & Grouping" = "정렬 및 그룹화";
 "Overridden in Shortcut:" = "단축키에서 재정의됨:";
+"Override System Protections" = "시스템 보호 기능 오버라이드";
 "Paste your license key:" = "라이선스 키 붙여넣기:";
 "Photos" = "사진";
 "Pick a machine to deactivate so you can activate here." = "여기서 활성화하려면 비활성화할 기기를 선택하세요.";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "검색 — 입력하여 윈도우 찾기";
 "Searches started during your trial: %@" = "체험 기간 중 시작한 검색 횟수: %@";
 "See your windows in a compact list" = "윈도우를 간결한 목록으로 보기";
+"Select %1$@ then click %2$@" = "%1$@ 선택 후 %2$@ 클릭";
+"Select %1$@, then click %2$@ to remove its limited access" = "%1$@ 선택\n%2$@ 클릭하여 제한된 접근 권한 제거";
 "Select next window" = "다음 윈도우 선택";
 "Select previous window" = "이전 윈도우 선택";
 "Select windows on mouse hover" = "마우스 오버 시 윈도우 선택";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "3가지 다른 스타일 간에 전환합니다. 사용자화할 수 있습니다.";
 "Sync with global value" = "전역 값과 동기화";
 "System" = "시스템";
+"System & App Protection Override" = "시스템 및 앱 보호 기능 오버라이드";
 "System Default" = "시스템 기본값";
 "That's it" = "완료되었습니다";
 "The application needs to restart to apply the imported settings." = "가져온 설정을 적용하려면 앱을 재시작해야 합니다.";

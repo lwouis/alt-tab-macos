@@ -17,6 +17,7 @@
 "Active app" = "アクティブな App";
 "Active App Only" = "使用中のアプリのみ";
 "Active screen" = "アクティブな画面";
+"Add" = "追加";
 "Add a pattern" = "パターンを追加";
 "Add a running app" = "実行中の App を追加";
 "Add an app from disk" = "ディスクから App を追加";
@@ -31,8 +32,10 @@
 "Allowed" = "許可";
 "Alphabetical Order" = "アルファベット順";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "前回の使用時に AltTab がクラッシュしました。クラッシュレポートを送信すると問題の修正に役立ちます";
+"AltTab doesn’t support app-specific access. Click %@" = "AltTabは特定のアプリに限定したアクセスには対応していません\n%@をクリック";
 "AltTab is ready" = "AltTab の準備ができました";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab は画面収録の権限なしで動作しています。%@は表示されません。";
+"AltTab needs access to all apps to switch between their windows." = "すべてのアプリのウインドウを切り替えるには、AltTab にすべてのアプリへのアクセスを許可する必要があります。";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "AltTab の設定ファイルがシンボリックリンクです。macOS は設定にシンボリックリンクをサポートしていません。ここではシンボリックリンクではなく通常のファイルを使用してください:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "AltTab の設定ファイルにあなたのアカウントで書き込みできません。ここでファイルの所有者と権限を修正してください:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "権限を確認…";
 "Choose a style" = "スタイルを選択";
 "Choose which windows to switch between" = "切り替えるウインドウを選ぶ";
+"Click %1$@ below the app list, then choose %2$@" = "アプリ一覧の下の%1$@をクリック\n次に%2$@を選択";
+"Click %1$@ in each section, then click %2$@" = "各セクションで%1$@をクリック\n次に%2$@をクリック";
+"Click %@" = "%@をクリック";
 "Close" = "閉じる";
 "Close window" = "ウインドウを閉じる";
 "Conflicting shortcut" = "ショートカットの競合";
@@ -199,6 +205,7 @@
 "Order windows by" = "ウインドウの並び順";
 "Ordering & Grouping" = "並び順とグループ化";
 "Overridden in Shortcut:" = "上書きされているショートカット:";
+"Override System Protections" = "システム保護を上書き";
 "Paste your license key:" = "ライセンスキーを貼り付け:";
 "Photos" = "写真";
 "Pick a machine to deactivate so you can activate here." = "ここでアクティベートできるよう、非アクティブ化するマシンを選択してください。";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "検索 — 入力してウインドウを探す";
 "Searches started during your trial: %@" = "トライアル中に開始した検索回数：%@";
 "See your windows in a compact list" = "ウインドウをコンパクトなリストで表示";
+"Select %1$@ then click %2$@" = "%1$@を選択して%2$@をクリック";
+"Select %1$@, then click %2$@ to remove its limited access" = "%1$@を選択\n%2$@をクリックして制限付きアクセスを削除";
 "Select next window" = "次のウインドウを選択";
 "Select previous window" = "前のウインドウを選択";
 "Select windows on mouse hover" = "マウスホバーでウインドウを選択";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "3 種類のスタイルを切り替えられます。カスタマイズも可能です。";
 "Sync with global value" = "全体の値と同期";
 "System" = "システム";
+"System & App Protection Override" = "システムとアプリの保護の上書き";
 "System Default" = "システムのデフォルト";
 "That's it" = "完了です";
 "The application needs to restart to apply the imported settings." = "読み込んだ設定を適用するには App を再起動する必要があります。";

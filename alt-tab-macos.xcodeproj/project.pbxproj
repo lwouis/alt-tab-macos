@@ -383,7 +383,9 @@
 		5FEEAA040000000000000002 /* OnboardingPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FEEAA040000000000000001 /* OnboardingPopover.swift */; };
 		5FEEAA060000000000000002 /* ConfettiBurst.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FEEAA060000000000000001 /* ConfettiBurst.swift */; };
 		5FEEAA020000000000000002 /* PermissionIllustrationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FEEAA020000000000000001 /* PermissionIllustrationView.swift */; };
+		CC27AA010000000000000003 /* PermissionGuideLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC27AA010000000000000001 /* PermissionGuideLayout.swift */; };
 		5FEEAA010000000000000003 /* PermissionFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FEEAA010000000000000001 /* PermissionFlow.swift */; };
+		CC27AA010000000000000002 /* PermissionGuideLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC27AA010000000000000001 /* PermissionGuideLayout.swift */; };
 		5FEEAA010000000000000002 /* PermissionFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FEEAA010000000000000001 /* PermissionFlow.swift */; };
 		D04BA83AF2B1C3C5166C119F /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = D04BAD58DF3FA085A45BEB50 /* InfoPlist.strings */; };
 		D04BA8480A8FF466CA89DA5B /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04BA70746DEEC3D30B43F81 /* main.swift */; };
@@ -431,6 +433,10 @@
 		D04BADE4DDF7597749FB13BD /* SettingsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04BA099FA155FB4D517D66B /* SettingsWindow.swift */; };
 		D04BAF12DF5D15B9D7D316A4 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = D04BA61693F710CD7BD054D7 /* InfoPlist.strings */; };
 		D04BAFB217F9F8E58C3B09AD /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = D04BA82BB17B85A88A5D2B87 /* InfoPlist.strings */; };
+		CC27AA020000000000000001 /* PermissionGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC27AA020000000000000002 /* PermissionGuide.swift */; };
+		CC27BA020000000000000001 /* PermissionRecordingRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC27BA020000000000000002 /* PermissionRecordingRow.swift */; };
+		CC27AA030000000000000001 /* PermissionGuidePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC27AA030000000000000002 /* PermissionGuidePanel.swift */; };
+		CC27AA060000000000000001 /* PermissionReviewExample.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC27AA060000000000000002 /* PermissionReviewExample.swift */; };
 		D04BAFB90E00AA5D662EAF24 /* PermissionsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04BA9DF10D0CC4CA0C8F814 /* PermissionsWindow.swift */; };
 		D04BAFB973C3D28718FAEB87 /* Windows.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04BACD976030676FD0761D5 /* Windows.swift */; };
 		D04BAFBC862BA5FE0294EA7A /* AXUIElement.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04BA6F823BC0EDA9AA4B80A /* AXUIElement.swift */; };
@@ -813,6 +819,7 @@
 		5FEEAA040000000000000001 /* OnboardingPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingPopover.swift; sourceTree = "<group>"; };
 		5FEEAA060000000000000001 /* ConfettiBurst.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfettiBurst.swift; sourceTree = "<group>"; };
 		5FEEAA020000000000000001 /* PermissionIllustrationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionIllustrationView.swift; sourceTree = "<group>"; };
+		CC27AA010000000000000001 /* PermissionGuideLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionGuideLayout.swift; sourceTree = "<group>"; };
 		5FEEAA010000000000000001 /* PermissionFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionFlow.swift; sourceTree = "<group>"; };
 		D04BA075E359F36C27CD5BAE /* package-lock.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = "package-lock.json"; sourceTree = "<group>"; };
 		D04BA088B8A550D9367A4AAB /* it */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.strings; name = it; path = InfoPlist.strings; sourceTree = "<group>"; };
@@ -892,6 +899,10 @@
 		D04BA93F02C9B26B05032B7A /* ja */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.strings; name = ja; path = Localizable.strings; sourceTree = "<group>"; };
 		D04BA94A1695D4FF5337C84B /* import_certificate_into_main_keychain.sh */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = import_certificate_into_main_keychain.sh; sourceTree = "<group>"; };
 		D04BA9B93823398A542FF7A0 /* Preferences.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = Preferences.swift; sourceTree = "<group>"; };
+		CC27AA020000000000000002 /* PermissionGuide.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PermissionGuide.swift; sourceTree = "<group>"; };
+		CC27BA020000000000000002 /* PermissionRecordingRow.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PermissionRecordingRow.swift; sourceTree = "<group>"; };
+		CC27AA030000000000000002 /* PermissionGuidePanel.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PermissionGuidePanel.swift; sourceTree = "<group>"; };
+		CC27AA060000000000000002 /* PermissionReviewExample.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PermissionReviewExample.swift; sourceTree = "<group>"; };
 		D04BA9DF10D0CC4CA0C8F814 /* PermissionsWindow.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PermissionsWindow.swift; sourceTree = "<group>"; };
 		D04BAA1A00449C0C6434AB95 /* id */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.strings; name = id; path = InfoPlist.strings; sourceTree = "<group>"; };
 		D04BAA265462999602D1DDE7 /* id */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.strings; name = id; path = Localizable.strings; sourceTree = "<group>"; };
@@ -1560,12 +1571,17 @@
 		D04BA1C271F0DA573345B860 /* permission-window */ = {
 			isa = PBXGroup;
 			children = (
+				CC27AA020000000000000002 /* PermissionGuide.swift */,
+				CC27BA020000000000000002 /* PermissionRecordingRow.swift */,
+				CC27AA030000000000000002 /* PermissionGuidePanel.swift */,
+				CC27AA060000000000000002 /* PermissionReviewExample.swift */,
 				D04BA9DF10D0CC4CA0C8F814 /* PermissionsWindow.swift */,
 				D04BA0726EABD146753B9EF8 /* PermissionView.swift */,
 				5FEEAA050000000000000001 /* PermissionFlowTests.swift */,
 				5FEEAA040000000000000001 /* OnboardingPopover.swift */,
 				5FEEAA060000000000000001 /* ConfettiBurst.swift */,
 				5FEEAA020000000000000001 /* PermissionIllustrationView.swift */,
+				CC27AA010000000000000001 /* PermissionGuideLayout.swift */,
 				5FEEAA010000000000000001 /* PermissionFlow.swift */,
 				AA6116000000000000000001 /* PermissionStartup.swift */,
 				AA6116000000000000000002 /* PermissionStartupTests.swift */,
@@ -2334,6 +2350,7 @@
 				5F117E40000000000000F203 /* PermissionCalloutResolver.swift in Sources */,
 				5F117E40000000000000F212 /* PermissionCalloutResolverTests.swift in Sources */,
 				5FEEAA050000000000000003 /* PermissionFlowTests.swift in Sources */,
+				CC27AA010000000000000003 /* PermissionGuideLayout.swift in Sources */,
 				5FEEAA010000000000000003 /* PermissionFlow.swift in Sources */,
 				AA6116000000000000000004 /* PermissionStartup.swift in Sources */,
 				AA6116000000000000000005 /* PermissionStartupTests.swift in Sources */,
@@ -2582,10 +2599,15 @@
 				5FBB24E12F389A0400BF7E14 /* MainThreadStall.swift in Sources */,
 				5FBB24E32F389A0400BF7E14 /* MainThreadWatchdog.swift in Sources */,
 				5F21C9E62C6E94920091F72F /* AnimationsSheet.swift in Sources */,
+				CC27AA020000000000000001 /* PermissionGuide.swift in Sources */,
+				CC27BA020000000000000001 /* PermissionRecordingRow.swift in Sources */,
+				CC27AA030000000000000001 /* PermissionGuidePanel.swift in Sources */,
+				CC27AA060000000000000001 /* PermissionReviewExample.swift in Sources */,
 				D04BAFB90E00AA5D662EAF24 /* PermissionsWindow.swift in Sources */,
 				5FEEAA040000000000000002 /* OnboardingPopover.swift in Sources */,
 				5FEEAA060000000000000002 /* ConfettiBurst.swift in Sources */,
 				5FEEAA020000000000000002 /* PermissionIllustrationView.swift in Sources */,
+				CC27AA010000000000000002 /* PermissionGuideLayout.swift in Sources */,
 				5FEEAA010000000000000002 /* PermissionFlow.swift in Sources */,
 				AA6116000000000000000003 /* PermissionStartup.swift in Sources */,
 				D04BA7E39FA539DD8316447A /* PermissionView.swift in Sources */,

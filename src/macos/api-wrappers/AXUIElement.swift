@@ -127,6 +127,9 @@ extension AXUIElement {
             let value = array[index]
             switch key {
             case kAXTitleAttribute: result.title = castSafely(value)
+            case kAXDescriptionAttribute: result.description = castSafely(value)
+            case kAXIdentifierAttribute: result.identifier = castSafely(value)
+            case kAXVisibleRowsAttribute: result.visibleRows = castSafely(value)
             case kAXRoleAttribute: result.role = castSafely(value)
             case kAXSubroleAttribute: result.subrole = castSafely(value)
             case kAXStatusLabelAttribute: result.statusLabel = castSafely(value)
@@ -388,6 +391,9 @@ extension AXUIElement {
 typealias AXUIElementID = UInt64
 
 struct AXAttributes {
+    var identifier: String?
+    var description: String?
+    var visibleRows: [AXUIElement]?
     var title: String?
     var role: String?
     var subrole: String?

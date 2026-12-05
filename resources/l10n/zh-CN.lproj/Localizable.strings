@@ -17,6 +17,7 @@
 "Active app" = "活跃应用";
 "Active App Only" = "仅当前应用";
 "Active screen" = "活跃屏幕";
+"Add" = "添加";
 "Add a pattern" = "添加规则";
 "Add a running app" = "添加正在运行的应用";
 "Add an app from disk" = "从磁盘添加应用";
@@ -31,8 +32,10 @@
 "Allowed" = "允许";
 "Alphabetical Order" = "按字母顺序";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "AltTab 在您上次使用时崩溃了。发送崩溃报告有助于修复问题";
+"AltTab doesn’t support app-specific access. Click %@" = "AltTab 不支持仅访问特定 App\n点按%@";
 "AltTab is ready" = "AltTab 已准备就绪";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab 正在运行但未获得屏幕录制权限。%@将无法显示。";
+"AltTab needs access to all apps to switch between their windows." = "AltTab 需要访问所有 App 才能在它们的窗口之间切换。";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "AltTab 的偏好设置文件是一个符号链接。macOS 不支持用符号链接保存偏好设置。请在此处使用正常文件，而不是符号链接：";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "AltTab 的偏好设置文件无法被你的账户写入。请在此处修正该文件的所有者和权限：";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "检查权限…";
 "Choose a style" = "选择样式";
 "Choose which windows to switch between" = "选择要切换的窗口范围";
+"Click %1$@ below the app list, then choose %2$@" = "点按 App 列表下方的%1$@\n然后选取%2$@";
+"Click %1$@ in each section, then click %2$@" = "在每个部分点按%1$@\n然后点按%2$@";
+"Click %@" = "点按%@";
 "Close" = "关闭";
 "Close window" = "关闭窗口";
 "Conflicting shortcut" = "快捷键冲突";
@@ -199,6 +205,7 @@
 "Order windows by" = "窗口排序方式";
 "Ordering & Grouping" = "排序与分组";
 "Overridden in Shortcut:" = "在快捷键中被覆盖：";
+"Override System Protections" = "覆盖系统保护";
 "Paste your license key:" = "粘贴您的许可证密钥：";
 "Photos" = "照片";
 "Pick a machine to deactivate so you can activate here." = "请选择一台设备停用，以便在此处激活。";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "搜索 — 通过输入查找窗口";
 "Searches started during your trial: %@" = "试用期间开始的搜索次数：%@";
 "See your windows in a compact list" = "以紧凑列表查看窗口";
+"Select %1$@ then click %2$@" = "选择%1$@，然后点按%2$@";
+"Select %1$@, then click %2$@ to remove its limited access" = "选择%1$@\n点按%2$@以移除其受限访问权限";
 "Select next window" = "选择下一个窗口";
 "Select previous window" = "选择上一个窗口";
 "Select windows on mouse hover" = "鼠标悬停时选择窗口";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "在 3 种不同的样式之间切换。您可以自定义它们。";
 "Sync with global value" = "与全局值同步";
 "System" = "系统";
+"System & App Protection Override" = "系统与App保护覆盖";
 "System Default" = "系统默认";
 "That's it" = "就是这样";
 "The application needs to restart to apply the imported settings." = "应用需要重启以应用导入的设置。";

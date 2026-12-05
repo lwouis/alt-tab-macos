@@ -27,6 +27,13 @@ enum QaLifecycle {
         }
     }()
 
+    private static var partialAccess = false
+    static func controlAccess() -> AccessibilityPermission.Access {
+        permissionLock.lock()
+        defer { permissionLock.unlock() }
+        return permissionValues[0] ? .full : (partialAccess ? .partial : .ungranted)
+    }
+
     static func permission(_ index: Int) -> Bool {
         permissionLock.lock()
         defer { permissionLock.unlock() }
@@ -60,6 +67,8 @@ enum QaLifecycle {
         var seconds: Double?
         var seen: [String]?
         var accessibility: Bool?
+        var partialAccess: Bool?
+        var guideScene: PermissionGuide.Snapshot?
         var screenRecording: Bool?
         var failures: Int?
         var lateReminderArm: String?
@@ -84,6 +93,9 @@ enum QaLifecycle {
     }
 
     struct Snapshot: Codable {
+        var permissionGuideScenes = true
+        var permissionAnchor: CGRect? = PermissionGuide.anchorForQA
+        var permissionHint: String? = PermissionGuide.hintForQA
         var recoveryFailures: Int? = StartupRecovery.recordedFailuresForQa
         var recoveryPending: Bool? = StartupRecovery.retryDelay != nil
         let session: String
@@ -141,10 +153,13 @@ enum QaLifecycle {
             ProTransitionManager.shared.rescheduleForQa()
         case "permissions":
             permissionLock.lock()
-            if let value = r.accessibility { permissionValues[0] = value }
+            if let value = r.accessibility { permissionValues[0] = value; partialAccess = false }
+            if let value = r.partialAccess { partialAccess = value }
             if let value = r.screenRecording { permissionValues[1] = value }
             permissionLock.unlock()
             SystemPermissions.checkPermissionsSoon()
+        case "permission-guide-scene": PermissionGuide.sceneForQA = r.guideScene
+        case "dismiss-permission-guide": PermissionGuide.dismissForQA()
         case "open-permissions": App.showPermissionsWindow()
         case "open-settings": App.showSettingsWindow()
         case "request-accessibility": AccessibilityPermission.request()

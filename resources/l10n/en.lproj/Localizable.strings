@@ -17,6 +17,7 @@
 "Active app" = "Active app";
 "Active App Only" = "Active App Only";
 "Active screen" = "Active screen";
+"Add" = "Add";
 "Add a pattern" = "Add a pattern";
 "Add a running app" = "Add a running app";
 "Add an app from disk" = "Add an app from disk";
@@ -31,8 +32,10 @@
 "Allowed" = "Allowed";
 "Alphabetical Order" = "Alphabetical Order";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed";
+"AltTab doesn’t support app-specific access. Click %@" = "AltTab doesn’t support app-specific access\nClick %@";
 "AltTab is ready" = "AltTab is ready";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab is running without Screen Recording permissions. %@ won’t show.";
+"AltTab needs access to all apps to switch between their windows." = "AltTab needs access to all apps to switch between their windows.";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "Check permissions…";
 "Choose a style" = "Choose a style";
 "Choose which windows to switch between" = "Choose which windows to switch between";
+"Click %1$@ below the app list, then choose %2$@" = "Click %1$@ below the app list\nThen choose %2$@";
+"Click %1$@ in each section, then click %2$@" = "Click %1$@ in each section\nThen click %2$@";
+"Click %@" = "Click %@";
 "Close" = "Close";
 "Close window" = "Close window";
 "Conflicting shortcut" = "Conflicting shortcut";
@@ -199,6 +205,7 @@
 "Order windows by" = "Order windows by";
 "Ordering & Grouping" = "Ordering & Grouping";
 "Overridden in Shortcut:" = "Overridden in Shortcut:";
+"Override System Protections" = "Override System Protections";
 "Paste your license key:" = "Paste your license key:";
 "Photos" = "Photos";
 "Pick a machine to deactivate so you can activate here." = "Pick a machine to deactivate so you can activate here.";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "Search — find a window by typing";
 "Searches started during your trial: %@" = "Searches started during your trial: %@";
 "See your windows in a compact list" = "See your windows in a compact list";
+"Select %1$@ then click %2$@" = "Select %1$@ then click %2$@";
+"Select %1$@, then click %2$@ to remove its limited access" = "Select %1$@\nClick %2$@ to remove its limited access";
 "Select next window" = "Select next window";
 "Select previous window" = "Select previous window";
 "Select windows on mouse hover" = "Select windows on mouse hover";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "Switch between 3 different styles. You can customize them.";
 "Sync with global value" = "Sync with global value";
 "System" = "System";
+"System & App Protection Override" = "System & App Protection Override";
 "System Default" = "System Default";
 "That's it" = "That's it";
 "The application needs to restart to apply the imported settings." = "The application needs to restart to apply the imported settings.";

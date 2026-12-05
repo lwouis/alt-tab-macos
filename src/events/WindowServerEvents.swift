@@ -39,9 +39,19 @@ class WindowServerEvents {
     /// debounces the 1329/1401 Space-change burst into one settled handler (replaces SpacesEvents)
     private static var spaceChangeWorkItem: DispatchWorkItem?
 
-    static func observe() {
-        guard !started else { return }
-        started = true
+    private static var installed = false
+    private static var guideWindows = Set<CGWindowID>()
+
+    static func watchPermissionGuide(_ windows: Set<CGWindowID>) {
+        guard guideWindows != windows else { return }
+        guideWindows = windows
+        installNotifyProcs()
+        scheduleRequestNotifications()
+    }
+
+    private static func installNotifyProcs() {
+        guard !installed else { return }
+        installed = true
         // Register our notify procs on the (AppKit-shared) main connection. The per-window opt-in is NOT seeded
         // here: `SLSGetOnScreenWindowList` sees only the current Space's on-screen windows, which is a subset
         // of what the inventory sweep enumerates a beat later and misses exactly the windows this opt-in is
@@ -55,6 +65,12 @@ class WindowServerEvents {
             SLSRegisterConnectionNotifyProc(CGS_CONNECTION, notifyProc, n.rawValue, nil)
         }
         Logger.info { "WindowServerEvents: tap installed on cid \(CGS_CONNECTION)" }
+    }
+
+    static func observe() {
+        guard !started else { return }
+        started = true
+        installNotifyProcs()
         // app activation + hidden state have no WindowServer equivalent (they're AppKit concepts) — NSWorkspace
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
@@ -117,6 +133,10 @@ class WindowServerEvents {
         let batch = ingress.drain()
         ingressDrainScheduled = false
         ingressLock.unlock()
+        if !guideWindows.isEmpty, batch.events.contains(where: {
+            guideWindows.contains($0.w0) || $0.notification == .windowCreated || $0.notification == .windowOrderedIn
+        }) { PermissionGuide.refreshActive() }
+        guard started else { return }
         if batch.coalescedGeometryEvents > 0 {
             Logger.debug { "coalesced \(batch.coalescedGeometryEvents) WindowServer geometry events" }
         }
@@ -372,15 +392,16 @@ class WindowServerEvents {
     }
 
     private static func requestNotifications() {
-        var list = Array(wsWindows)
-        guard !list.isEmpty else { return }
+        var list = Array(wsWindows.union(guideWindows))
         // The WHOLE set goes out every time, not the delta. `SLSRequestNotificationsForWindows` REPLACES this
         // connection's watch list; it does not add to it. Sending only the new wids left exactly one window
         // watched and every previously-watched one deaf: measured live, 0 order-outs, 0 destroys and
         // 0 focus events arrived (vs 91 / 143 / 51 for the same tests with the full array), while the
         // connection-wide creates/moves kept coming, so the app looked alive and simply never removed a
         // closed window, never noticed a minimize, and never updated the MRU.
-        SLSRequestNotificationsForWindows(CGS_CONNECTION, &list, Int32(list.count))
+        list.withUnsafeMutableBufferPointer {
+            _ = SLSRequestNotificationsForWindows(CGS_CONNECTION, $0.baseAddress, Int32($0.count))
+        }
         // How many wids we can hear from at all. A window missing from the switcher with no event trail in a
         // capture is either not enumerated or not opted in; this separates the two.
         Logger.debug { "opted in to \(list.count) windows" }

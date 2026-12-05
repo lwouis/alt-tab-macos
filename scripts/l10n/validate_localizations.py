@@ -16,8 +16,9 @@ def strings(path):
 
 
 def formats(value):
-    return sorted(re.sub(r'^%\d+\$', '%', token) for token in
-                  re.findall(r'%(?:\d+\$)?(?:l{1,2}|z)?[@diufg]', value.replace('%%', '')))
+    tokens = re.findall(r'%(?:(\d+)\$)?((?:l{1,2}|z)?[@diufg])', value.replace('%%', ''))
+    return sorted((int(position) if position else index, kind)
+                  for index, (position, kind) in enumerate(tokens, 1))
 
 
 def extracted_keys():

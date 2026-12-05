@@ -17,6 +17,7 @@
 "Active app" = "Actieve app";
 "Active App Only" = "Alleen actieve app";
 "Active screen" = "Actief scherm";
+"Add" = "Voeg toe";
 "Add a pattern" = "Patroon toevoegen";
 "Add a running app" = "Actieve app toevoegen";
 "Add an app from disk" = "App vanaf schijf toevoegen";
@@ -31,8 +32,10 @@
 "Allowed" = "Toegestaan";
 "Alphabetical Order" = "Alfabetische volgorde";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "AltTab is de vorige keer gecrasht. Door een crashrapport te versturen help je het probleem op te lossen";
+"AltTab doesn’t support app-specific access. Click %@" = "AltTab ondersteunt geen toegang die beperkt is tot bepaalde apps\nKlik op %@";
 "AltTab is ready" = "AltTab is klaar";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab werkt zonder toegang voor Schermopname. %@ worden niet weergegeven.";
+"AltTab needs access to all apps to switch between their windows." = "AltTab heeft toegang tot alle apps nodig om tussen hun vensters te wisselen.";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "Het voorkeurenbestand van AltTab is een symbolische koppeling. macOS ondersteunt geen symbolische koppelingen voor voorkeuren. Gebruik hier een geldig bestand in plaats van een symbolische koppeling:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "Het voorkeurenbestand van AltTab is niet beschrijfbaar voor je account. Herstel hier de eigenaar en de rechten van het bestand:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "Rechten controleren…";
 "Choose a style" = "Kies een stijl";
 "Choose which windows to switch between" = "Kies tussen welke vensters je schakelt";
+"Click %1$@ below the app list, then choose %2$@" = "Klik op %1$@ onder de lijst met apps\nKies vervolgens %2$@";
+"Click %1$@ in each section, then click %2$@" = "Klik in elk onderdeel op %1$@\nKlik vervolgens op %2$@";
+"Click %@" = "Klik op %@";
 "Close" = "Sluit";
 "Close window" = "Venster sluiten";
 "Conflicting shortcut" = "Conflicterende sneltoets";
@@ -199,6 +205,7 @@
 "Order windows by" = "Vensters rangschikken op";
 "Ordering & Grouping" = "Volgorde en groepering";
 "Overridden in Shortcut:" = "Overschreven in Sneltoets:";
+"Override System Protections" = "Opheffing systeembeveiligingen";
 "Paste your license key:" = "Plak je licentiesleutel:";
 "Photos" = "Foto’s";
 "Pick a machine to deactivate so you can activate here." = "Kies een apparaat om te deactiveren zodat je hier kunt activeren.";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "Zoeken — vind een venster door te typen";
 "Searches started during your trial: %@" = "Gestarte zoekopdrachten tijdens je proefperiode: %@";
 "See your windows in a compact list" = "Bekijk je vensters in een compacte lijst";
+"Select %1$@ then click %2$@" = "Selecteer %1$@ en klik op %2$@";
+"Select %1$@, then click %2$@ to remove its limited access" = "Selecteer %1$@\nKlik op %2$@ om de beperkte toegang in te trekken";
 "Select next window" = "Selecteer volgend venster";
 "Select previous window" = "Selecteer vorig venster";
 "Select windows on mouse hover" = "Vensters selecteren bij aanwijzen met muis";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "Schakel tussen 3 verschillende stijlen. Je kunt ze aanpassen.";
 "Sync with global value" = "Synchroniseren met globale waarde";
 "System" = "Systeem";
+"System & App Protection Override" = "Opheffing systeem- en appbeveiliging";
 "System Default" = "Systeemstandaard";
 "That's it" = "Dat was het";
 "The application needs to restart to apply the imported settings." = "De app moet opnieuw worden gestart om de geïmporteerde instellingen toe te passen.";

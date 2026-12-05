@@ -17,6 +17,7 @@
 "Active app" = "Etkin uygulama";
 "Active App Only" = "Yalnız etkin uygulama";
 "Active screen" = "Etkin ekran";
+"Add" = "Ekle";
 "Add a pattern" = "Desen ekle";
 "Add a running app" = "Çalışan bir uygulama ekle";
 "Add an app from disk" = "Diskten bir uygulama ekle";
@@ -31,8 +32,10 @@
 "Allowed" = "İzin verildi";
 "Alphabetical Order" = "Alfabetik sıra";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "AltTab en son kullandığınızda çöktü. Bir çökme raporu göndermek sorunun düzeltilmesine yardımcı olacaktır";
+"AltTab doesn’t support app-specific access. Click %@" = "AltTab yalnızca belirli uygulamalara erişimi desteklemez\n%@ düğmesine tıklayın";
 "AltTab is ready" = "AltTab hazır";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab, Ekran Kaydı izinleri olmadan çalışıyor. %@ gösterilmeyecek.";
+"AltTab needs access to all apps to switch between their windows." = "AltTab, pencereler arasında geçiş yapmak için tüm uygulamalara erişmelidir.";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "AltTab tercih dosyası bir sembolik bağlantı. macOS, tercihler için sembolik bağlantıları desteklemez. Lütfen burada sembolik bağlantı yerine geçerli bir dosya kullanın:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "AltTab tercih dosyası hesabın tarafından yazılamıyor. Lütfen burada dosyanın sahibini ve izinlerini düzeltin:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "İzinleri denetle…";
 "Choose a style" = "Bir stil seçin";
 "Choose which windows to switch between" = "Hangi pencereler arasında geçiş yapacağınızı seçin";
+"Click %1$@ below the app list, then choose %2$@" = "Uygulama listesinin altındaki %1$@ düğmesine tıklayın\nArdından %2$@ uygulamasını seçin";
+"Click %1$@ in each section, then click %2$@" = "Her bölümde %1$@ düğmesine tıklayın\nArdından %2$@ düğmesine tıklayın";
+"Click %@" = "%@ düğmesine tıklayın";
 "Close" = "Kapat";
 "Close window" = "Pencereyi kapat";
 "Conflicting shortcut" = "Çakışan kısayol";
@@ -199,6 +205,7 @@
 "Order windows by" = "Pencereleri sıralama ölçütü";
 "Ordering & Grouping" = "Sıralama ve Gruplama";
 "Overridden in Shortcut:" = "Şu Kısayolda geçersiz kılındı:";
+"Override System Protections" = "Sistem Korumalarını Geçersiz Kıl";
 "Paste your license key:" = "Lisans anahtarınızı yapıştırın:";
 "Photos" = "Fotoğraflar";
 "Pick a machine to deactivate so you can activate here." = "Burada etkinleştirebilmek için devre dışı bırakılacak bir makine seçin.";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "Arama — yazarak bir pencere bul";
 "Searches started during your trial: %@" = "Deneme süresinde başlatılan aramalar: %@";
 "See your windows in a compact list" = "Pencerelerinizi kompakt bir listede görün";
+"Select %1$@ then click %2$@" = "%1$@ uygulamasını seçip %2$@ düğmesine tıklayın";
+"Select %1$@, then click %2$@ to remove its limited access" = "%1$@ uygulamasını seçin\nSınırlı erişimi kaldırmak için %2$@ düğmesine tıklayın";
 "Select next window" = "Sonraki pencereyi seç";
 "Select previous window" = "Önceki pencereyi seç";
 "Select windows on mouse hover" = "Fare üzerine geldiğinde pencereleri seç";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "3 farklı stil arasında geçiş yapın. Onları özelleştirebilirsiniz.";
 "Sync with global value" = "Genel değerle eşitle";
 "System" = "Sistem";
+"System & App Protection Override" = "Sistem ve Uygulama Korumasını Geçersiz Kılma";
 "System Default" = "Sistem Varsayılanı";
 "That's it" = "İşte bu kadar";
 "The application needs to restart to apply the imported settings." = "İçe aktarılan ayarları uygulamak için uygulamanın yeniden başlatılması gerekiyor.";

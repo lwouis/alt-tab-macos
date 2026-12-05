@@ -17,6 +17,7 @@
 "Active app" = "Ứng dụng đang hoạt động";
 "Active App Only" = "Chỉ ứng dụng này";
 "Active screen" = "Màn hình đang hoạt động";
+"Add" = "Thêm";
 "Add a pattern" = "Thêm một mẫu";
 "Add a running app" = "Thêm một ứng dụng đang chạy";
 "Add an app from disk" = "Thêm một ứng dụng từ ổ đĩa";
@@ -31,8 +32,10 @@
 "Allowed" = "Cho phép";
 "Alphabetical Order" = "Thứ tự bảng chữ cái";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "AltTab đã gặp sự cố ở lần dùng trước. Gửi báo cáo sự cố sẽ giúp khắc phục vấn đề";
+"AltTab doesn’t support app-specific access. Click %@" = "AltTab không hỗ trợ quyền truy cập giới hạn ở một số ứng dụng\nBấm vào %@";
 "AltTab is ready" = "AltTab đã sẵn sàng";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab đang chạy mà không có quyền Ghi màn hình. %@ sẽ không hiển thị.";
+"AltTab needs access to all apps to switch between their windows." = "AltTab cần quyền truy cập vào tất cả ứng dụng để chuyển đổi giữa các cửa sổ của chúng.";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "Tệp cài đặt của AltTab là một liên kết tượng trưng. macOS không hỗ trợ liên kết tượng trưng cho cài đặt. Vui lòng dùng một tệp hợp lệ thay cho liên kết tượng trưng tại đây:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "Tệp cài đặt của AltTab không thể ghi bằng tài khoản của bạn. Vui lòng sửa chủ sở hữu và quyền của tệp tại đây:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "Kiểm tra quyền…";
 "Choose a style" = "Chọn kiểu";
 "Choose which windows to switch between" = "Chọn những cửa sổ để chuyển đổi";
+"Click %1$@ below the app list, then choose %2$@" = "Bấm vào %1$@ bên dưới danh sách ứng dụng\nSau đó chọn %2$@";
+"Click %1$@ in each section, then click %2$@" = "Bấm vào %1$@ trong từng phần\nSau đó bấm vào %2$@";
+"Click %@" = "Bấm vào %@";
 "Close" = "Đóng";
 "Close window" = "Đóng cửa sổ";
 "Conflicting shortcut" = "Phím tắt xung đột";
@@ -199,6 +205,7 @@
 "Order windows by" = "Sắp xếp cửa sổ theo";
 "Ordering & Grouping" = "Sắp xếp & Nhóm";
 "Overridden in Shortcut:" = "Bị ghi đè trong Phím tắt:";
+"Override System Protections" = "Ghi đè biện pháp bảo vệ hệ thống";
 "Paste your license key:" = "Dán khóa giấy phép của bạn:";
 "Photos" = "Ảnh";
 "Pick a machine to deactivate so you can activate here." = "Chọn một máy để hủy kích hoạt để bạn có thể kích hoạt tại đây.";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "Tìm kiếm — tìm một cửa sổ bằng cách nhập";
 "Searches started during your trial: %@" = "Lượt tìm kiếm đã bắt đầu trong thời gian dùng thử: %@";
 "See your windows in a compact list" = "Xem cửa sổ trong danh sách gọn";
+"Select %1$@ then click %2$@" = "Chọn %1$@ rồi bấm vào %2$@";
+"Select %1$@, then click %2$@ to remove its limited access" = "Chọn %1$@\nBấm vào %2$@ để gỡ quyền truy cập bị giới hạn";
 "Select next window" = "Chọn cửa sổ kế tiếp";
 "Select previous window" = "Chọn cửa sổ trước đó";
 "Select windows on mouse hover" = "Chọn cửa sổ khi di chuột";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "Chuyển đổi giữa 3 kiểu khác nhau. Bạn có thể tùy chỉnh chúng.";
 "Sync with global value" = "Đồng bộ với giá trị chung";
 "System" = "Hệ thống";
+"System & App Protection Override" = "Ghi đè biện pháp bảo vệ hệ thống & ứng dụng";
 "System Default" = "Mặc định hệ thống";
 "That's it" = "Xong rồi";
 "The application needs to restart to apply the imported settings." = "Ứng dụng cần khởi động lại để áp dụng cài đặt đã nhập.";

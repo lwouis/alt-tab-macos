@@ -17,6 +17,7 @@
 "Active app" = "Aktiv app";
 "Active App Only" = "Bara aktiv app";
 "Active screen" = "Aktiv skärm";
+"Add" = "Lägg till";
 "Add a pattern" = "Lägg till ett mönster";
 "Add a running app" = "Lägg till en app som körs";
 "Add an app from disk" = "Lägg till en app från disk";
@@ -31,8 +32,10 @@
 "Allowed" = "Tillåten";
 "Alphabetical Order" = "Alfabetisk ordning";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "AltTab kraschade förra gången du använde den. Att skicka en kraschrapport hjälper till att åtgärda problemet";
+"AltTab doesn’t support app-specific access. Click %@" = "AltTab stöder inte åtkomst begränsad till enskilda appar\nKlicka på %@";
 "AltTab is ready" = "AltTab är redo";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab körs utan behörighet för Skärminspelning. %@ visas inte.";
+"AltTab needs access to all apps to switch between their windows." = "AltTab behöver åtkomst till alla appar för att växla mellan deras fönster.";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "AltTabs inställningsfil är en symbolisk länk. macOS stöder inte symboliska länkar för inställningar. Använd en giltig fil i stället för en symbolisk länk här:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "AltTabs inställningsfil går inte att skriva till med ditt konto. Korrigera filens ägare och behörigheter här:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "Kontrollera behörigheter…";
 "Choose a style" = "Välj en stil";
 "Choose which windows to switch between" = "Välj vilka fönster du vill växla mellan";
+"Click %1$@ below the app list, then choose %2$@" = "Klicka på %1$@ under applistan\nVälj sedan %2$@";
+"Click %1$@ in each section, then click %2$@" = "Klicka på %1$@ i varje avsnitt\nKlicka sedan på %2$@";
+"Click %@" = "Klicka på %@";
 "Close" = "Stäng";
 "Close window" = "Stäng fönster";
 "Conflicting shortcut" = "Kortkommando i konflikt";
@@ -199,6 +205,7 @@
 "Order windows by" = "Sortera fönster efter";
 "Ordering & Grouping" = "Sortering och gruppering";
 "Overridden in Shortcut:" = "Åsidosatt i Kortkommando:";
+"Override System Protections" = "Förbigå systemskydd";
 "Paste your license key:" = "Klistra in din licensnyckel:";
 "Photos" = "Bilder";
 "Pick a machine to deactivate so you can activate here." = "Välj en dator att inaktivera så att du kan aktivera här.";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "Sök — hitta ett fönster genom att skriva";
 "Searches started during your trial: %@" = "Sökningar som startats under provperioden: %@";
 "See your windows in a compact list" = "Visa dina fönster i en kompakt lista";
+"Select %1$@ then click %2$@" = "Markera %1$@ och klicka på %2$@";
+"Select %1$@, then click %2$@ to remove its limited access" = "Markera %1$@\nKlicka på %2$@ för att ta bort den begränsade åtkomsten";
 "Select next window" = "Välj nästa fönster";
 "Select previous window" = "Välj föregående fönster";
 "Select windows on mouse hover" = "Välj fönster när muspekaren är över";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "Växla mellan 3 olika stilar. Du kan anpassa dem.";
 "Sync with global value" = "Synkronisera med globalt värde";
 "System" = "System";
+"System & App Protection Override" = "Förbigå skydd för system och appar";
 "System Default" = "Systemstandard";
 "That's it" = "Klart";
 "The application needs to restart to apply the imported settings." = "Programmet måste startas om för att tillämpa de importerade inställningarna.";

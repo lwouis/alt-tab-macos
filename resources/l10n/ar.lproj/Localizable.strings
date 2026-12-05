@@ -17,6 +17,7 @@
 "Active app" = "التطبيق النشط";
 "Active App Only" = "التطبيق النشط فقط";
 "Active screen" = "الشاشة النشطة";
+"Add" = "إضافة";
 "Add a pattern" = "إضافة نمط";
 "Add a running app" = "إضافة تطبيق قيد التشغيل";
 "Add an app from disk" = "إضافة تطبيق من القرص";
@@ -31,8 +32,10 @@
 "Allowed" = "مسموح";
 "Alphabetical Order" = "ترتيب أبجدي";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "تعطّل AltTab في آخر مرة استخدمته فيها. إرسال تقرير الأعطال سيساعد في إصلاح المشكلة";
+"AltTab doesn’t support app-specific access. Click %@" = "لا يدعم AltTab تقييد الوصول بتطبيقات معيّنة\nانقر على %@";
 "AltTab is ready" = "AltTab جاهز";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "يعمل AltTab بدون أذونات تسجيل الشاشة. لن تظهر %@.";
+"AltTab needs access to all apps to switch between their windows." = "يحتاج AltTab إلى الوصول إلى جميع التطبيقات للتبديل بين نوافذها.";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "ملف إعدادات AltTab هو رابط رمزي. لا يدعم macOS الروابط الرمزية للإعدادات. الرجاء استخدام ملف صالح بدلاً من رابط رمزي هنا:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "ملف إعدادات AltTab غير قابل للكتابة بواسطة حسابك. الرجاء تصحيح المالك والأذونات لهذا الملف هنا:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "التحقق من الأذونات…";
 "Choose a style" = "اختر نمطًا";
 "Choose which windows to switch between" = "اختر النوافذ التي تريد التبديل بينها";
+"Click %1$@ below the app list, then choose %2$@" = "انقر على %1$@ أسفل قائمة التطبيقات\nثم اختر %2$@";
+"Click %1$@ in each section, then click %2$@" = "انقر على %1$@ في كل قسم\nثم انقر على %2$@";
+"Click %@" = "انقر على %@";
 "Close" = "إغلاق";
 "Close window" = "إغلاق النافذة";
 "Conflicting shortcut" = "اختصار متعارض";
@@ -199,6 +205,7 @@
 "Order windows by" = "ترتيب النوافذ حسب";
 "Ordering & Grouping" = "الترتيب والتجميع";
 "Overridden in Shortcut:" = "تم تجاوزه في اختصار:";
+"Override System Protections" = "تجاوز حمايات النظام";
 "Paste your license key:" = "الصق مفتاح الترخيص الخاص بك:";
 "Photos" = "صور";
 "Pick a machine to deactivate so you can activate here." = "اختر جهازًا لإلغاء تفعيله حتى تتمكن من التفعيل هنا.";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "البحث — العثور على نافذة بالكتابة";
 "Searches started during your trial: %@" = "عمليات البحث التي بدأت خلال الفترة التجريبية: %@";
 "See your windows in a compact list" = "اعرض نوافذك في قائمة مدمجة";
+"Select %1$@ then click %2$@" = "حدّد %1$@ ثم انقر على %2$@";
+"Select %1$@, then click %2$@ to remove its limited access" = "حدّد %1$@\nانقر على %2$@ لإزالة إذن الوصول المحدود";
 "Select next window" = "تحديد النافذة التالية";
 "Select previous window" = "تحديد النافذة السابقة";
 "Select windows on mouse hover" = "تحديد النوافذ عند تمرير الفأرة";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "التبديل بين 3 أنماط مختلفة. يمكنك تخصيصها.";
 "Sync with global value" = "المزامنة مع القيمة العامة";
 "System" = "النظام";
+"System & App Protection Override" = "تجاوز حماية النظام والتطبيقات";
 "System Default" = "افتراضي النظام";
 "That's it" = "هذا كل شيء";
 "The application needs to restart to apply the imported settings." = "يحتاج التطبيق إلى إعادة التشغيل لتطبيق الإعدادات المستوردة.";

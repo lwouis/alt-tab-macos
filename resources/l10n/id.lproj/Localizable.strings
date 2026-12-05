@@ -17,6 +17,7 @@
 "Active app" = "Aplikasi aktif";
 "Active App Only" = "Hanya aplikasi aktif";
 "Active screen" = "Layar aktif";
+"Add" = "Tambah";
 "Add a pattern" = "Tambah pola";
 "Add a running app" = "Tambah aplikasi yang sedang berjalan";
 "Add an app from disk" = "Tambah aplikasi dari disk";
@@ -31,8 +32,10 @@
 "Allowed" = "Diizinkan";
 "Alphabetical Order" = "Urutan Abjad";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "AltTab mengalami kerusakan saat terakhir kali Anda menggunakannya. Mengirim laporan kerusakan akan membantu memperbaiki masalah";
+"AltTab doesn’t support app-specific access. Click %@" = "AltTab tidak mendukung akses yang dibatasi ke app tertentu\nKlik %@";
 "AltTab is ready" = "AltTab sudah siap";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab berjalan tanpa izin Perekaman Layar. %@ tidak akan ditampilkan.";
+"AltTab needs access to all apps to switch between their windows." = "AltTab memerlukan akses ke semua app untuk beralih antarjendelanya.";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "Berkas preferensi AltTab adalah tautan simbolik. macOS tidak mendukung tautan simbolik untuk preferensi. Harap gunakan berkas yang valid alih-alih tautan simbolik di sini:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "Berkas preferensi AltTab tidak dapat ditulis oleh akun Anda. Harap perbaiki kepemilikan dan izin berkas di sini:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "Periksa izin…";
 "Choose a style" = "Pilih gaya";
 "Choose which windows to switch between" = "Pilih jendela yang ingin Anda alihkan";
+"Click %1$@ below the app list, then choose %2$@" = "Klik %1$@ di bawah daftar app\nLalu pilih %2$@";
+"Click %1$@ in each section, then click %2$@" = "Klik %1$@ di setiap bagian\nLalu klik %2$@";
+"Click %@" = "Klik %@";
 "Close" = "Tutup";
 "Close window" = "Tutup jendela";
 "Conflicting shortcut" = "Pintasan bertentangan";
@@ -199,6 +205,7 @@
 "Order windows by" = "Urutkan jendela berdasarkan";
 "Ordering & Grouping" = "Pengurutan & Pengelompokan";
 "Overridden in Shortcut:" = "Diganti dalam Pintasan:";
+"Override System Protections" = "Abaikan Perlindungan Sistem";
 "Paste your license key:" = "Tempel kunci lisensi Anda:";
 "Photos" = "Foto";
 "Pick a machine to deactivate so you can activate here." = "Pilih mesin untuk dinonaktifkan agar Anda dapat mengaktifkan di sini.";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "Pencarian — temukan jendela dengan mengetik";
 "Searches started during your trial: %@" = "Pencarian yang dimulai selama uji coba: %@";
 "See your windows in a compact list" = "Lihat jendela dalam daftar ringkas";
+"Select %1$@ then click %2$@" = "Pilih %1$@, lalu klik %2$@";
+"Select %1$@, then click %2$@ to remove its limited access" = "Pilih %1$@\nKlik %2$@ untuk menghapus izin akses terbatasnya";
 "Select next window" = "Pilih jendela berikutnya";
 "Select previous window" = "Pilih jendela sebelumnya";
 "Select windows on mouse hover" = "Pilih jendela saat kursor diarahkan";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "Beralih antara 3 gaya berbeda. Anda dapat menyesuaikannya.";
 "Sync with global value" = "Sinkronkan dengan nilai global";
 "System" = "Sistem";
+"System & App Protection Override" = "Pengabaian Perlindungan Sistem & App";
 "System Default" = "Bawaan Sistem";
 "That's it" = "Selesai";
 "The application needs to restart to apply the imported settings." = "Aplikasi perlu dimulai ulang untuk menerapkan pengaturan yang diimpor.";

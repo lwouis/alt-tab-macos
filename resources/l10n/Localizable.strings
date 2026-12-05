@@ -55,6 +55,9 @@
 /* No comment provided by engineer. */
 "Active screen" = "Active screen";
 
+/* Button in the application picker */
+"Add" = "Add";
+
 /* No comment provided by engineer. */
 "Add a pattern" = "Add a pattern";
 
@@ -103,11 +106,17 @@
 /* No comment provided by engineer. */
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed";
 
+/* Permission guide; placeholder is the Done button */
+"AltTab doesn’t support app-specific access. Click %@" = "AltTab doesn’t support app-specific access. Click %@";
+
 /* Onboarding popover */
 "AltTab is ready" = "AltTab is ready";
 
 /* Menubar callout. %@ is one or more feature names, e.g. Thumbnails */
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "AltTab is running without Screen Recording permissions. %@ won’t show.";
+
+/* Permission guide */
+"AltTab needs access to all apps to switch between their windows." = "AltTab needs access to all apps to switch between their windows.";
 
 /* No comment provided by engineer. */
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:";
@@ -234,6 +243,15 @@
 
 /* No comment provided by engineer. */
 "Choose which windows to switch between" = "Choose which windows to switch between";
+
+/* Permission guide: plus button, AltTab */
+"Click %1$@ below the app list, then choose %2$@" = "Click %1$@ below the app list, then choose %2$@";
+
+/* Permission review: macOS acknowledgment button, final authorization button */
+"Click %1$@ in each section, then click %2$@" = "Click %1$@ in each section, then click %2$@";
+
+/* Permission guide; placeholder illustrates the Settings control */
+"Click %@" = "Click %@";
 
 /* Permissions window button */
 "Close" = "Close";
@@ -614,6 +632,9 @@
 /* No comment provided by engineer. */
 "Overridden in Shortcut:" = "Overridden in Shortcut:";
 
+/* macOS 27.3 permission choice */
+"Override System Protections" = "Override System Protections";
+
 /* No comment provided by engineer. */
 "Paste your license key:" = "Paste your license key:";
 
@@ -739,6 +760,12 @@
 
 /* No comment provided by engineer. */
 "See your windows in a compact list" = "See your windows in a compact list";
+
+/* Permission guide: AltTab, Add button */
+"Select %1$@ then click %2$@" = "Select %1$@ then click %2$@";
+
+/* Permission guide: AltTab, minus button */
+"Select %1$@, then click %2$@ to remove its limited access" = "Select %1$@, then click %2$@ to remove its limited access";
 
 /* No comment provided by engineer. */
 "Select next window" = "Select next window";
@@ -880,6 +907,9 @@
 
 /* No comment provided by engineer. */
 "System" = "System";
+
+/* macOS 27.3 permission pane */
+"System & App Protection Override" = "System & App Protection Override";
 
 /* No comment provided by engineer. */
 "System Default" = "System Default";

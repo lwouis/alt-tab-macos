@@ -168,7 +168,7 @@ func SLSRegisterConnectionNotifyProc(_ cid: CGSConnectionID, _ proc: CGSConnecti
 /// `SLSStopNotificationsForWindows` (dlsym'd on macOS 26), so dropping a wid from the next call is the only
 /// unsubscribe there is.
 @_silgen_name("SLSRequestNotificationsForWindows") @discardableResult
-func SLSRequestNotificationsForWindows(_ cid: CGSConnectionID, _ windowList: UnsafeMutablePointer<CGWindowID>, _ windowCount: Int32) -> CGError
+func SLSRequestNotificationsForWindows(_ cid: CGSConnectionID, _ windowList: UnsafeMutablePointer<CGWindowID>?, _ windowCount: Int32) -> CGError
 
 // MARK: - WindowServer window query (batched snapshot — see windowserver/WindowServerQuery.swift)
 //

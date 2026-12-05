@@ -210,11 +210,19 @@ final class SearchDiscoveryCloseButton: NSButton {
 final class ProMascotView: NSImageView {
     private static let artwork = NSImage(named: "pro-rabbit")
 
-    init() {
+    init(withDropShadow: Bool = false) {
         super.init(frame: .zero)
         image = Self.artwork
         imageScaling = .scaleProportionallyUpOrDown
         setAccessibilityElement(false)
+        if withDropShadow {
+            wantsLayer = true
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.28)
+            shadow.shadowBlurRadius = 4
+            shadow.shadowOffset = NSSize(width: 0, height: -1)
+            self.shadow = shadow
+        }
     }
 
     @available(*, unavailable)
@@ -230,13 +238,7 @@ final class MascotMessageView: NSStackView {
     init(title: String, message: String, emphasizeMessage: Bool = false) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let rabbit = ProMascotView()
-        rabbit.wantsLayer = true
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.28)
-        shadow.shadowBlurRadius = 4
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-        rabbit.shadow = shadow
+        let rabbit = ProMascotView(withDropShadow: true)
         rabbit.translatesAutoresizingMaskIntoConstraints = false
         rabbit.widthAnchor.constraint(equalToConstant: 76).isActive = true
         rabbit.heightAnchor.constraint(equalToConstant: 76).isActive = true

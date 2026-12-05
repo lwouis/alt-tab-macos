@@ -17,6 +17,7 @@
 "Active app" = "App ativo";
 "Active App Only" = "Só o app ativo";
 "Active screen" = "Tela ativa";
+"Add" = "Adicionar";
 "Add a pattern" = "Adicionar um padrão";
 "Add a running app" = "Adicionar um app em execução";
 "Add an app from disk" = "Adicionar um app do disco";
@@ -31,8 +32,10 @@
 "Allowed" = "Permitido";
 "Alphabetical Order" = "Ordem alfabética";
 "AltTab crashed last time you used it. Sending a crash report will help get the issue fixed" = "O AltTab travou na última vez em que você o usou. Enviar um relatório de falha ajudará a corrigir o problema";
+"AltTab doesn’t support app-specific access. Click %@" = "O AltTab não é compatível com o acesso restrito a apps específicos\nClique em %@";
 "AltTab is ready" = "O AltTab está pronto";
 "AltTab is running without Screen Recording permissions. %@ won’t show." = "O AltTab está em execução sem permissão de Gravação de Tela. %@ não serão exibidas.";
+"AltTab needs access to all apps to switch between their windows." = "O AltTab precisa de acesso a todos os apps para alternar entre suas janelas.";
 "AltTab preferences file is a symlink. macOS doesn’t support symlink for preferences. Please use a valid file instead of a symlink here:" = "O arquivo de preferências do AltTab é um link simbólico. O macOS não oferece suporte a links simbólicos para preferências. Use um arquivo válido em vez de um link simbólico aqui:";
 "AltTab preferences file isn’t writable by your account. Please fix ownership and permissions of the file here:" = "O arquivo de preferências do AltTab não pode ser gravado pela sua conta. Corrija o proprietário e as permissões do arquivo aqui:";
 "AltTab Pro" = "AltTab Pro";
@@ -74,6 +77,9 @@
 "Check permissions…" = "Verificar permissões…";
 "Choose a style" = "Escolher um estilo";
 "Choose which windows to switch between" = "Escolha entre quais janelas alternar";
+"Click %1$@ below the app list, then choose %2$@" = "Clique em %1$@ abaixo da lista de apps\nDepois escolha %2$@";
+"Click %1$@ in each section, then click %2$@" = "Clique em %1$@ em cada seção\nDepois clique em %2$@";
+"Click %@" = "Clique em %@";
 "Close" = "Fechar";
 "Close window" = "Fechar janela";
 "Conflicting shortcut" = "Atalho em conflito";
@@ -199,6 +205,7 @@
 "Order windows by" = "Ordenar janelas por";
 "Ordering & Grouping" = "Ordenação e agrupamento";
 "Overridden in Shortcut:" = "Substituído em Atalho:";
+"Override System Protections" = "Ignorar Proteções do Sistema";
 "Paste your license key:" = "Cole sua chave de licença:";
 "Photos" = "Fotos";
 "Pick a machine to deactivate so you can activate here." = "Escolha uma máquina para desativar e poder ativar aqui.";
@@ -240,6 +247,8 @@
 "Search — find a window by typing" = "Busca — encontre uma janela digitando";
 "Searches started during your trial: %@" = "Buscas iniciadas durante sua avaliação: %@";
 "See your windows in a compact list" = "Veja suas janelas em uma lista compacta";
+"Select %1$@ then click %2$@" = "Selecione %1$@ e clique em %2$@";
+"Select %1$@, then click %2$@ to remove its limited access" = "Selecione %1$@\nClique em %2$@ para remover o acesso limitado";
 "Select next window" = "Selecionar próxima janela";
 "Select previous window" = "Selecionar janela anterior";
 "Select windows on mouse hover" = "Selecionar janelas ao passar o mouse";
@@ -287,6 +296,7 @@
 "Switch between 3 different styles. You can customize them." = "Alterne entre 3 estilos diferentes. Você pode personalizá-los.";
 "Sync with global value" = "Sincronizar com o valor global";
 "System" = "Sistema";
+"System & App Protection Override" = "Ignorar Proteção do Sistema e dos Apps";
 "System Default" = "Padrão do sistema";
 "That's it" = "Pronto";
 "The application needs to restart to apply the imported settings." = "O aplicativo precisa ser reiniciado para aplicar os ajustes importados.";

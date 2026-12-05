@@ -50,6 +50,7 @@ class PermissionsWindow: NSWindow {
     /// live again, and macOS asks, or opens the pane if it already did.
     static func grantScreenRecording() {
         App.showPermissionsWindow()
+        PermissionGuide.begin(.screenRecording)
         ScreenRecordingPermission.request()
         ScreenRecordingPermission.unwaive()
     }
@@ -99,15 +100,23 @@ class PermissionsWindow: NSWindow {
 
     private func makeHeader() -> NSView {
         let iconSize = NSSize(width: 50, height: 50)
-        let icon = LightImageView()
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.updateContents(.cgImage(App.appIcon), iconSize)
-        icon.fit(iconSize.width, iconSize.height)
         let text = NSTextField(wrappingLabelWithString: title)
         text.translatesAutoresizingMaskIntoConstraints = false
         text.font = .systemFont(ofSize: 19.5, weight: .semibold)
         text.isSelectable = false
-        let header = NSStackView(views: [icon, text])
+        let artwork: NSView
+        if #available(macOS 27.3, *) {
+            let rabbit = ProMascotView(withDropShadow: true)
+            rabbit.fit(iconSize.width, iconSize.height)
+            artwork = rabbit
+        } else {
+            let icon = LightImageView()
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            icon.updateContents(.cgImage(App.appIcon), iconSize)
+            icon.fit(iconSize.width, iconSize.height)
+            artwork = icon
+        }
+        let header = NSStackView(views: [artwork, text])
         header.translatesAutoresizingMaskIntoConstraints = false
         header.spacing = 14
         header.alignment = .centerY
@@ -115,10 +124,16 @@ class PermissionsWindow: NSWindow {
     }
 
     private func makeAccessibilityView() -> NSView {
+        let explanation: String
+        if #available(macOS 27.3, *) {
+            explanation = NSLocalizedString("AltTab needs access to all apps to switch between their windows.", comment: "Permission guide")
+        } else {
+            explanation = NSLocalizedString("AltTab requires this permission to focus windows for you.", comment: "Permissions window")
+        }
         accessibilityView = PermissionView(
             1,
             Self.accessibilityPermissionName(),
-            NSLocalizedString("AltTab requires this permission to focus windows for you.", comment: "Permissions window"),
+            explanation,
             .accessibility)
         return accessibilityView
     }
@@ -127,6 +142,7 @@ class PermissionsWindow: NSWindow {
     /// lands the user on the list, so it only has to be recognizable there, and "Data Access" would promise more than
     /// AltTab uses. The translations are the first half of Apple's own, from the Privacy & Security pane.
     private static func accessibilityPermissionName() -> String {
+        if #available(macOS 27.3, *) { return PermissionGuide.permissionName }
         if #available(macOS 27.0, *) {
             return NSLocalizedString("Device Control", comment: "Name of the Accessibility permission since macOS 27: the first half of \"Device Control and Data Access\", as System Settings shows it")
         }
@@ -201,6 +217,7 @@ class PermissionsWindow: NSWindow {
     private func grantLiveStep() {
         guard let step = PermissionFlow.liveStep(accessibility: AccessibilityPermission.status, screenRecording: ScreenRecordingPermission.status) else { return }
         Logger.debug { "\(step)" }
+        PermissionGuide.begin(step)
         switch step {
             case .accessibility: AccessibilityPermission.request()
             case .screenRecording: ScreenRecordingPermission.request()
@@ -208,6 +225,7 @@ class PermissionsWindow: NSWindow {
     }
 
     private func render(_ accessibility: PermissionStatus, _ screenRecording: PermissionStatus) {
+        PermissionGuide.finishIfResolved(PermissionFlow.liveStep(accessibility: accessibility, screenRecording: screenRecording))
         accessibilityView.update(PermissionFlow.state(of: .accessibility, accessibility: accessibility, screenRecording: screenRecording), accessibility,
             offersGrantAfterSkip: PermissionFlow.offersGrantAfterSkip(.accessibility, accessibility: accessibility, screenRecording: screenRecording))
         screenRecordingView.update(PermissionFlow.state(of: .screenRecording, accessibility: accessibility, screenRecording: screenRecording), screenRecording,
@@ -221,6 +239,7 @@ class PermissionsWindow: NSWindow {
     }
 
     override func close() {
+        if !PermissionGuide.keepRecordingGuideAfterGrant() { PermissionGuide.stop() }
         hideAppIfLastWindowIsClosed()
         super.close()
     }

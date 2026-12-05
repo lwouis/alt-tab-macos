@@ -7,6 +7,10 @@ if let cleanup = CommandLine.arguments.first(where: { $0.hasPrefix("--qa-lifecyc
 }
 #endif
 
+if #available(macOS 27.3, *), CommandLine.arguments.dropFirst() == [AccessibilityPermission.Access.checkArgument] {
+    exit(AccessibilityPermission.checkControlAccess().rawValue)
+}
+
 if let command = CliClient.detectCommand() {
     CliClient.sendCommandAndProcessResponse(command)
 }
