@@ -120,27 +120,26 @@ class TileOverView: FlippedView {
         guard shouldShow, let window = view.window_ else { hideWindowControls(); return }
         isShowingWindowControls = true
         maximizeButton.showsExitFullscreen = window.isFullscreen
-        for button in windowControlButtons { button.window_ = window }
         let thumbnailOrigin = NSPoint(
             x: view.frame.origin.x + view.thumbnail.frame.origin.x,
             y: view.frame.origin.y + view.thumbnail.frame.origin.y
         )
-        let thumbnailWidth = view.thumbnail.frame.width
-        var xOffset = CGFloat(3)
-        var yOffset = CGFloat(2)
-        for button in windowControlButtons {
-            let shouldHide =
-                (button.type == .quit && !window.application.canBeQuit()) ||
-                (button.type == .close && !window.canBeClosed()) ||
-                ((button.type == .miniaturize || button.type == .fullscreen) && !window.canBeMinDeminOrFullscreened())
-            if button.isHidden != shouldHide {
-                button.isHidden = shouldHide
+        let placements = WindowControlsLayout.placements(
+            canBeQuit: window.application.canBeQuit(),
+            canBeClosed: window.canBeClosed(),
+            canBeMinDeminOrFullscreened: window.canBeMinDeminOrFullscreened(),
+            thumbnailOrigin: thumbnailOrigin,
+            thumbnailWidth: view.thumbnail.frame.width,
+            buttonSize: TrafficLightButton.size,
+            spacing: TrafficLightButton.spacing
+        )
+        for (button, placement) in zip(windowControlButtons, placements) {
+            button.window_ = window
+            if button.isHidden != placement.isHidden {
+                button.isHidden = placement.isHidden
             }
-            assignIfDifferent(&button.frame.origin, NSPoint(x: thumbnailOrigin.x + xOffset, y: thumbnailOrigin.y + yOffset))
-            xOffset += TrafficLightButton.size + TrafficLightButton.spacing
-            if xOffset + TrafficLightButton.size > thumbnailWidth {
-                xOffset = 3
-                yOffset += TrafficLightButton.size + TrafficLightButton.spacing
+            if let origin = placement.origin {
+                assignIfDifferent(&button.frame.origin, origin)
             }
         }
     }

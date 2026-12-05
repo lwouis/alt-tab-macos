@@ -74,6 +74,9 @@
 		5EA8E110000000000000DA03 /* DragAndDropResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EA8E110000000000000DA01 /* DragAndDropResolver.swift */; };
 		60106010000000000000DA03 /* HoverMovement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60106010000000000000DA01 /* HoverMovement.swift */; };
 		5EA8E110000000000000DA12 /* DragAndDropResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EA8E110000000000000DA11 /* DragAndDropResolverTests.swift */; };
+		6200C0010000000000000002 /* WindowControlsLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6200C0010000000000000001 /* WindowControlsLayout.swift */; };
+		6200C0010000000000000003 /* WindowControlsLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6200C0010000000000000001 /* WindowControlsLayout.swift */; };
+		6200C0010000000000000102 /* WindowControlsLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6200C0010000000000000101 /* WindowControlsLayoutTests.swift */; };
 		60106010000000000000DA12 /* HoverMovementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60106010000000000000DA11 /* HoverMovementTests.swift */; };
 		5EA8E110000000000000F202 /* SchedulingPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EA8E110000000000000F201 /* SchedulingPolicy.swift */; };
 		5EA8E110000000000000F203 /* SchedulingPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EA8E110000000000000F201 /* SchedulingPolicy.swift */; };
@@ -575,6 +578,9 @@
 		5EA8E110000000000000DA01 /* DragAndDropResolver.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = DragAndDropResolver.swift; sourceTree = "<group>"; };
 		60106010000000000000DA01 /* HoverMovement.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HoverMovement.swift; sourceTree = "<group>"; };
 		5EA8E110000000000000DA11 /* DragAndDropResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DragAndDropResolverTests.swift; sourceTree = "<group>"; };
+		6200C0010000000000000001 /* WindowControlsLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowControlsLayout.swift; sourceTree = "<group>"; };
+		6200C0010000000000000101 /* WindowControlsLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowControlsLayoutTests.swift; sourceTree = "<group>"; };
+		6200C0010000000000000201 /* WindowControlsLayoutSpecs.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = WindowControlsLayoutSpecs.md; sourceTree = "<group>"; };
 		60106010000000000000DA11 /* HoverMovementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HoverMovementTests.swift; sourceTree = "<group>"; };
 		5EA8E110000000000000F201 /* SchedulingPolicy.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = SchedulingPolicy.swift; sourceTree = "<group>"; };
 		5EA8E110000000000000F211 /* SchedulingPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulingPolicyTests.swift; sourceTree = "<group>"; };
@@ -1769,6 +1775,9 @@
 				5E7115000000000000000201 /* TilePoolSpecs.md */,
 				5E7115000000000000000101 /* TilePoolTests.swift */,
 				D04BAFC0A1B2C3D4E5F60001 /* TileOverView.swift */,
+				6200C0010000000000000001 /* WindowControlsLayout.swift */,
+				6200C0010000000000000201 /* WindowControlsLayoutSpecs.md */,
+				6200C0010000000000000101 /* WindowControlsLayoutTests.swift */,
 				D04BAFC2A1B2C3D4E5F60003 /* TileUnderLayer.swift */,
 				5EA8E110000000000000DA01 /* DragAndDropResolver.swift */,
 				5EA8E110000000000000DA11 /* DragAndDropResolverTests.swift */,
@@ -2275,6 +2284,8 @@
 				5EA8E110000000000000DA03 /* DragAndDropResolver.swift in Sources */,
 				60106010000000000000DA03 /* HoverMovement.swift in Sources */,
 				5EA8E110000000000000DA12 /* DragAndDropResolverTests.swift in Sources */,
+				6200C0010000000000000003 /* WindowControlsLayout.swift in Sources */,
+				6200C0010000000000000102 /* WindowControlsLayoutTests.swift in Sources */,
 				60106010000000000000DA12 /* HoverMovementTests.swift in Sources */,
 				5F4753072CEE5A2E002C6C5E /* AppearanceTestable.swift in Sources */,
 				BF0C8B787C76D9B961CC2F45 /* KeyboardEventsTests.swift in Sources */,
@@ -2523,6 +2534,7 @@
 				5EA8E110000000000000DA02 /* DragAndDropResolver.swift in Sources */,
 				60106010000000000000DA02 /* HoverMovement.swift in Sources */,
 				D04BAFC1A1B2C3D4E5F60002 /* TileOverView.swift in Sources */,
+				6200C0010000000000000002 /* WindowControlsLayout.swift in Sources */,
 				D04BAFC3A1B2C3D4E5F60004 /* TileUnderLayer.swift in Sources */,
 				5F21C9E42C6E94700091F72F /* CustomizeStyleSheet.swift in Sources */,
 				D04BA1621718FF26F8D5E75D /* CustomRecorderControl.swift in Sources */,
