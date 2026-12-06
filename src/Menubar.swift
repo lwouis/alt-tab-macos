@@ -19,14 +19,11 @@ class Menubar {
         })
 
     @discardableResult
-    static func addMenuItem(_ title: String, _ action: Selector, _ keyEquivalent: String, _ symbolName: String?, _ color: NSColor? = nil, _ target: AnyObject? = nil) -> NSMenuItem {
+    private static func addMenuItem(_ title: String, _ action: Selector, _ keyEquivalent: String, _ target: AnyObject) -> NSMenuItem {
         let item = menu.addItem(withTitle: title, action: action, keyEquivalent: keyEquivalent)
         item.target = target
-        if #available(macOS 26.0, *), let symbolName {
-            item.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
-            if let color {
-                item.image = item.image?.withSymbolConfiguration(.init(paletteColors: [color]))
-            }
+        if #available(macOS 27.0, *) {
+            item.preferredImageVisibility = .hidden
         }
         return item
     }
@@ -41,22 +38,22 @@ class Menubar {
         permissionCalloutMenuItem.view = callout
         let calloutSeparator = NSMenuItem.separator()
         permissionCalloutMenuItems = [permissionCalloutMenuItem, calloutSeparator]
-        addMenuItem(NSLocalizedString("Show", comment: "Menubar option"), #selector(App.showUiFromShortcut0), "", "eye", nil, App.self)
+        addMenuItem(NSLocalizedString("Show", comment: "Menubar option"), #selector(App.showUiFromShortcut0), "", App.self)
         menu.addItem(NSMenuItem.separator())
-        addMenuItem(NSLocalizedString("Settings…", comment: "Menubar option"), #selector(App.showSettingsWindow), ",", "gear", nil, App.self)
-        addMenuItem(NSLocalizedString("Check for updates…", comment: "Menubar option"), #selector(App.checkForUpdatesNow), "", "checkmark.arrow.trianglehead.clockwise", nil, App.self)
-        addMenuItem(NSLocalizedString("Check permissions…", comment: "Menubar option"), #selector(App.checkPermissions), "", "hand.raised", nil, App.self)
+        addMenuItem(NSLocalizedString("Settings…", comment: "Menubar option"), #selector(App.showSettingsWindow), ",", App.self)
+        addMenuItem(NSLocalizedString("Check for updates…", comment: "Menubar option"), #selector(App.checkForUpdatesNow), "", App.self)
+        addMenuItem(NSLocalizedString("Check permissions…", comment: "Menubar option"), #selector(App.checkPermissions), "", App.self)
         menu.addItem(NSMenuItem.separator())
-        addMenuItem(String(format: NSLocalizedString("About %@", comment: "Menubar option. %@ is AltTab"), App.name), #selector(App.showAboutWindow), "", "info.circle", nil, App.self)
-        addMenuItem(NSLocalizedString("Debug Logs", comment: "Menubar option"), #selector(App.showDebugLogsWindow), "", "doc.text", nil, App.self)
-        addMenuItem(NSLocalizedString("Send feedback", comment: "Menubar option") + "…", #selector(App.showFeedbackPanel), "", "text.bubble", nil, App.self)
-        upgradeToProMenuItem = addMenuItem(NSLocalizedString("Get Pro", comment: "Menubar option"), App.upgradeToProAction, "", "star.fill", nil, App.self)
+        addMenuItem(String(format: NSLocalizedString("About %@", comment: "Menubar option. %@ is AltTab"), App.name), #selector(presentApplicationInfo), "", self)
+        addMenuItem(NSLocalizedString("Debug Logs", comment: "Menubar option"), #selector(App.showDebugLogsWindow), "", App.self)
+        addMenuItem(NSLocalizedString("Send feedback", comment: "Menubar option") + "…", #selector(App.showFeedbackPanel), "", App.self)
+        upgradeToProMenuItem = addMenuItem(NSLocalizedString("Get Pro", comment: "Menubar option"), App.upgradeToProAction, "", App.self)
         upgradeToProMenuItem.view = UpgradeMenuItemView()
-        myAccountMenuItem = addMenuItem(NSLocalizedString("My Account", comment: ""), App.openAccountAction, "", "person.crop.circle", nil, App.self)
-        supportProjectMenuItem = addMenuItem(NSLocalizedString("Support this project", comment: "Menubar option"), App.supportProjectAction, "", "heart.fill", .red, App.self)
+        myAccountMenuItem = addMenuItem(NSLocalizedString("My Account", comment: ""), App.openAccountAction, "", App.self)
+        supportProjectMenuItem = addMenuItem(NSLocalizedString("Support this project", comment: "Menubar option"), App.supportProjectAction, "", App.self)
         refreshLicenseMenuItems()
         menu.addItem(NSMenuItem.separator())
-        addMenuItem(String(format: NSLocalizedString("Quit %@", comment: "%@ is AltTab"), App.name), #selector(NSApplication.terminate(_:)), "q", nil) // "xmark.rectangle" is not necessary; macos automatically recognizes Quit
+        addMenuItem(String(format: NSLocalizedString("Quit %@", comment: "%@ is AltTab"), App.name), #selector(quit(_:)), "q", self)
         isInitialized = true
         // Apply icon prefs eagerly here, while the status item is still being added to the
         // menubar. Doing it later (from PreferencesEvents.initialize) sets `button.image` after
@@ -66,6 +63,15 @@ class Menubar {
         #if DEBUG
         installQAMenuMiddleClickMonitor()
         #endif
+    }
+
+    // Tahoe infers symbols for About and Quit from their action selectors.
+    @objc private static func presentApplicationInfo() {
+        App.showAboutWindow()
+    }
+
+    @objc private static func quit(_ sender: NSMenuItem) {
+        App.shared.terminate(sender)
     }
 
     #if DEBUG
@@ -271,6 +277,7 @@ class UpgradeMenuItemView: NSView {
     /// rounded highlight rect AppKit draws on hover for the other menu rows; values live in
     /// `NSEdgeInsets` so the constraint code below stays free of inline pixel literals.
     private static let backdropInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
+    private static let labelInsets = NSEdgeInsets(top: 3, left: 16, bottom: 3, right: 14)
 
     private let label = NSTextField(labelWithString: "")
     /// Auto-layout host for the gradient. Constrained to the row edges with `backdropInsets`,
@@ -299,26 +306,11 @@ class UpgradeMenuItemView: NSView {
         label.alignment = .left
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)
         addSubview(label)
-        let icon = NSImageView()
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.image = NSImage.fromSymbol(.starFill, pointSize: 11)
-        icon.contentTintColor = .white
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
-        addSubview(icon)
-        // match standard NSMenuItem icon+text positioning. Our font-rendered icons are tight
-        // ink-bounds (no typographic padding around the glyph), so we centre the icon view
-        // inside the same column AppKit reserves for sibling-row icons rather than leading-
-        // align it — otherwise the glyph appears shifted ~3pt left of the other icons.
         NSLayoutConstraint.activate([
-            icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 25),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 39),
-        ])
-        NSLayoutConstraint.activate([
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.labelInsets.left),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Self.labelInsets.right),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: Self.labelInsets.top),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.labelInsets.bottom),
 
             backdrop.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.backdropInsets.left),
             backdrop.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.backdropInsets.right),
@@ -333,7 +325,8 @@ class UpgradeMenuItemView: NSView {
 
     override var intrinsicContentSize: NSSize {
         let labelSize = label.intrinsicContentSize
-        return NSSize(width: ceil(labelSize.width) + 53, height: ceil(labelSize.height) + 6)
+        return NSSize(width: ceil(labelSize.width) + Self.labelInsets.left + Self.labelInsets.right,
+                      height: ceil(labelSize.height) + Self.labelInsets.top + Self.labelInsets.bottom)
     }
 
     override func layout() {

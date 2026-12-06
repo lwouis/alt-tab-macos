@@ -1,5 +1,7 @@
 # Status-item lifetime
 
+The open menu shows text-only commands on every supported macOS version, including About, Quit and Get Pro.
+
 AltTab's hidden-icon preference means no status item exists. A hidden launch must not create
 one, even temporarily. Hiding an existing icon invalidates its visibility observation, detaches
 the badge layer, calls `NSStatusBar.removeStatusItem`, and clears the owned reference. Merely
