@@ -1,5 +1,7 @@
 # Status-item lifetime
 
+The filled rabbit is the first choice in Settings and the default when no icon choice is saved.
+Saved selections use the same icon identifiers regardless of their position in Settings.
 The open menu shows text-only commands on every supported macOS version, including About, Quit and Get Pro.
 
 AltTab's hidden-icon preference means no status item exists. A hidden launch must not create

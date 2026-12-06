@@ -32,7 +32,7 @@ class Preferences {
             "fadeOutAnimation": "false",
             "previewFadeInAnimation": "true",
             "startAtLogin": "true",
-            "menubarIcon": MenubarIconPreference.outlined.indexAsString,
+            "menubarIcon": MenubarIconPreference.defaultIcon.indexAsString,
             "menubarIconShown": "true",
             "language": LanguagePreference.systemDefault.indexAsString,
             "exceptions": defaultExceptions(),

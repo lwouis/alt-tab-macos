@@ -12,7 +12,7 @@ class GeneralTab {
     static func initTab() -> NSView {
         let startAtLogin = TableGroupView.Row(leftTitle: NSLocalizedString("Start at login", comment: ""),
             rightViews: [LabelAndControl.makeSwitch("startAtLogin")])
-        menubarIconDropdown = LabelAndControl.makeDropdown("menubarIcon", MenubarIconPreference.allCases)
+        menubarIconDropdown = makeMenubarIconDropdown()
         menuIconShownToggle = LabelAndControl.makeSwitch("menubarIconShown")
         let menubarIcon = TableGroupView.Row(leftTitle: NSLocalizedString("Menubar icon", comment: ""),
             rightViews: [
@@ -27,16 +27,6 @@ class GeneralTab {
         crashPolicyDropdown = LabelAndControl.makeDropdown("crashPolicy", CrashPolicyPreference.allCases)
         let crashPolicy = TableGroupView.Row(leftTitle: NSLocalizedString("Crash reports policy", comment: ""),
             rightViews: [crashPolicyDropdown!])
-        for i in 0..<MenubarIconPreference.allCases.count {
-            let image = NSImage.initCopy("menubar-\(i)")
-            image.isTemplate = MenubarIconPreference.allCases[i].isTemplate
-            image.size = NSSize(width: 22, height: 22)
-            menubarIconDropdown!.item(at: i)!.image = image
-        }
-        let cell = menubarIconDropdown!.cell! as! NSPopUpButtonCell
-        cell.bezelStyle = .regularSquare
-        cell.arrowPosition = .arrowAtBottom
-        cell.imagePosition = .imageOnly
         let captureWindowsInBackground = TableGroupView.Row(leftTitle: NSLocalizedString("Capture windows in the background", comment: ""),
             subTitle: NSLocalizedString("When disabled, avoids the macOS purple screen-recording indicator, and avoids flickers when playing DRM video. Thumbnails will be less up-to-date.", comment: ""),
             rightViews: [LabelAndControl.makeSwitch("captureWindowsInBackground")])
@@ -66,6 +56,31 @@ class GeneralTab {
         return view
     }
 
+    private static func makeMenubarIconDropdown() -> NSPopUpButton {
+        let dropdown = PopupButtonLikeSystemSettings()
+        dropdown.identifier = NSUserInterfaceItemIdentifier("menubarIcon")
+        for icon in MenubarIconPreference.displayOrder {
+            dropdown.addItem(withTitle: icon.localizedString)
+            let item = dropdown.lastItem!
+            item.tag = icon.index
+            let image = NSImage.initCopy("menubar-\(item.tag)")
+            image.isTemplate = icon.isTemplate
+            image.size = NSSize(width: 22, height: 22)
+            item.image = image
+        }
+        let cell = dropdown.cell! as! NSPopUpButtonCell
+        cell.bezelStyle = .regularSquare
+        cell.arrowPosition = .arrowAtBottom
+        cell.imagePosition = .imageOnly
+        dropdown.selectItem(withTag: Preferences.menubarIcon.index)
+        dropdown.onAction = { control in
+            guard let item = (control as? NSPopUpButton)?.selectedItem, item.tag != Preferences.menubarIcon.index else { return }
+            Preferences.set("menubarIcon", String(item.tag))
+        }
+        SettingsSearchIndex.registerTarget(SettingsWindow.highlightTarget(dropdown))
+        return dropdown
+    }
+
     static func cleanup() {
         menubarIconDropdown = nil
         menuIconShownToggle = nil
@@ -74,7 +89,7 @@ class GeneralTab {
     }
 
     static func refreshControlsFromPreferences() {
-        menubarIconDropdown?.selectItem(at: CachedUserDefaults.intFromMacroPref("menubarIcon", MenubarIconPreference.allCases))
+        menubarIconDropdown?.selectItem(withTag: Preferences.menubarIcon.index)
         menubarIconDropdown?.isEnabled = Preferences.menubarIconShown
         updatesPolicyDropdown?.selectItem(at: CachedUserDefaults.intFromMacroPref("updatePolicy", UpdatePolicyPreference.allCases))
         crashPolicyDropdown?.selectItem(at: CachedUserDefaults.intFromMacroPref("crashPolicy", CrashPolicyPreference.allCases))

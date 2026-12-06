@@ -1,11 +1,14 @@
 enum MenubarIconPreference: CaseIterable, MacroPreference {
-    // Persisted indices and menubar-N.pdf assets share this order; preserve it across icon redesigns.
+    // Persisted indices and menubar-N.pdf assets share the case order. Settings uses displayOrder.
     case outlined
     case filled
     case colored
     case legacyOutlined
     case legacyFilled
     case legacyColored
+
+    static let defaultIcon = Self.filled
+    static let displayOrder = [defaultIcon] + allCases.filter { $0 != defaultIcon }
 
     var isTemplate: Bool { self != .colored && self != .legacyColored }
 
