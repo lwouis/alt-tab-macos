@@ -936,6 +936,12 @@ class Applications {
         while true {
             switch app.inactiveTabScans.next(nowMs: CACurrentMediaTime() * 1000) {
                 case .idle: return
+                case .awaitBar(let token):
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(InactiveTabScanPolicy.probeRecoveryMs)) { [weak app] in
+                        guard let app, app.inactiveTabScans.resumeAfterBarTimeout(token) else { return }
+                        drainInactiveTabScans(app)
+                    }
+                    return
                 case .wait(let seconds):
                     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak app] in
                         if let app { drainInactiveTabScans(app) }
@@ -946,9 +952,10 @@ class Applications {
                           !window.untrackedTabTitles.isEmpty, window.tabGroupObservation != .standalone else { continue }
                     // Snapshot when the request actually runs. A throttled tail may be three seconds old.
                     let situation = InactiveTabScanHistory.Situation(window.untrackedTabTitles, Windows.appWindowSetVersion[app.pid] ?? 0)
-                    guard let slice = window.inactiveTabScan.history.next(for: situation, availableMs: budgetMs, lowestKnownId:
+                    guard let slice = window.inactiveTabScan.history.next(for: situation, availableMs: budgetMs,
+                        tabGroup: window.tabGroupObservation.token, probeNearBar: app.inactiveTabScans.isFinder, lowestKnownId:
                         Windows.list.lazy.filter { $0.application === app }.compactMap { $0.axUiElement?.id() }.min()) else { continue }
-                    scanInactiveTabs(app, requesterWid, window, situation, slice.start, slice.budgetMs)
+                    scanInactiveTabs(app, requesterWid, window, situation, slice)
                     return
             }
         }
@@ -967,9 +974,13 @@ class Applications {
     }
 
     private static func scanInactiveTabs(_ app: Application, _ requesterWid: CGWindowID, _ window: Window,
-                                         _ situation: InactiveTabScanHistory.Situation, _ start: AXUIElementID, _ budgetMs: Double) {
+                                         _ situation: InactiveTabScanHistory.Situation, _ slice: InactiveTabScanHistory.Slice) {
         let pid = app.pid
-        let tracked = Set(Windows.byWindowId.keys)
+        let start = slice.start
+        let budgetMs = slice.budgetMs
+        let tabGroup = window.tabGroupObservation.token
+        let batchMatches = app.inactiveTabScans.isFinder
+        let tracked = app.inactiveTabScans.trackedIncludingStaged(Set(Windows.byWindowId.keys))
         let cached = WindowSurfaceInventory.visibleSurfaces(pid: pid).map { rows in
             tabFrames(rows, pid, requesterWid, WindowSurfaceInventory.raw(requesterWid))
         }
@@ -981,22 +992,44 @@ class Applications {
                 return tabFrames(rows, pid, requesterWid, rows.first { $0.wid == requesterWid })
             }()
             Logger.debug { "inactive-tab scan pid:\(pid) from=\(start) requester=#\(requesterWid)@\(String(describing: frames.requester?.origin)) others=\(frames.others.map { "#\($0.wid)@\($0.frame.origin)" })" }
+            var matches = [(AXUIElement, WsRawWindow)]()
             let result = AXUIElement.discoverInactiveTabs(pid, excluding: tracked, titles: situation.titles, from: start,
-                                                          budgetMs: budgetMs - timer.elapsedMilliseconds) { wid, element, title in
-                guard let raw = WindowServerQuery.query([wid]).first, raw.pid == pid, !WsWindowState.isVisible(raw),
+                                                          preferred: slice.preferred, budgetMs: budgetMs - timer.elapsedMilliseconds) { raw, element, title in
+                let wid = raw.wid
+                guard raw.pid == pid, !WsWindowState.isVisible(raw),
                       BruteForceWindowMatch.isPlausibleInactiveTab(candidateWid: wid, candidate: raw.bounds,
                           requester: frames.requester, otherWindowsOfApp: frames.others) else { return false }
                 Logger.debug { "discovered inactive tab via brute-force: wid:\(wid) '\(title)' at \(raw.bounds.origin) for #\(requesterWid)" }
-                addDiscoveredWindow(element, raw, app, adoptedAsInactiveTab: true)
+                matches.append((element, raw))
                 return true
             }
             let elapsed = timer.elapsedMilliseconds
+            // Acquiring attributes and reading the tab bar compete with ongoing probes in Finder.
+            if !batchMatches {
+                for (element, raw) in matches { addDiscoveredWindow(element, raw, app, adoptedAsInactiveTab: true) }
+            }
             if result.adopted == 0 {
                 Logger.debug { "inactive-tab scan for #\(requesterWid) found nothing in ids \(start)..<\(result.nextId) in \(Int(elapsed))ms" }
             }
-            DispatchQueue.main.async {
+            let staged = batchMatches ? matches : []
+            DispatchQueue.main.async { [weak app] in
+                guard let app else { return }
                 app.inactiveTabScans.spent(elapsed)
-                window?.inactiveTabScan.history.record(situation, adopted: result.adopted, sweptTo: result.nextId, budgetMs: budgetMs)
+                for (element, raw) in staged {
+                    app.inactiveTabScans.stage(raw.wid) { [weak app] in
+                        if let app { addDiscoveredWindow(element, raw, app, adoptedAsInactiveTab: true) }
+                    }
+                }
+                window?.inactiveTabScan.history.record(situation, adopted: result.adopted, sweptTo: result.nextId,
+                    budgetMs: budgetMs, fallbackAfterMiss: slice.resumeAfterMiss, tabGroup: tabGroup)
+                if slice.resumeAfterMiss != nil && result.adopted < situation.titles.count {
+                    app.inactiveTabScans.retryAfterProbes(requesterWid)
+                }
+                if !staged.isEmpty {
+                    for other in frames.others where other.frame == frames.requester && Windows.byWindowId[other.wid]?.tabGroupObservation.titles == nil {
+                        app.inactiveTabScans.expectBar(other.wid)
+                    }
+                }
                 drainInactiveTabScans(app)
             }
         }

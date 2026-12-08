@@ -12,7 +12,7 @@ class Application: NSObject {
     var state: ApplicationState
     var runningApplication: NSRunningApplication
     var axUiElement: AXUIElement?
-    var inactiveTabScans = InactiveTabScanQueue()
+    var inactiveTabScans: InactiveTabScanQueue
     var bundleURL: URL?
     var executableURL: URL?
     var icon: CGImage?
@@ -91,6 +91,7 @@ class Application: NSObject {
             bundleIdentifier: runningApplication.bundleIdentifier,
             localizedName: runningApplication.localizedName,
             isHidden: runningApplication.isHidden)
+        inactiveTabScans = InactiveTabScanQueue(bundleIdentifier: state.bundleIdentifier, registeredAtMs: CACurrentMediaTime() * 1000)
         activationPolicy = runningApplication.activationPolicy
         isTerminated = runningApplication.isTerminated
         bundleURL = runningApplication.bundleURL

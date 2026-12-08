@@ -17,6 +17,8 @@ testable without real clocks or queues (same pattern as `SelectionResolver` / `A
 - **`InactiveTabScanPolicy`** limits searches for tabs that the native tab bar names and AltTab has yet
   to track. Each requesting window has its own cursor and retry history. Windows of the same app
   share at most 250 ms of traversal every three seconds, including the first searches after launch.
+  Only Finder reserves its first second for ordinary windows and notifications. Other apps can scan immediately.
+  Requests for missing tabs during that time share a single deferred scan queue.
   A short search leaves its unused time available to the next window immediately.
 
 ## Test scenarios
@@ -77,6 +79,49 @@ trigger. Measured live (2026-07-30): 82 tab reads named untracked tabs and the s
 NOTHING, against 57 adoptions in a run whose first attempt happened to land. So the outcome is what gets
 recorded, and a situation gets a small budget instead of exactly one shot.
 
+- **testFinderRecoversOneBusyTabWithoutLosingDistantTabs** — an inactive tab can be busy on
+  either side of another match. Recover the missed ID and keep advancing far enough to find
+  a distant sibling. QA C-03 refuses one attributes read on a known inactive Finder tab and
+  requires the user to be able to select it in the first two seconds of the same shortcut.
+- **testBusyTabReadStopsAtOneRetryOrAtTheDeadline** — retry only a busy reply, once, within
+  the current slice. If the deadline intervenes, leave the ID for the next slice. Dead elements
+  and unsupported attributes get no retry.
+- **testReplacementBarDoesNotInheritAnExhaustedSearch** — a replacement bar starts with
+  its own budget and cursor even when the titles and window inventory have stayed the same.
+- **testBroadTabScanResumesAfterAdoptionChangesTheMissingTitlesAndWindowSet** — broad scans and
+  short probes both keep their position after a partial match on the same bar. New titles reset it.
+- **testFinderHintsLeaveTheWholeSearchAvailableAfterAMiss** and
+  **testFinderHintsShareTheDeadlineAndNeverSkipUnvisitedIds** — the initial near-bar probe
+  first tries three IDs observed in Finder. A hint changes only search order. It costs time
+  from the same slice and cannot advance the sequential cursor. C-17 exercises three bars
+  with the same four titles and checks that every tab appears on the first summon.
+- **testFinderValidatesSameNamedHintsInOneSnapshotEvenIfTheReplyIsLate** — check the
+  hinted windows together before falling back to sequential search. Start no query past
+  the deadline. A late reply still validates every returned row, ignoring absent and
+  ineligible windows and consuming at most one pending title per verified window.
+- **testColdTabGroupSharesItsBudgetAndFallsBackToTheWholeRegion** — a newly observed Finder tab
+  group can spend up to one third of the shared slice looking near its own tab bar. Other
+  windows keep their place. A miss resumes the broad search. A partial match
+  continues in the region that supplied a tab. C-14 through C-16 exercise both paths at launch.
+- **testFinderPublishesMatchesAfterAllPendingBarsHaveProbed** — overlapping Finder windows
+  may have the same tab titles (C-17). Reserve discovered window IDs immediately. Start
+  reading their attributes together when pending windows finish or the shared slice ends.
+- **testLateFinderBarWakesItsTwinAndCannotPublishTheNextBatch** — an overlapping visible
+  window can report its bar after the other windows. Keep the matches reserved until its
+  request arrives or 350 ms elapse, once per batch. A stale timeout cannot start a scan
+  or release a later batch. No wait is added to an exhausted budget.
+- **testFinderPartialProbesShareOneRecoveryAfterFreshBars** — pending bars get a first turn
+  before incomplete probes share a 350 ms recovery for window discovery. Repeated requests
+  do not duplicate retries or replenish the shared budget.
+- **testColdTabProbeContinuesAfterAdoptionChangesTheMissingTitlesAndWindowSet** — accepting a
+  tab can change both the missing-title list and the window-set version. Keep the partial
+  probe's cursor when the same tab bar still names a subset of the original missing tabs.
+- **testPartialFinderProbeRecoversSameNamedTabBeforeTheProbeStart** — a local match can leave
+  an older tab below the initial probe. Continue near the bar without repeating the hints,
+  using at most a third of the shared budget per local slice. The first local miss queues a
+  broad search from the original start, using only the remaining time.
+- **testPartialScanRequiresTheSameTabBarEvenBeforeTheWindowListChanges** — a replacement or unknown
+  tab bar starts a fresh search even if the previous adoption has not yet changed the list or titles.
 - **testFruitlessScansRetryUntilThreeFullSlices** — one window can retry a miss and stops after spending
   three slice budgets on the same titles and window set. New titles or a change to the window set
   open a fresh allowance.

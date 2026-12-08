@@ -587,17 +587,6 @@ class App: AppCenterApplication {
         SleepWakeEvents.observe()
         NativeAppWindows.source.start()
         Applications.initialDiscovery()
-        // The one initial window inventory; later ones ride events + switcher shows. It belongs here, not in
-        // the WindowServer tap: the tap is installed before the permission gate, and this needs `Spaces.refresh`
-        // to have run (the sweep bails on an empty Space list). Deferred a beat so it doesn't compete with the
-        // rest of launch.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            // The seed is NOT fired on the next line any more. This refresh is asynchronous: measured
-            // 2026-08-25, its windows land ~280ms later, so a seed here ranked an empty model and the
-            // first-summon call was left doing the whole job, after that summon had already drawn.
-            // `Windows.reseedZOrderDuringStartup` re-makes the guess as the windows actually arrive.
-            Applications.manuallyRefreshAllWindows()
-        }
         KeyboardEvents.addEventHandlers()
         guard !StartupRecovery.isRecovering else { return }
         // Evaluate the "ignore shortcuts" exception for whatever app is already frontmost at launch (#5842):
@@ -657,6 +646,8 @@ class App: AppCenterApplication {
         if QaLifecycle.enabled { QaLifecycle.finishedLaunching = true; QaLifecycle.launchCount += 1 }
         #endif
         StartupRecovery.becameReady()
+        // Start discovery after this launch turn so it can fill the first switcher frame.
+        DispatchQueue.main.async { Applications.manuallyRefreshAllWindows() }
         Logger.info { "Finished launching AltTab" }
     }
 }
