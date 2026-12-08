@@ -106,6 +106,11 @@ class CliServer {
         if rawValue == "--qa-state" {
             return qaState()
         }
+        if rawValue == "--qa-repeat-selection" {
+            let selected = SwitcherSession.current.flatMap { $0.gridIsPresented ? $0.selectedIndex : nil }
+            let walkable = selected.map { Windows.list.dropFirst($0 + 1).filter(Windows.shouldDisplay).count } ?? 0
+            return QaRepeatSelection(selectedIndex: selected, walkable: walkable)
+        }
         if let reply = QaLifecycle.command(rawValue) { return reply }
         if rawValue.hasPrefix("--qa-defer-repaints=") {
             let ms = Int(rawValue.dropFirst("--qa-defer-repaints=".count)) ?? 0
@@ -304,6 +309,11 @@ class CliServer {
             layout: renderedLayout(),
             tracking: TrackingTelemetryRecorder.state.summary(),
             pendingWork: AXCallScheduler.shared.pendingCallCount + CGSCallScheduler.pendingCallCount)
+    }
+
+    private struct QaRepeatSelection: Codable {
+        let selectedIndex: Int?
+        let walkable: Int
     }
 
     private static func windowControlsWid() -> CGWindowID? {
@@ -595,7 +605,7 @@ class CliClient {
                 return args[1]
             }
             #if DEBUG
-            if args[1] == "--qa-state" || args[1] == "--qa-telemetry" || args[1].hasPrefix("--qa-mark=") {
+            if args[1] == "--qa-state" || args[1] == "--qa-repeat-selection" || args[1] == "--qa-telemetry" || args[1].hasPrefix("--qa-mark=") {
                 return args[1]
             }
             #endif

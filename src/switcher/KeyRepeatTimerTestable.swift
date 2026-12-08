@@ -12,8 +12,7 @@ enum KeyRepeatTimerTestable {
     /// between repeats") cannot turn the late-tick rule into "refuse every tick".
     static let minimumLateBudget: TimeInterval = 0.02
 
-    /// How late a tick may reach the main thread and still count. One repeat interval: past that, the tick
-    /// the timer fired next has already superseded it.
+    /// A physical key sample expires after one repeat interval on the main queue.
     static func lateBudget(_ repeatRate: TimeInterval) -> TimeInterval {
         max(repeatRate, minimumLateBudget)
     }
@@ -44,17 +43,12 @@ enum KeyRepeatTimerTestable {
     /// paints after the order-front call returns, which is exactly why the visible signal stays above it rather
     /// than replacing it.
     ///
-    /// **`firedAt` is when the timer fired; `now` is when the main thread got to it.** The two differ whenever
-    /// the main thread is busy, and a tick that waited is not evidence that the key is still held: the key-up
-    /// that would have stopped the timer is an event source, and the run loop drains the whole main dispatch
-    /// queue before it reads the next event, so a backlog of ticks is always applied BEFORE the release that
-    /// cancels them. That is what walked the selection ~8 tiles on the first summon after a few idle minutes
-    /// (#5977): a stall after the panel was ordered front, with the grace measured from the show, made every
-    /// queued tick eligible at once.
-    static func shouldApplyArtificialRepeat(now: TimeInterval, firedAt: TimeInterval, armedAt: TimeInterval,
+    /// `sampledAt` follows the physical key read on the timer queue. A slow read can yield a fresh answer.
+    /// A sample that then waits too long behind main-thread work cannot stand for a key still held (#5977).
+    static func shouldApplyArtificialRepeat(now: TimeInterval, sampledAt: TimeInterval, armedAt: TimeInterval,
                                             panelBecameVisibleAt: TimeInterval?, panelShownAt: TimeInterval?,
                                             initialDelay: TimeInterval, repeatRate: TimeInterval) -> Bool {
-        if now - firedAt >= lateBudget(repeatRate) { return false }
+        if now - sampledAt >= lateBudget(repeatRate) { return false }
         if let anchor = panelBecameVisibleAt ?? panelShownAt {
             return now - anchor >= initialDelay
         }

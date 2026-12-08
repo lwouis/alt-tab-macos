@@ -71,9 +71,11 @@ swallowed backlogs shorter than ~1.4s.
 
 ## The rule (tested)
 
-Inputs are `systemUptime` timestamps. `firedAt` is when the timer fired, `now` when the main thread got to it.
+Inputs are `systemUptime` timestamps. `sampledAt` is taken after the timer queue reads physical key state.
+`now` is when the main thread evaluates that sample. The WindowServer read blocked main for 159 ms in F-06,
+so the timer reads it off main. Samples from a stopped or replaced timer are discarded.
 
-1. **the tick is late** — `now - firedAt >= max(repeatRate, 20ms)` → refuse, whatever the anchors say.
+1. **the tick is late** — `now - sampledAt >= max(repeatRate, 20ms)` → refuse, whatever the anchors say.
 2. **an anchor is known** (`panelBecameVisibleAt ?? panelShownAt`) → apply iff `now - anchor >= initialDelay`.
    The WindowServer's visible timestamp wins when present, being the true pixels-on-screen moment; the show
    timestamp is the guaranteed stand-in.
@@ -135,6 +137,9 @@ Mirrors `KeyRepeatTimerTests.swift` 1:1.
 
 ### E. Complete gestures with controlled physical input
 
+- With Tab and Option held, a 159 ms physical key read on the first scheduled tick still advances
+  the selection. The following tick advances again while both keys remain down.
+- A key-up sample from a replaced timer cannot stop a new hold of the same shortcut.
 - If Tab and Option are physically up and both release notifications are missing, the scheduled tick
   stops cycling and focuses the selected target once. A later modifier notification preserves that result.
 - If Tab is up but Option still reads as held, recheck the hold two seconds later even when neither

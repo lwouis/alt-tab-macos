@@ -251,10 +251,14 @@ extension KeyRepeatTimer {
     }
 
     enum CGEventSource {
+        static var lastReadWasOnMain: Bool?
         static var physicalTabDown = false
+        static var readDelay: TimeInterval = 0
 
         static func keyState(_ source: CGEventSourceStateID, key: CGKeyCode) -> Bool {
-            physicalTabDown
+            lastReadWasOnMain = Thread.isMainThread
+            ProcessInfo.processInfo.systemUptime += readDelay
+            return physicalTabDown
         }
     }
 

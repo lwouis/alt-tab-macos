@@ -6,6 +6,7 @@ class KeyRepeatTimer {
     static var timer = DispatchSource.makeTimerSource(queue: BackgroundWork.repeatingKeyQueue.strongUnderlyingQueue)
     static var timerIsSuspended = true
     static var currentTimerShortcutName: String?
+    private static var armGeneration: UInt64 = 0
     /// `systemUptime` when the current timer was armed, and its initial-delay — captured so `handleEvent` can
     /// gate each artificial repeat on how long the panel has actually been VISIBLE
     /// (`KeyRepeatTimerTestable.shouldApplyArtificialRepeat`), rather than blindly firing at the timer's
@@ -59,9 +60,16 @@ class KeyRepeatTimer {
         armedAt = ProcessInfo.processInfo.systemUptime
         currentInitialDelay = initialDelay
         currentRepeatRate = repeatRate
+        armGeneration &+= 1
+        let generation = armGeneration
+        let keyCode = atShortcut.shortcut.keyCode == .none ? nil : CGKeyCode(atShortcut.shortcut.carbonKeyCode)
         Logger.debug { "\(atShortcut.id) repeatRate:\(repeatRate)s initialDelay:\(initialDelay)s" }
         scheduleTick(initialDelay)
-        timer.setEventHandler { handleEvent(atShortcut, block) }
+        timer.setEventHandler {
+            // This WindowServer read blocked main for 159ms in F-06.
+            let keyIsDown = keyCode.map { CGEventSource.keyState(.hidSystemState, key: $0) }
+            handleEvent(atShortcut, generation, keyIsDown, block)
+        }
         timer.resume()
         timerIsSuspended = false
     }
@@ -78,12 +86,13 @@ class KeyRepeatTimer {
         timer.schedule(deadline: .now() + delay, leeway: .milliseconds(Int(currentRepeatRate * 1000 / 10)))
     }
 
-    private static func handleEvent(_ atShortcut: ATShortcut, _ block: @escaping () -> Void) {
-        let firedAt = ProcessInfo.processInfo.systemUptime
+    private static func handleEvent(_ atShortcut: ATShortcut, _ generation: UInt64, _ keyIsDown: Bool?, _ block: @escaping () -> Void) {
+        let sampledAt = ProcessInfo.processInfo.systemUptime
         DispatchQueue.main.async {
+            guard !timerIsSuspended, armGeneration == generation else { return }
             let holdReleased = atShortcut.scope == .global && holdModifierIsReleased()
             if KeyRepeatTimerTestable.shouldStop(shortcutIsUp: atShortcut.state == .up,
-                keyIsPhysicallyDown: keyIsPhysicallyDown(atShortcut),
+                keyIsPhysicallyDown: keyIsDown,
                 holdModifierIsReleased: holdReleased) {
                 stopTimerForRepeatingKey(atShortcut.id)
                 if holdReleased {
@@ -95,7 +104,7 @@ class KeyRepeatTimer {
                 return
             }
             let now = ProcessInfo.processInfo.systemUptime
-            if KeyRepeatTimerTestable.shouldApplyArtificialRepeat(now: now, firedAt: firedAt,
+            if KeyRepeatTimerTestable.shouldApplyArtificialRepeat(now: now, sampledAt: sampledAt,
                 armedAt: armedAt, panelBecameVisibleAt: SwitcherSession.current?.panelBecameVisibleAt,
                 panelShownAt: SwitcherSession.current?.panelShownAt, initialDelay: currentInitialDelay,
                 repeatRate: currentRepeatRate) {
@@ -105,7 +114,7 @@ class KeyRepeatTimer {
                 // it), or this tick reached main too late to stand for a key still held. Logged because the
                 // symptom of applying it anyway is a selection that walked several tiles on its own, and
                 // nothing in a capture said the app had been unable to answer in between.
-                Logger.debug { "skipped repeat late:\(String(format: "%.3f", now - firedAt))s" }
+                Logger.debug { "skipped repeat late:\(String(format: "%.3f", now - sampledAt))s" }
             }
             scheduleNextTick(atShortcut.id)
         }
@@ -116,12 +125,6 @@ class KeyRepeatTimer {
     private static func scheduleNextTick(_ shortcutName: String) {
         guard !timerIsSuspended, currentTimerShortcutName == shortcutName else { return }
         scheduleTick(currentRepeatRate)
-    }
-
-    /// nil for a modifier-only shortcut, which has no key of its own to read.
-    private static func keyIsPhysicallyDown(_ atShortcut: ATShortcut) -> Bool? {
-        guard atShortcut.shortcut.keyCode != .none else { return nil }
-        return CGEventSource.keyState(.hidSystemState, key: CGKeyCode(atShortcut.shortcut.carbonKeyCode))
     }
 
     /// Poll hardware modifier state to detect key release even when the event-based state update is delayed
