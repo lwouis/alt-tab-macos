@@ -451,6 +451,9 @@ struct TrackedWindowState: Equatable {
     struct Carried: Equatable {
         /// Leading move-discovery attempts, including those whose asynchronous admission has not landed yet.
         var moveDiscoveryAt = [CGWindowID: TimeInterval]()
+        /// A merge can leave the old frames frozen at different sizes as the windows leave their Space.
+        var standaloneSpaceDepartures = [CGWindowID: TimeInterval]()
+        var newTabBarObservedAt = [CGWindowID: TimeInterval]()
         /// Wids the WindowServer took OFF screen (an 816) and has not put back yet. It exists to tell the two
         /// meanings of an order-in apart: a RAISE of a window that was on screen all along (Cmd+`), versus a
         /// RE-SHOW of one that had left it (Space switch, fullscreen exit, un-hide). Only the first is a focus

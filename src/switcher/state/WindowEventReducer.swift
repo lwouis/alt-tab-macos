@@ -24,6 +24,8 @@ enum WindowEventReducer {
     /// `Windows`), which would delete this timer; until that is proven, time is the only correlation the OS
     /// hands us.
     static let recentPairingWindow: TimeInterval = 0.5
+    // The native tab count and the burst of Space departures can reach the reducer in either order.
+    private static let mergeDepartureWindow: TimeInterval = 2
 
     /// Re-check caps, in ATTEMPTS. The shell re-arms each check on a fixed interval
     /// (`WindowServerEvents.recheckInterval`, 0.4s), so the wall-clock backstop is `cap × interval`:
@@ -60,6 +62,8 @@ enum WindowEventReducer {
             return [.discoverWindow(wid: wid)]
         case .windowDestroyed(let wid):
             state.carried.moveDiscoveryAt.removeValue(forKey: wid)
+            state.carried.standaloneSpaceDepartures.removeValue(forKey: wid)
+            state.carried.newTabBarObservedAt.removeValue(forKey: wid)
             state.pendingFocusPromotion.removeValue(forKey: wid)
             state.recentlyCreated.remove(wid)
             state.carried.pendingHandoverEdge.removeValue(forKey: wid)
@@ -131,6 +135,8 @@ enum WindowEventReducer {
                 inSpaceTransition: inSpaceTransition)
         case .spaceTransitionStarted:
             state.carried.moveDiscoveryAt.removeAll()
+            state.carried.standaloneSpaceDepartures.removeAll()
+            state.carried.newTabBarObservedAt.removeAll()
             return spaceTransitionStarted(&state)
         case .spaceChangeSettled:
             return spaceChangeSettled(&state)
@@ -695,6 +701,14 @@ enum WindowEventReducer {
             return effects
         }
         let isTabbedBefore = state.isTabbed(window)
+        state.carried.standaloneSpaceDepartures[wid] = nil
+        if !added, !inSpaceTransition, !isTabbedBefore, window.tabCount == 0,
+           !window.isMinimized, !window.isFullscreen, !window.spaceIsBorrowed, window.spaceIds == [spaceId] {
+            state.carried.standaloneSpaceDepartures = state.carried.standaloneSpaceDepartures.filter {
+                now - $0.value < mergeDepartureWindow
+            }
+            state.carried.standaloneSpaceDepartures[wid] = now
+        }
         effects.append(.log("\(added ? "added" : "removed") tracked#\(wid) space=\(spaceId) isTabbed=\(isTabbedBefore) sp\(window.spaceIds)"))
         // Remember WHICH Space it just left (and forget it once it joins one again). This is the only fact
         // that later distinguishes "a tab that backgrounded inside the window on Space A" from "a brand-new
@@ -1847,8 +1861,15 @@ enum WindowEventReducer {
         if observation == .standalone { state.windows[i].untrackedTabTitles = [] }
         if let titles = observation.titles, titles.count > 1 {
             state.windows[i].tabCount = titles.count
+            if before <= 1, titles.count >= 3, observation.token != nil {
+                state.carried.newTabBarObservedAt = state.carried.newTabBarObservedAt.filter {
+                    state.now - $0.value < mergeDepartureWindow
+                }
+                state.carried.newTabBarObservedAt[wid] = state.now
+            }
         } else if observation == .standalone, state.groups.groupId(of: wid) == nil {
             state.windows[i].tabCount = 0
+            state.carried.newTabBarObservedAt[wid] = nil
         }
         return state.windows[i].tabCount != before
     }
@@ -1883,6 +1904,12 @@ enum WindowEventReducer {
         // element as it becomes selected, so the group learns its members from the user simply using them.
         state.groups.recordToken(tabGroupToken, for: activeWid)
         let sameApp = state.windows.filter { $0.pid == pid && $0.wid != nil }
+        if tabGroupToken != nil, let merged = mergedStandaloneWindows(state, active, sameApp, titles.count) {
+            state.windows[index].untrackedTabTitles = []
+            state.carried.newTabBarObservedAt[activeWid] = nil
+            let formed = state.formGroup([activeWid] + merged, representative: activeWid, reason: "mergeDepartures")
+            return (formed.changed, formed.logs.map { .log($0) })
+        }
         let match = TabGroupResolver.matchSiblings(active: state.tabWindow(active), axTitles: titles,
             sameAppWindows: sameApp.map { state.tabWindow($0) }, activeIsNewlyDiscovered: activeIsNewlyDiscovered)
         // AX named two or more tabs and not ONE window could be matched to any of them. That says nothing
@@ -1943,5 +1970,28 @@ enum WindowEventReducer {
         }
         effects.append(.log("updateState active#\(activeWid)\(activeIsNewlyDiscovered ? " NEW" : "") tok=\(tabGroupToken.map(String.init) ?? "-") titles=\(titles) matched=\(match.matchedWids) untracked=\(match.untrackedTitles) untab=\(match.toUntabWids)\(titlesNamedNothing ? " namedNothing keptGroup" : "") changed=\(changed)"))
         return (changed, effects)
+    }
+
+    /// Merge All Windows leaves the old frames intact. A newly observed tab bar can account for a burst of
+    /// previously standalone windows leaving its Space even when their sizes and titles disagree.
+    private static func mergedStandaloneWindows(_ state: TrackedWindowState, _ active: TrackedWindow,
+                                                 _ sameApp: [TrackedWindow], _ count: Int) -> [CGWindowID]? {
+        guard count >= 3, let activeWid = active.wid, let observedAt = state.carried.newTabBarObservedAt[activeWid],
+              state.now - observedAt < mergeDepartureWindow, state.frontmostPid == active.pid,
+              state.groups.groupId(of: activeWid) == nil, active.isOrderedIn, !active.isFullscreen,
+              !active.isMinimized, !active.spaceIsBorrowed, active.spaceIds.count == 1, let space = active.spaceIds.first,
+              sameApp.allSatisfy({ $0.wid == activeWid || !$0.isOrderedIn || !$0.spaceIds.contains(space) }) else { return nil }
+        let departures: [(wid: CGWindowID, at: TimeInterval)] = sameApp.compactMap { window in
+            guard let wid = window.wid, wid != activeWid, !window.isOrderedIn, window.spaceIds.isEmpty,
+                  window.lastLeftSpaceId == space, window.tabCount == 0, state.groups.groupId(of: wid) == nil,
+                  !window.isMinimized, !window.isFullscreen, window.size != nil,
+                  let at = state.carried.standaloneSpaceDepartures[wid],
+                  abs(at - observedAt) < mergeDepartureWindow else { return nil }
+            return (wid, at)
+        }
+        let times = departures.map(\.at)
+        guard departures.count == count - 1, let first = times.min(), let last = times.max(),
+              last - first < recentPairingWindow, departures.contains(where: { state.window($0.wid)?.size != active.size }) else { return nil }
+        return departures.map(\.wid)
     }
 }

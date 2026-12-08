@@ -34,6 +34,38 @@ final class WindowEventReducerSpaceTests: XCTestCase {
         return s
     }
 
+    func testMergeUsesSimultaneousDeparturesOfUnequalStandaloneWindows() {
+        let arrived: CGWindowID = 5004
+        let leaving: [CGWindowID] = [5001, 5002, 5003]
+        let bar = TabGroupObservation.group(titles: ["Shell", "Shell", "Shell", "Shell"], token: 71)
+        for (lastDeparture, shouldGroup) in [(11.02, true), (11.6, false)] {
+            var s = state()
+            s.windows = leaving.enumerated().map { index, wid in
+                var existing = window(wid, spaceId: 1, order: index + 1)
+                existing.size = CGSize(width: 860 + 8 * index, height: 490)
+                existing.isOrderedIn = true
+                return existing
+            }
+            var newWindow = window(arrived, spaceId: 1, order: 0)
+            newWindow.size = CGSize(width: 877, height: 490)
+            newWindow.isOrderedIn = true
+            s.windows.insert(newWindow, at: 0)
+            s.now = 10.8
+            _ = WindowEventReducer.reduce(&s, .titleAndTabsRead(wid: arrived, tabGroup: bar,
+                reconcileTabs: true, changedSoFar: false))
+            for (wid, departure) in zip(leaving, [11, 11.01, lastDeparture]) {
+                _ = WindowEventReducer.reduce(&s, .windowOrderedOut(wid: wid, inSpaceTransition: false))
+                _ = WindowEventReducer.reduce(&s, .spaceMembershipChanged(wid: wid, spaceId: 1,
+                    added: false, now: departure, inSpaceTransition: false))
+            }
+            s.now = lastDeparture + 0.02
+            _ = WindowEventReducer.reduce(&s, .titleAndTabsRead(wid: arrived, tabGroup: bar,
+                reconcileTabs: true, changedSoFar: false))
+            let members = Set(s.groups.siblingWids(of: arrived) ?? [])
+            XCTAssertEqual(members, shouldGroup ? Set([arrived] + leaving) : [])
+        }
+    }
+
     // MARK: - A. The leading edge is the topology read, and nothing else
 
     /// The leading edge exists to make ONE cheap fact current before the summon that follows it. A repaint

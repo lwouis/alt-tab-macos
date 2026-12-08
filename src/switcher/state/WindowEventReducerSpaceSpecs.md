@@ -143,3 +143,7 @@ capture never matched it (macOS 26, 2026-10-05).
 - **testADiscoveryWithNoFrameAsksTheWindowServerForOne** — a landing with a zero-size frame queries the
   WindowServer for that window.
 - **testADiscoveryWithAFrameAsksNothingMore** — a landing with a real frame adds no query.
+
+## Merging standalone windows of different sizes
+
+During a Terminal merge, three standalone windows left the current Space together and retained their individual frames. When the visible window reports a new tab bar, AltTab can link those departures if the native tab count equals the number of departing windows plus the visible window. `testMergeUsesSimultaneousDeparturesOfUnequalStandaloneWindows` covers a tab bar reported before the departures and checks that a window that leaves later is left ungrouped.

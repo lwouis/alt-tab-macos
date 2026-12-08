@@ -177,9 +177,10 @@ Several independent signals locate tabs, used at different times:
     spanned two real windows with B showing ZERO tiles. The "geometry never merges two groups" filter did not
     save it — A's active was the most recently focused, so that filter waived itself as a sanctioned takeover,
     an exception written for members that SHARE a frame and worth nothing across positions.
-  The waiver stays true of the group it formed, so it doesn't withdraw itself and re-split on the next pass. It
-  is position-only: SIZE is what a merge leaves intact, so a differently-sized window is not in the cluster at
-  all and no tab count pulls it in. Residual: merging a window that ALREADY had tabs leaves more members than
+  The waiver stays true of the group it formed, so it doesn't withdraw itself and re-split on the next pass.
+  It applies within a size cluster. For differently sized windows, the reducer can also use the clustered
+  Space departures of previously standalone windows when the new visible window's native tab count accounts
+  for every departure. Residual: merging a window that ALREADY had tabs leaves more members than
   the merged window has tabs (the absorbed group's own wids), so exactness refuses it and that shape keeps
   today's split behaviour.
 - **The merged active may initially be 0×0.** In that interval it cannot join the absorbed windows' size
