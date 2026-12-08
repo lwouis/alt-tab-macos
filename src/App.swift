@@ -509,22 +509,28 @@ class App: AppCenterApplication {
         opening.gridIsPresented = true
         TilesView.requestTileResponder(opening.selectedTarget, opening)
         WindowThumbnails.previewSelectedIfNeeded()
-        // enqueue the full-res Preview fetches BEFORE the thumbnail pass below, so the Preview sharpens first
-        WindowThumbnails.fetchPreviewFrames()
         if TilesView.isSearchEditing {
             TilesView.enableSearchEditing()
         }
         KeyRepeatTimer.startRepeatingKeyNextWindow()
-        let prioritizedIds = TilesView.windowIdsInViewport()
-        WindowThumbnails.refreshAsync(Windows.list, .refreshOnlyThumbnailsAfterShowUi, prioritizedIds: prioritizedIds)
-        #if DEBUG
-        let shownSession = SwitcherSession.current
-        // CoreAnimation cannot commit the first frame until this main-runloop turn ends.
-        DispatchQueue.main.async { [weak shownSession] in
-            guard let shownSession, SwitcherSession.current === shownSession else { return }
+        refreshCapturesAfterPresenting(opening)
+    }
+
+    private static func refreshCapturesAfterPresenting(_ opening: SwitcherSession) {
+        let shortcutIndex = opening.shortcutIndex
+        // Capture requests also send work to WindowServer. Let the panel commit its first frame
+        // before starting that work, even though the captures themselves already run off main.
+        DispatchQueue.main.async { [weak opening] in
+            guard let opening, SwitcherSession.current === opening, opening.gridIsPresented,
+                  opening.shortcutIndex == shortcutIndex else { return }
+            #if DEBUG
             Logger.debug { "show[firstFrameReady]" }
+            #endif
+            // Put the full-resolution Preview ahead of the thumbnails so it sharpens first.
+            WindowThumbnails.fetchPreviewFrames()
+            WindowThumbnails.refreshAsync(Windows.list, .refreshOnlyThumbnailsAfterShowUi,
+                                          prioritizedIds: TilesView.windowIdsInViewport())
         }
-        #endif
     }
 
     static func checkIfShortcutsShouldBeDisabled(_ activeWindow: Window?, _ activeApp: Application?) {
