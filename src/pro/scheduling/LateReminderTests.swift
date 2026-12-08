@@ -279,6 +279,89 @@ final class LateReminderTests: XCTestCase {
         XCTAssertEqual(checkouts, [.lateReminder])
     }
 
+    func testEscapeDuringSwitcherDismissalClosesTheVisibleReminder() throws {
+        prepare(.treatment)
+        presenter.show()
+        drain()
+        let popover = try XCTUnwrap(popovers.last)
+        XCTAssertTrue(popover.isShown)
+        let escape = try escapeEvent()
+        DismissalInput.begin()
+        defer { DismissalInput.cancel() }
+        XCTAssertTrue(DismissalInput.discard(escape))
+        XCTAssertFalse(popover.isShown)
+        XCTAssertFalse(context.optedOut)
+        XCTAssertTrue(checkouts.isEmpty)
+    }
+
+    private func escapeEvent() throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+    }
+
+    func testEscapeWhileAppearingConsumesTheReminderOnce() throws {
+        try assertEarlyDismissal { $0.handleDismissalEvent(try escapeEvent(), isGlobal: true) }
+    }
+
+    func testEscapeInterceptedWhileAppearingConsumesTheReminderOnce() throws {
+        try assertEarlyDismissal { _ in
+            DismissalInput.begin()
+            defer { DismissalInput.cancel() }
+            XCTAssertTrue(DismissalInput.discard(try escapeEvent()))
+        }
+    }
+
+    func testOutsideClickWhileAppearingConsumesTheReminderOnce() throws {
+        try assertEarlyDismissal { popover in
+            let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero,
+                modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1))
+            popover.handleDismissalEvent(click, isGlobal: true)
+        }
+    }
+
+    private func assertEarlyDismissal(_ dismiss: (AnchoredPopover) throws -> Void) throws {
+        let messages = ProTransitionManager.shared.state.messages
+        let popover = try showingBeforeNotification()
+        try dismiss(popover)
+        XCTAssertFalse(popover.isShown)
+        XCTAssertEqual(defaults.object(forKey: "lateReminder.opportunityAt") as? Date, context.now)
+        popover.finishShowing()
+        XCTAssertEqual(ProTransitionManager.shared.state.messages, messages + 1)
+        XCTAssertFalse(context.optedOut)
+        XCTAssertTrue(checkouts.isEmpty)
+        XCTAssertFalse(LateReminderExperiment(defaults: defaults).canOffer(context))
+        presenter.show()
+        drain()
+        XCTAssertEqual(popovers.count, 1)
+    }
+
+    func testProgrammaticCloseBeforeConfirmationLeavesAnotherOpportunity() throws {
+        let messages = ProTransitionManager.shared.state.messages
+        let popover = try showingBeforeNotification()
+        presenter.close()
+        popover.finishShowing()
+        XCTAssertFalse(popover.isShown)
+        XCTAssertEqual(ProTransitionManager.shared.state.messages, messages)
+        XCTAssertTrue(experiment.canOffer(context))
+        presenter.show()
+        drain()
+        XCTAssertEqual(popovers.count, 2)
+        XCTAssertTrue(popovers.last?.isShown == true)
+    }
+
+    private func showingBeforeNotification() throws -> LateTestPopover {
+        prepare(.treatment)
+        presenter.show()
+        let popover = try XCTUnwrap(popovers.first)
+        popover.delayNotification = true
+        drain()
+        XCTAssertTrue(popover.isShown)
+        XCTAssertNil(defaults.object(forKey: "lateReminder.opportunityAt"))
+        return popover
+    }
+
     func testOutsideClicksDismissTheReminderWithAnAvailableOrHiddenMenuIcon() throws {
         for anchor in [StatusItemAnchor.Readiness.ready, .unavailable] {
             for global in [false, true] {
@@ -305,6 +388,30 @@ final class LateReminderTests: XCTestCase {
                 popover.close()
             }
         }
+    }
+
+    func testClosingForSettingsKeepsOnlyAnAcknowledgedReminderConsumed() throws {
+        readiness = .settling
+        prepare(.treatment)
+        presenter.show()
+        drain()
+        let popover = try XCTUnwrap(popovers.last)
+        XCTAssertTrue(popover.isWaitingForAnchor)
+        presenter.close()
+        popover.ready = .ready
+        popover.retryPresentation()
+        drain()
+        XCTAssertFalse(popover.isShown)
+        XCTAssertNil(defaults.object(forKey: "lateReminder.opportunityAt"))
+        readiness = .ready
+        presenter.show()
+        drain()
+        let visible = try XCTUnwrap(popovers.last)
+        XCTAssertTrue(visible.isShown)
+        let exposure = try XCTUnwrap(defaults.object(forKey: "lateReminder.opportunityAt") as? Date)
+        presenter.close()
+        XCTAssertFalse(visible.isShown)
+        XCTAssertEqual(defaults.object(forKey: "lateReminder.opportunityAt") as? Date, exposure)
     }
 
     func testAnchorRechecksRefusalCooldownAndCompetingUIWithoutConsuming() throws {
@@ -534,6 +641,7 @@ final class LateReminderTests: XCTestCase {
 private final class LateTestPopover: AnchoredPopover {
     private let anchor: NSView
     var ready = StatusItemAnchor.Readiness.ready
+    var delayNotification = false
     private var displayed = false
     override var isShown: Bool { displayed }
 
@@ -549,8 +657,12 @@ private final class LateTestPopover: AnchoredPopover {
 
     override func showImmediately(from anchor: NSView) -> Bool {
         displayed = true
-        NotificationCenter.default.post(name: NSPopover.didShowNotification, object: self)
+        if !delayNotification { finishShowing() }
         return true
+    }
+
+    func finishShowing() {
+        NotificationCenter.default.post(name: NSPopover.didShowNotification, object: self)
     }
 
     override func showUnanchored() -> Bool { showImmediately(from: anchor) }

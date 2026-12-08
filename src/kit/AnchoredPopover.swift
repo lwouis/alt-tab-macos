@@ -12,6 +12,7 @@ class AnchoredPopover: NSPopover {
     var isWaitingForAnchor: Bool { pending != nil }
     var takesKeyboardFocus = true
     var dismissesOnEscapeAndOutsideClick = false
+    var acknowledgesUserDismissal = false
     var settleTimeout = StatusItemAnchor.settleTimeout
     private var generation = UInt64(0)
     private var pending: (() -> Bool)?
@@ -75,8 +76,8 @@ class AnchoredPopover: NSPopover {
         retryPresentation()
     }
 
-    /// A button action can arrive before the appearance animation's didShow notification.
-    /// Both acknowledge the same presentation once; cancellation before showing acknowledges nothing.
+    /// A button or dismissal can precede didShow during the appearance animation.
+    /// Only the first acknowledgement of this presentation runs the callback.
     func acknowledgePresentation() {
         guard showingGeneration == generation else { return }
         let callback = onShown
@@ -141,6 +142,11 @@ class AnchoredPopover: NSPopover {
             if !isGlobal, let window = contentViewController?.view.window, event.window === window { return }
         default: return
         }
+        dismissByUser()
+    }
+
+    func dismissByUser() {
+        if acknowledgesUserDismissal && isShown { acknowledgePresentation() }
         close()
     }
 

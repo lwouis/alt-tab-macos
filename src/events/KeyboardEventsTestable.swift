@@ -106,8 +106,8 @@ enum DismissalInput {
             cancel()
             return false
         }
-        // The gate takes no focus, so AltTab can be the app receiving the Escape meant to close it.
-        if event.type == .keyDown && event.keyCode == kVK_Escape { Day15HardGatePopover.dismissOnEscape() }
+        // A nonactivating popover can be visible while AltTab is still discarding switcher input.
+        if event.type == .keyDown && event.keyCode == kVK_Escape { ProPromptPopover.dismissOnEscape() }
         Logger.debug { "discarded key during switcher dismissal" }
         return true
     }
@@ -125,7 +125,7 @@ func handleKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?, _ ke
                          _ recordedPress: @autoclosure () -> ModifierReleaseLog.SwitchPress? = nil, timestamp physicalTimestamp: UInt64? = nil,
                          modifier: ModifierReleaseLog.ModifierChange? = nil) -> Bool {
     // The Escape absorption tap can consume the key before NSEvent dismissal monitors see it.
-    if keyCode == UInt32(kVK_Escape) { Day15HardGatePopover.dismissOnEscape() }
+    if keyCode == UInt32(kVK_Escape) { ProPromptPopover.dismissOnEscape() }
     let timestamp = keyCode != nil && SwitcherSession.isActive ? (physicalTimestamp ?? event?.cgEvent?.timestamp) : nil
     var delivery = ModifierReleaseLog.LocalDelivery.ordinary
     if let keyCode, let modifiers, let timestamp {

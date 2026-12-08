@@ -15,6 +15,12 @@ enum ProPromptPopover {
         popovers.allObjects.forEach { $0.close() }
     }
 
+    static func dismissOnEscape() {
+        for popover in popovers.allObjects where popover.dismissesOnEscapeAndOutsideClick && popover.isShown {
+            popover.dismissByUser()
+        }
+    }
+
     static func cancelPendingPresentations() {
         popovers.allObjects.filter { $0.isWaitingForAnchor }.forEach { $0.cancelPresentation() }
     }

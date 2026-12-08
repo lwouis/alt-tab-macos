@@ -112,6 +112,9 @@ class App: AppCenterApplication {
         ProTransitionManager.shared.onSwitcherDismissed(didSwitchWindow: didSwitchWindow)
         OnboardingPopover.switcherWasDismissed()
         TilesPanel.shared.whenOrderedOut(finishHideUi)
+        #if DEBUG
+        if didSwitchWindow { QaLifecycle.switcherDidConfirmSelection() }
+        #endif
     }
 
     private static func finishHideUi() {
@@ -185,6 +188,9 @@ class App: AppCenterApplication {
             pendingShowSettingsWindow = true
             return
         }
+        // AppKit can run pending presentation work while building the first Settings window.
+        ProTransitionManager.shared.cancelPendingPrompts()
+        LateReminderPopover.shared.close()
         initializeSettingsWindowIfNeeded()
         showSecondaryWindow(SettingsWindow.shared!)
         if SettingsWindow.shared!.isVisible != true {

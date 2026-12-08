@@ -4,11 +4,6 @@ class Day15HardGatePopover {
     // periphery:ignore - strong hold, so the popover outlives `show()`
     private static var popover: AnchoredPopover?
 
-    static func dismissOnEscape() {
-        guard popover?.isShown == true else { return }
-        popover?.close()
-    }
-
     static func show(for reason: HardGateReason? = nil,
                      makePopover: () -> AnchoredPopover = { ProPromptPopover.make() },
                      openCheckout: @escaping (CheckoutOrigin) -> Void = ProTransitionManager.openCheckout,

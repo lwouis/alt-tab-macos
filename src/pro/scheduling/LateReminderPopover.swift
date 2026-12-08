@@ -51,11 +51,16 @@ final class LateReminderPopover {
         })
     }
 
+    func close() {
+        popover?.close()
+    }
+
     private func showTreatment(_ usage: LateReminderExperiment.Usage) {
         let popover = makePopover()
         self.popover = popover
         popover.takesKeyboardFocus = false
         popover.dismissesOnEscapeAndOutsideClick = true
+        popover.acknowledgesUserDismissal = true
         ProPromptPopover.present(popover, content: makeContent(usage, closing: popover), canPresent: { [self] popover in
             canPresent(popover) && experiment.canOffer(context())
         }, onShown: { [self] in

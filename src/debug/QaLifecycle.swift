@@ -14,6 +14,7 @@ enum QaLifecycle {
     static var finishedLaunching = false
     static var actions = [String]()
     static var launchCount = 0
+    private static var openSettingsWhenReminderIsQueued = false
     private static let permissionLock = NSLock()
     private static var permissionValues: [Bool] = {
         let mode = CommandLine.arguments.first { $0.hasPrefix("--qa-permissions=") }
@@ -53,6 +54,16 @@ enum QaLifecycle {
     }
     static var licenseService: String { "\(App.bundleIdentifier).qa.lifecycle.\(session!)" }
     static var licenseSuite: String { "\(App.bundleIdentifier).qa.lifecycle.\(session!)" }
+
+    static func switcherDidConfirmSelection() {
+        guard openSettingsWhenReminderIsQueued,
+              case .showLateReminder = ProTransitionManager.shared.pendingPromptForQa else { return }
+        openSettingsWhenReminderIsQueued = false
+        // The VM can spend the entire dismissal delay returning an external observation.
+        // Enter the real Settings action while the reminder is still queued.
+        actions.append("openSettingsWithQueuedLateReminder")
+        App.showSettingsWindow()
+    }
 
     struct Request: Decodable {
         let action: String
@@ -162,6 +173,7 @@ enum QaLifecycle {
         case "dismiss-permission-guide": PermissionGuide.dismissForQA()
         case "open-permissions": App.showPermissionsWindow()
         case "open-settings": App.showSettingsWindow()
+        case "open-settings-with-queued-late-reminder": openSettingsWhenReminderIsQueued = true
         case "request-accessibility": AccessibilityPermission.request()
         case "request-screen": ScreenRecordingPermission.request()
         case "skip-screen": ScreenRecordingPermission.waive()
@@ -185,6 +197,7 @@ enum QaLifecycle {
         if let arm = r.lateReminderArm, LateReminderExperiment.Arm(rawValue: arm) == nil {
             throw QaError("Unsupported late reminder arm")
         }
+        openSettingsWhenReminderIsQueued = false
         App.hideUi()
         closeSurfaces()
         OnboardingPopover.closeForQa()
