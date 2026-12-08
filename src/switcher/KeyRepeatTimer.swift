@@ -59,7 +59,7 @@ class KeyRepeatTimer {
         armedAt = ProcessInfo.processInfo.systemUptime
         currentInitialDelay = initialDelay
         currentRepeatRate = repeatRate
-        Logger.debug { "\(currentTimerShortcutName) repeatRate:\(repeatRate)s initialDelay:\(initialDelay)s" }
+        Logger.debug { "\(atShortcut.id) repeatRate:\(repeatRate)s initialDelay:\(initialDelay)s" }
         scheduleTick(initialDelay)
         timer.setEventHandler { handleEvent(atShortcut, block) }
         timer.resume()
@@ -81,10 +81,17 @@ class KeyRepeatTimer {
     private static func handleEvent(_ atShortcut: ATShortcut, _ block: @escaping () -> Void) {
         let firedAt = ProcessInfo.processInfo.systemUptime
         DispatchQueue.main.async {
+            let holdReleased = atShortcut.scope == .global && holdModifierIsReleased()
             if KeyRepeatTimerTestable.shouldStop(shortcutIsUp: atShortcut.state == .up,
                 keyIsPhysicallyDown: keyIsPhysicallyDown(atShortcut),
-                holdModifierIsReleased: atShortcut.scope == .global && holdModifierIsReleased()) {
+                holdModifierIsReleased: holdReleased) {
                 stopTimerForRepeatingKey(atShortcut.id)
+                if holdReleased {
+                    settleLostHoldRelease()
+                } else if atShortcut.scope == .global, let session = SwitcherSession.current,
+                          atShortcut.id == Preferences.indexToName("nextWindowShortcut", session.shortcutIndex) {
+                    recheckHoldAfterKeyUp(session)
+                }
                 return
             }
             let now = ProcessInfo.processInfo.systemUptime
@@ -118,7 +125,7 @@ class KeyRepeatTimer {
     }
 
     /// Poll hardware modifier state to detect key release even when the event-based state update is delayed
-    /// (e.g. when main thread is busy under CPU stress). Mirrors ATShortcut.redundantSafetyMeasures()
+    /// (e.g. when main thread is busy under CPU stress). Uses the same reading as ATShortcut.settleLostRelease().
     private static func holdModifierIsReleased() -> Bool {
         guard let session = SwitcherSession.current,
               let holdShortcut = ControlsTab.shortcuts[Preferences.indexToName("holdShortcut", session.shortcutIndex)] else {

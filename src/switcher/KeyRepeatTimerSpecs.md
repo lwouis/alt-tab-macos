@@ -91,6 +91,9 @@ physically up, OR the hold modifier is released. The key read is there because C
 event can go missing, and while the hold modifier stays down it is the only thing that sets the state to
 `.up`. Without it, one tap kept the timer running: the selection walked to the last tile and stayed there,
 since cycling refuses to wrap while the timer runs. Modifier-only shortcuts have no key to read.
+If the hold modifier is already up when a tick stops the timer, the switcher also checks whether it
+owes a focus commit. When both release events are missing, the timer may be the last input-related
+work left. This uses the same ordering checks as a release noticed on the next key event.
 
 ---
 
@@ -129,3 +132,12 @@ Mirrors `KeyRepeatTimerTests.swift` 1:1.
 - **testKeepsRepeatingWhileTheKeyIsHeld** — key and hold modifier both down → keeps cycling.
 - **testAModifierOnlyShortcutIgnoresTheKeyRead** — no key of its own to read; its state and the hold
   modifier decide.
+
+### E. Complete gestures with controlled physical input
+
+- If Tab and Option are physically up and both release notifications are missing, the scheduled tick
+  stops cycling and focuses the selected target once. A later modifier notification preserves that result.
+- If Tab is up but Option still reads as held, recheck the hold two seconds later even when neither
+  release notification arrives. A late Tab-up replaces the pending check. A silent Option release
+  commits the selected target once. A held modifier, another session, a different shortcut or a
+  pending command must not cause an early commit.

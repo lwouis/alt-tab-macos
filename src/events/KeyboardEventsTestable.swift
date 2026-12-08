@@ -186,7 +186,7 @@ private func logKeyboardEvent(_ globalId: Int?, _ shortcutState: ShortcutState?,
 /// already cycled, so the release commits one tile past what was asked and every alt-tab from then on
 /// ping-pongs against a window the user never picked, seen live. Run again after the loop, for a session this
 /// very event opened with the modifier already back up.
-private func settleLostHoldRelease(_ recordedHoldRelease: Bool = false) {
+func settleLostHoldRelease(_ recordedHoldRelease: Bool = false) {
     guard let session = SwitcherSession.current else { return }
     ControlsTab.shortcuts[Preferences.indexToName("holdShortcut", session.shortcutIndex)]?
         .settleLostRelease(recordedHoldRelease)
@@ -233,9 +233,25 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
         shortcut.stopRepeatIfUp()
     }
     if owner == nil || SwitcherSession.current === owner { settleLostHoldRelease(recordedHoldRelease) }
+    if shortcutState == .up, let session = SwitcherSession.current, globalId == session.shortcutIndex {
+        recheckHoldAfterKeyUp(session)
+    }
     // TODO if we manage to move all keyboard listening to the background thread, we'll have issues returning this boolean
     // this function uses many objects that are also used on the main-thread. It also executes the actions
     // we'll have to rework this whole approach. Today we rely on somewhat in-order events/actions
     // special attention should be given to SwitcherSession.current which is being set when executing the nextWindowShortcut action
     return someShortcutTriggered
+}
+
+/// Once Tab is up the repeat timer stops. In V-01 the modifier flags lagged by 1.4s.
+/// The physical sample and a late key-up may describe the same release.
+func recheckHoldAfterKeyUp(_ session: SwitcherSession) {
+    session.holdReleaseRecheck?.cancel()
+    let recheck = DispatchWorkItem { [weak session, index = session.shortcutIndex] in
+        guard let session, session === SwitcherSession.current, session.shortcutIndex == index else { return }
+        session.holdReleaseRecheck = nil
+        settleLostHoldRelease()
+    }
+    session.holdReleaseRecheck = recheck
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(2), execute: recheck)
 }

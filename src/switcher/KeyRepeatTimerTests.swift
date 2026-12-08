@@ -112,3 +112,119 @@ final class KeyRepeatTimerTests: XCTestCase {
         XCTAssertTrue(KeyRepeatTimerTestable.shouldStop(shortcutIsUp: false, keyIsPhysicallyDown: nil, holdModifierIsReleased: true))
     }
 }
+
+final class KeyRepeatGestureTests: XCTestCase {
+    private let shortcut = "nextWindowShortcut"
+    private let clock = KeyRepeatTimer.ProcessInfo.processInfo
+
+    override func setUp() {
+        super.setUp()
+        SwitcherSession.current = nil
+        ModifierReleaseLog.reset()
+        Preferences.shortcutStyle = .focusOnRelease
+        ControlsTab.shortcuts.values.forEach { $0.state = .up }
+        ControlsTab.shortcutsActionsTriggered = []
+        ControlsTab.focusedTargets = []
+        ModifierFlags.current = [.option]
+        KeyRepeatTimer.CGEventSource.physicalTabDown = true
+        clock.systemUptime = 0
+        handleKeyboardEvent(KeyboardEventsTestable.globalShortcutsIds[shortcut], .down, nil, nil, false)
+        SwitcherSession.current?.selectedTarget = "Finder"
+        SwitcherSession.current?.panelShownAt = clock.systemUptime
+        KeyRepeatTimer.startRepeatingKeyNextWindow()
+    }
+
+    override func tearDown() {
+        KeyRepeatTimer.stopTimerForRepeatingKey(shortcut)
+        SwitcherSession.current = nil
+        ModifierReleaseLog.reset()
+        ModifierFlags.current = []
+        ControlsTab.shortcuts.values.forEach { $0.state = .up }
+        ControlsTab.shortcutsActionsTriggered = []
+        ControlsTab.focusedTargets = []
+        super.tearDown()
+    }
+
+    private func fireScheduledTick() throws {
+        XCTAssertTrue(KeyRepeatTimer.timer.active)
+        let deadline = try XCTUnwrap(KeyRepeatTimer.timer.deadline)
+        let handler = try XCTUnwrap(KeyRepeatTimer.timer.handler)
+        KeyRepeatTimer.timer.deadline = nil
+        clock.systemUptime = deadline.seconds
+        let handled = expectation(description: "repeat delivered on main")
+        KeyRepeatTimer.timer.queue.async {
+            handler()
+            DispatchQueue.main.async { handled.fulfill() }
+        }
+        wait(for: [handled], timeout: 3)
+    }
+
+    func testLostOptionReleaseAfterTabStoppedRepeatingStillCommitsTheSelection() throws {
+        try stopRepeatingWithOptionHeld()
+        handleKeyboardEvent(KeyboardEventsTestable.globalShortcutsIds[shortcut], .up, nil, nil, false)
+        assertSilentReleaseCommitsOnce()
+    }
+
+    func testMissingBothReleasesWhenOptionIsStillDownAtTheLastTick() throws {
+        try stopRepeatingWithOptionHeld()
+        assertSilentReleaseCommitsOnce()
+    }
+
+    func testMissingTabReleaseDoesNotCommitWhileOptionStaysDown() throws {
+        try stopRepeatingWithOptionHeld()
+        let checked = expectation(description: "past the hold recheck")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { checked.fulfill() }
+        wait(for: [checked], timeout: 4)
+        XCTAssertEqual(SwitcherSession.current?.selectedTarget, "Finder")
+        XCTAssertTrue(ControlsTab.focusedTargets.isEmpty)
+    }
+
+    func testLateTabReleaseReplacesTheCheckAndCannotCommitANewSession() throws {
+        try stopRepeatingWithOptionHeld()
+        let previous = try XCTUnwrap(SwitcherSession.current)
+        let first = try XCTUnwrap(previous.holdReleaseRecheck)
+        handleKeyboardEvent(KeyboardEventsTestable.globalShortcutsIds[shortcut], .up, nil, nil, false)
+        XCTAssertTrue(first.isCancelled)
+        let replacement = try XCTUnwrap(previous.holdReleaseRecheck)
+        XCTAssertFalse(replacement.isCancelled)
+        SwitcherSession.current = SwitcherSession()
+        SwitcherSession.current?.selectedTarget = "Mail"
+        ModifierFlags.current = []
+        replacement.perform()
+        XCTAssertTrue(ControlsTab.focusedTargets.isEmpty)
+        XCTAssertEqual(SwitcherSession.current?.selectedTarget, "Mail")
+    }
+
+    private func stopRepeatingWithOptionHeld() throws {
+        KeyRepeatTimer.CGEventSource.physicalTabDown = false
+        try fireScheduledTick()
+        XCTAssertFalse(KeyRepeatTimer.timer.active)
+        XCTAssertEqual(SwitcherSession.current?.selectedTarget, "Finder")
+        XCTAssertTrue(ControlsTab.focusedTargets.isEmpty)
+    }
+
+    private func assertSilentReleaseCommitsOnce() {
+        XCTAssertTrue(ControlsTab.focusedTargets.isEmpty)
+        ModifierFlags.current = []
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            SwitcherSession.current == nil
+        }, object: nil)
+        wait(for: [focused], timeout: 4)
+        XCTAssertEqual(ControlsTab.focusedTargets, ["Finder"])
+        handleKeyboardEvent(nil, nil, nil, [], false)
+        XCTAssertEqual(ControlsTab.focusedTargets, ["Finder"])
+    }
+
+    func testPhysicallyReleasedOptionFocusesSelectedTargetOnceWithoutAnotherKeystroke() throws {
+        ModifierFlags.current = []
+        KeyRepeatTimer.CGEventSource.physicalTabDown = false
+        try fireScheduledTick()
+        XCTAssertEqual(ControlsTab.focusedTargets, ["Finder"])
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, [shortcut, "holdShortcut"])
+        XCTAssertFalse(KeyRepeatTimer.timer.active)
+        XCTAssertNil(SwitcherSession.current)
+        handleKeyboardEvent(nil, nil, nil, [], false)
+        XCTAssertEqual(ControlsTab.focusedTargets, ["Finder"])
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, [shortcut, "holdShortcut"])
+    }
+}
