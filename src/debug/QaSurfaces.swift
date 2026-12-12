@@ -132,6 +132,24 @@ enum QaSurfaces {
 
     static func shown() -> Shown {
         disableAnimations()
+        if #available(macOS 27.3, *), currentId == "menubar.menu", Menubar.statusItem?.menu === Menubar.menu {
+            let menuLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
+            let ids = onScreenWindowNumbers { ($0[kCGWindowLayer as String] as? Int) == menuLayer }
+            return Shown(wids: ids.filter { !windowsBefore.contains($0) }, pages: 1)
+        }
+        if #available(macOS 27.3, *), currentId?.hasPrefix("alert.") == true {
+            let alert: NSWindow?
+            if let sheet = current?.windows { alert = sheet().first } else { alert = NSApp.modalWindow }
+            guard let alert, alert.isVisible, alert.isKeyWindow else { return Shown(wids: [], pages: 1) }
+            if let editor = alert.firstResponder as? NSTextView, editor.isFieldEditor {
+                // The separate sheet can still display the preselected key for one frame.
+                editor.setSelectedRange(NSRange(location: 0, length: 0))
+                alert.makeFirstResponder(nil)
+                settleLayout(alert)
+                return Shown(wids: [], pages: 1)
+            }
+            return Shown(wids: captureIds(for: alert), pages: 1)
+        }
         let windows = current?.windows?() ?? []
         let pages = current?.pager?()?.pages ?? 1
         let wids = windows.isEmpty
@@ -591,7 +609,25 @@ enum QaSurfaces {
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
     }
 
-    private static func onScreenWindowNumbers() -> [UInt32] {
+    /// AppKit can draw an alert in a separate on-screen window on macOS 27.3. Its logical
+    /// window stays key, but only the on-screen window is listed by ScreenCaptureKit.
+    private static func captureIds(for alert: NSWindow) -> [UInt32] {
+        guard let top = NSScreen.screens.first?.frame.maxY else { return [] }
+        let frame = alert.frame
+        let centre = CGPoint(x: frame.midX, y: top - frame.midY)
+        let candidates = onScreenWindowNumbers { info in
+            guard let raw = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: raw) else { return false }
+            return bounds.contains(centre) && abs(bounds.midX - centre.x) < 10 && abs(bounds.midY - centre.y) < 32
+                && abs(bounds.width - frame.width) < 180 && abs(bounds.height - frame.height) < 180
+        }
+        if let number = UInt32(exactly: alert.windowNumber), candidates.contains(number) { return [number] }
+        let parent = alert.sheetParent.flatMap { UInt32(exactly: $0.windowNumber) }
+        let appeared = candidates.filter { $0 != parent && !windowsBefore.contains($0) }
+        return appeared.count == 1 ? appeared : []
+    }
+
+    private static func onScreenWindowNumbers(matching predicate: ([String: Any]) -> Bool = { _ in true }) -> [UInt32] {
         let pid = ProcessInfo.processInfo.processIdentifier
         let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         let excluded = Set([QAMenu.shared?.windowNumber, Menubar.statusItem?.button?.window?.windowNumber,
@@ -599,7 +635,7 @@ enum QaSurfaces {
         return infos.compactMap { info in
             guard info[kCGWindowOwnerPID as String] as? pid_t == pid,
                   let number = info[kCGWindowNumber as String] as? UInt32,
-                  !excluded.contains(Int(number)) else { return nil }
+                  !excluded.contains(Int(number)), predicate(info) else { return nil }
             return number
         }
     }
