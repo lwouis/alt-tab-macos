@@ -13,11 +13,12 @@ class Day15FullUpgradeWindow: ProPromptWindow {
             guard shared?.isVisible != true else { return }
             let window = Day15FullUpgradeWindow(evidence: evidence, preferred: reason?.attemptedFeature)
             shared = window
-            App.showSecondaryWindow(window)
-            let state = ProTransitionManager.shared.state
-            state.hasSeenFullUpgrade = true
-            state.hasSeenProactiveDay15 = true
-            state.recordMessage()
+            window.present {
+                let state = ProTransitionManager.shared.state
+                state.hasSeenFullUpgrade = true
+                state.hasSeenProactiveDay15 = true
+                state.recordMessage()
+            }
         }
     }
 

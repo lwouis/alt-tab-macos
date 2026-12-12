@@ -11,11 +11,11 @@ class Day35FinalWindow: ProPromptWindow {
                   ProTransitionManagerTestable.evaluateSwitcherOpen(ProTransitionManager.shared.currentState()) == .showDay35Final else { return }
             let window = Day35FinalWindow(evidence: evidence, preferred: ProTransitionManager.shared.state.lastIntent)
             shared = window
-            App.showSecondaryWindow(window)
-            guard window.isVisible else { return }
-            let state = ProTransitionManager.shared.state
-            state.hasSeenDay35 = true
-            state.recordMessage()
+            window.present {
+                let state = ProTransitionManager.shared.state
+                state.hasSeenDay35 = true
+                state.recordMessage()
+            }
         }
     }
 

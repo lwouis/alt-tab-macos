@@ -37,6 +37,12 @@ class ProPromptWindow: NSWindow {
         isReleasedWhenClosed = false
     }
 
+    func present(onShown: () -> Void) {
+        App.showSecondaryWindow(self)
+        guard isVisible else { return }
+        onShown()
+    }
+
     /// Shrink-wrap the window's height around its content. Called after building the content view, and
     /// again when a tab changes, since its heading can wrap differently.
     func fitContentHeight() {

@@ -509,6 +509,15 @@ final class ProPromptFlowTests: XCTestCase {
         }
     }
 
+    func testOnlyVisibleTrialWindowsAcknowledgePresentation() {
+        let size = NSSize(width: 100, height: 100)
+        let hidden = Day15FullUpgradeWindow(size: size)
+        hidden.present { XCTFail("An unsuccessful request must leave the announcement eligible") }
+        var shown = 0
+        VisibleExpiryWindow(size: size).present { shown += 1 }
+        XCTAssertEqual(shown, 1)
+    }
+
     func testVisibleExpiryAnnouncementPreventsAnAdditionalGate() {
         Day15FullUpgradeWindow.shared = VisibleExpiryWindow(size: NSSize(width: 100, height: 100))
         defer { Day15FullUpgradeWindow.shared = nil }

@@ -36,6 +36,7 @@ class ProTransitionState {
 extension App {
     static let name = "AltTab"
     static var hideUiCount = 0
+    static func showSecondaryWindow(_ window: NSWindow) {}
     static func hideUi() {
         hideUiCount += 1
         SwitcherSession.current = nil
