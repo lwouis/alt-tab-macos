@@ -9,7 +9,7 @@ model's by what it says about the user. Four groups:
 
 - **a plain activation names an app and nothing else** — `frontProcessChanged` carries whether AltTab
   already expects a verification read. Otherwise an ordinary activation can retain the focused window the app last reported.
-- **a namer names a window of one app** — the click, and the app answering about itself. AltTab's own switch
+- **a namer names a window of one app** — the app answers about itself. AltTab's own switch
   is not a namer: it is heard through the activation and the app's answers, like any other switch
 - **an app failing to answer names nothing, and says so** — the bounded read coming back empty is
   `focusedWindowUnknown`, which is a value rather than a silence
@@ -56,8 +56,13 @@ model's by what it says about the user. Four groups:
   activation. Cancelling the overview keeps background facts without selecting a background window.
   A later activation cannot use a settled report from the cancelled overview as confirmation.
 - A delayed read for an earlier visit is discarded before sending it to the app.
-- **testAClickFrontsItsWindowWithoutWaitingForTheActivation** — the click names both levels at once, so it
-  fronts a window of an app that has not activated yet. The only source that survives a wedged app.
+- **testClickAloneCannotChangeEitherLevelOfAttention** — the click asks for fresh evidence on activation.
+  A timeout leaves the window unknown and the earlier history intact.
+- **testOnlyANewAnswerCanConfirmAClickActivation** — a notification pending before the click cannot
+  confirm that visit.
+- **testVerifiedRaiseOnlyChangesDisplayOrderUntilTheAppAnswers** — a verified raise can temporarily
+  reorder the switcher while AX is silent. Redirection replaces that order with confirmed focus.
+- **testRaiseRequiresActivationMatchingWindowAndSameVisit** — ignore stale physical observations.
 - **testAFocusThatDidNotTakeLeavesTheFrontAlone** — #6055. AltTab's switch moves nothing by itself: when the
   focus did not take, the read of the target app afterwards is a fact about that app, and the front stays
   where the OS left it.

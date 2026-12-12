@@ -89,7 +89,7 @@ class CliServer {
                         appName: $0.application.localizedName,
                         appBundleId: $0.application.bundleIdentifier,
                         spaceIndexes: $0.spaceIndexes,
-                        lastFocusOrder: $0.lastFocusOrder,
+                        lastFocusOrder: AttentionEngine.switcherOrder($0),
                         creationOrder: $0.creationOrder,
                         isTabbed: $0.isTabbed,
                         isHidden: $0.isHidden,
@@ -196,7 +196,7 @@ class CliServer {
             return noOutput
         }
         if rawValue.hasPrefix("--focusUsingLastFocusOrder="),
-           let lastFocusOrder = Int(rawValue.dropFirst("--focusUsingLastFocusOrder=".count)), let window = (Windows.list.first { $0.lastFocusOrder == lastFocusOrder }) {
+           let lastFocusOrder = Int(rawValue.dropFirst("--focusUsingLastFocusOrder=".count)), let window = (Windows.list.first { AttentionEngine.switcherOrder($0) == lastFocusOrder }) {
             window.focus()
             return noOutput
         }
@@ -261,7 +261,8 @@ class CliServer {
                 spaceIndexes: w.spaceIndexes,
                 spaceIsBorrowed: w.spaceIsBorrowed,
                 screenId: w.screenId as String?,
-                lastFocusOrder: w.lastFocusOrder,
+                lastFocusOrder: AttentionEngine.switcherOrder(w),
+                confirmedFocusOrder: w.lastFocusOrder,
                 creationOrder: w.creationOrder,
                 focusedAt: w.focusedAt,
                 position: w.position,
@@ -556,6 +557,7 @@ class CliServer {
         var spaceIsBorrowed: Bool
         var screenId: String?
         var lastFocusOrder: Int
+        var confirmedFocusOrder: Int
         var creationOrder: Int
         var focusedAt: TimeInterval
         var position: CGPoint?

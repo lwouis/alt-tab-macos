@@ -91,8 +91,10 @@ final class SelectionResolverTests: XCTestCase {
                 input.previousWindowWhileConfirming = driver.previousWindowWhileConfirming.map { String($0.wid) }
                 return SelectionResolver.initialPickIndex(input).map { order[$0] }
             }
-            apply(driver.decideDirected(pid: destination, wid: 20, context: ctx))
-            apply(driver.decideDirected(pid: 1, wid: 10, context: ctx))
+            apply(driver.decide(.appActivated(pid: destination, now: 0), context: ctx))
+            apply(driver.decide(.axFocusedWindowRead(pid: destination, wid: 20, viaActivationRead: false), context: ctx))
+            apply(driver.decide(.appActivated(pid: 1, now: 0), context: ctx))
+            apply(driver.decide(.axFocusedWindowRead(pid: 1, wid: 10, viaActivationRead: false), context: ctx))
             XCTAssertEqual(shortcut(), "20")
             if external { ctx.selectionSnapshot = { (1, true) } }
             apply(driver.decide(.appActivated(pid: destination, now: 1), context: ctx))
@@ -145,8 +147,10 @@ final class SelectionResolverTests: XCTestCase {
                 input.previousWindowWhileConfirming = driver.previousWindowWhileConfirming.map { String($0.wid) }
                 return SelectionResolver.initialPickIndex(input).flatMap { list[$0].wid }
             }
-            apply(driver.decideDirected(pid: app, wid: remote, context: ctx))
-            apply(driver.decideDirected(pid: 1, wid: finder, context: ctx))
+            apply(driver.decide(.appActivated(pid: app, now: 0), context: ctx))
+            apply(driver.decide(.axFocusedWindowRead(pid: app, wid: remote, viaActivationRead: false), context: ctx))
+            apply(driver.decide(.appActivated(pid: 1, now: 0), context: ctx))
+            apply(driver.decide(.axFocusedWindowRead(pid: 1, wid: finder, viaActivationRead: false), context: ctx))
             overview = (1, true)
             let offer = try XCTUnwrap(driver.offerSemantic(pid: app, wid: picked, context: ctx))
             if settledBeforeActivation {

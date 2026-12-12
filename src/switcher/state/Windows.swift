@@ -126,7 +126,7 @@ class Windows {
                 ApplicationRepresentativeCandidate(id: $0.id,
                     isCurrentAttention: $0.cgWindowId == currentWid,
                     isLastAttention: $0.cgWindowId == lastAttendedWid,
-                    isMainWindow: $0.isMainWindow, lastFocusOrder: $0.lastFocusOrder,
+                    isMainWindow: $0.isMainWindow, lastFocusOrder: AttentionEngine.switcherOrder($0),
                     creationOrder: $0.creationOrder)
             }
             let stableId = SwitcherSession.current?.representativeByPid[pid]
@@ -321,7 +321,7 @@ class Windows {
         return list.map {
             SelectionWindow(id: $0.id,
                             visible: shouldDisplay($0),
-                            lastFocusOrder: $0.lastFocusOrder,
+                            lastFocusOrder: AttentionEngine.switcherOrder($0),
                             isMinimized: $0.isMinimized,
                             isWindowlessApp: $0.isWindowlessApp,
                             appearedAfterSummon: !(presentAtSummon?.contains($0.id) ?? true))
@@ -599,7 +599,7 @@ class Windows {
     /// **A window exact attention evidence named before ordinary discovery completed.** The WindowServer row
     /// supplies physical state while AX acquisition catches up.
     ///
-    /// **Only for a window a click, AltTab, or an app focus notification named.** Retaining every unresolved WindowServer
+    /// **Only for a window AltTab or an app focus notification named.** Retaining every unresolved WindowServer
     /// row was tried and reverted: a healthy app fails to resolve a wid constantly, because a background
     /// native tab exposes no AX window element at all, and tracking those made them look already-tracked to
     /// the inactive-tab brute force, which then never went looking for them. A tab group came back with one
@@ -694,7 +694,7 @@ class Windows {
     }
 
     /// Exact attention named this window, so it is shown on that evidence rather than waiting for AX
-    /// acquisition. This covers a click, AltTab's own target, and the app's focus notification. Admission
+    /// acquisition. This covers AltTab's own target and the app's focus notification. Admission
     /// only: it does not move the window order.
     static func promoteAttentionEvidence(_ wid: CGWindowID) {
         let representativeWid = WindowSurfaceInventory.representativeWid(wid)

@@ -1,16 +1,6 @@
 import Foundation
 import CoreGraphics
 
-/// What the click channel saw. Only `clickActivation` has ever been observed firing — see `AttentionSubtype`,
-/// where 18 (`clickReactivation`) and 19 (`commandBacktick`) are decoded and dead. They stay named because
-/// the decoder still distinguishes them and a future OS may start emitting them.
-enum DirectedAttentionKind: Equatable {
-    case clickActivation
-    // periphery:ignore - never constructed today; kept for the reason above
-    case clickReactivation
-    case commandBacktick
-}
-
 /// An AX semantic answer stamped when it enters the main-thread model, before burst settling or discovery
 /// can delay it. The sequence therefore expresses observation order, not timer completion order.
 struct SemanticAttentionOffer: Equatable {
@@ -93,16 +83,47 @@ struct AttentionDriver {
             observedWid: Self.namedWindow(in: input) ?? result.observedWid, readPid: result.readProcess?.pid)
     }
 
-    /// A click naming its target. The strongest evidence in the system and the earliest: it lands before the
-    /// app has reacted, and it is right even when the app never reacts at all. In practice this is always the
-    /// cross-app click — see `AttentionSubtype`, where 18 and 19 are decoded but never observed.
-    mutating func decideDirected(pid: pid_t, wid: CGWindowID, context: Context) -> Outcome {
-        guard let process = register(pid, context), let identity = identity(wid, process, context) else {
-            return Outcome(wid: nil, reason: "unknownProcess", observedWid: wid, readPid: nil)
+    /// One click can invalidate the cached answer on the next activation. A slow app may
+    /// leave the switcher with only physical ordering evidence for the duration of this visit.
+    struct Click: Equatable {
+        let window: WindowIdentity
+        let sequence: IngressSequence
+    }
+    private var click: Click?
+    private(set) var raisedWindow: WindowIdentity?
+
+    @discardableResult
+    mutating func activationClick(_ pid: pid_t, wid: CGWindowID, context: Context) -> Click? {
+        guard let process = context.generation(pid), process != attention.frontProcess else { return nil }
+        click = Click(window: WindowIdentity(process: process, wid: wid), sequence: nextAttention())
+        pendingOffers[process] = nil
+        raisedWindow = nil
+        return click
+    }
+
+    mutating func needsOrderCheck(_ event: Click) -> Bool {
+        guard click == event else { return false }
+        guard needsWindowFromApp(event.window.process) else {
+            click = nil
+            return false
         }
-        let result = reduceAttention([.named(.click, observed: identity.observed,
-            representative: identity.representative, nextAttention())])
-        return Outcome(wid: result.wid, reason: result.reason, observedWid: wid, readPid: nil)
+        return true
+    }
+
+    mutating func observedOrder(_ event: Click, first: CGWindowID?) {
+        guard needsOrderCheck(event) else { return }
+        click = nil
+        if first == event.window.wid { raisedWindow = event.window }
+    }
+
+    static func switcherOrder(_ rank: Int, raisedRank: Int) -> Int {
+        if rank == raisedRank { return 0 }
+        return rank < raisedRank ? rank + 1 : rank
+    }
+
+    private mutating func clearClick() {
+        click = nil
+        raisedWindow = nil
     }
 
     /// Stamp an AX answer at ingress. Settling may delay when it is reduced, but never redates it.
@@ -126,8 +147,7 @@ struct AttentionDriver {
         return OverviewOrigin(episode: episode, previous: attention.focusedWindow[process]?.observed)
     }
 
-    /// Reduce the already-stamped answer. A click that arrived during the settle interval has a later
-    /// sequence and wins even though this method is called last.
+    /// An older offer cannot overtake the AX answer that superseded it during settling.
     mutating func decideSemantic(_ offer: SemanticAttentionOffer, context: Context) -> Outcome {
         syncFrontmost(context)
         guard let pending = pendingOffers[offer.process], pending.offer == offer else {
@@ -164,6 +184,7 @@ struct AttentionDriver {
     }
 
     mutating func processExited(_ generation: ProcessGeneration) {
+        if click?.window.process == generation || raisedWindow?.process == generation { clearClick() }
         pendingOffers[generation] = nil
         if overviewSelection?.process == generation { overviewSelection = nil }
         if attention.frontProcess == generation || previousWindowWhileConfirming?.process == generation { previousWindowWhileConfirming = nil }
@@ -251,6 +272,7 @@ struct AttentionDriver {
         case let .appActivated(pid, _):
             guard let process = register(pid, context) else { return [] }
             let selection = context.selectionSnapshot()
+            let clicked = click?.window.process == process
             let afterSelection = selection.isVisible || selection.episode != selectionEpisode
             let postFocusRead = context.answerPending(pid)
             if attention.frontProcess == process, attention.visibleFront != nil, !postFocusRead {
@@ -260,7 +282,7 @@ struct AttentionDriver {
             let returningBeforeSettle = pendingOffers[process]?.left == true
             observeActivation(process, selection, postFocusRead)
             if !selection.isVisible { selectionEpisode = selection.episode }
-            let needsWindow = afterSelection || returningBeforeSettle || fact.map {
+            let needsWindow = clicked || afterSelection || returningBeforeSettle || fact.map {
                 context.onOtherSpace($0.target.wid) || context.representativeOf($0.observed.wid) != $0.target.wid
             } == true
             let pending = awaitingOverview == process || postFocusRead || (pendingOffers[process] != nil && !returningBeforeSettle)
@@ -276,6 +298,7 @@ struct AttentionDriver {
             guard awaitingOverview != process else { return [] }
             return [.named(.app, observed: identity.observed, representative: identity.representative, nextAttention())]
         case let .windowDestroyed(wid), let .livenessConfirmedDead(wid):
+            if click?.window.wid == wid || raisedWindow?.wid == wid { clearClick() }
             if previousWindowWhileConfirming?.wid == wid { previousWindowWhileConfirming = nil }
             return [.windowInvalidated(wid)]
         case .windowFocused, .windowOrderedIn, .windowOrderedOut, .windowCreated,
@@ -343,7 +366,12 @@ struct AttentionDriver {
            pending.offer.sequence < sequence, attention.focusedWindow[window.process]?.sequence == sequence {
             pendingOffers[window.process] = nil
         }
+        if attention.visibleFront != nil {
+            if click?.window.process == attention.frontProcess { click = nil }
+            raisedWindow = nil
+        }
         if previous != attention.frontProcess {
+            if click?.window.process != attention.frontProcess { clearClick() }
             if let previous { pendingOffers[previous]?.left = true }
             if let current = attention.frontProcess, pendingOffers[current]?.left == true { pendingOffers[current] = nil }
             if overviewSelection?.process != attention.frontProcess { overviewSelection = nil }

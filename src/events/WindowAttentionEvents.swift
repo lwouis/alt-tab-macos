@@ -25,7 +25,7 @@ import Cocoa
 /// | `CGEventTapCreateForPid` | yes, but one tap per app |
 ///
 /// **Listen-only, and masked to type 13 alone.** It is not in the HID stream and it absorbs nothing, so it
-/// cannot gate the cursor the way #5911's active tap did. It reads three integer fields and forwards them;
+/// cannot gate the cursor the way #5911's active tap did. It reads only integer fields;
 /// keyboard events carry `field 51 = 0` and were verified to expose no key content through this accessor.
 ///
 /// **A stalled app delays this tap only when it is mid-activation.** Eight trials, one variable at a time:
@@ -37,39 +37,28 @@ import Cocoa
 /// alarming: there is no regime in which the tap goes quiet while another source stays fast, so no rule may
 /// be written on "the tap arrived first, therefore nothing else can be pending".
 ///
-/// **This is a prediction, not a transcription.** The acquire side is the app's own private RPC and the
-/// WindowServer does not echo it, so nothing confirms the winner. A click on a hung app fires subtype 9 for a
-/// window that then never takes key — and stamping it anyway is the deliberate product decision: the
-/// WindowServer has already raised that window and made its process frontmost, which is what the user just
-/// asked for. Correction, when the app disagrees, is one transaction being corrected rather than two.
-///
-/// Results reach the model through `AttentionDriver`: a click names both the app and the window at once.
+/// Subtype 9 is an activation request. A stalled app can have a window raised without
+/// ever making it key. Only the app can confirm focus (CF-12, CF-13).
 class WindowAttentionEvents {
-    /// CGS field ids. Not in `CGEventTypes.h`, but `CGEventGetIntegerValueField` is public API and these are
-    /// the ids its private cousin `SLEventGetEventRecord` reads the same values from — cross-checked field by
-    /// field against the raw `SLSEventRecord` on macOS 26.6.
+    /// Field 40 is kCGEventTargetUnixProcessID. The private field IDs were
+    /// checked against the raw SLSEventRecord on macOS 26.6.
     private struct Fields {
         let targetPid: CGEventField
         let windowId: CGEventField
-        let recordLength: CGEventField
         let subtype: CGEventField
 
         init?() {
             guard let targetPid = CGEventField(rawValue: 40),
                   let windowId = CGEventField(rawValue: 51),
-                  let recordLength = CGEventField(rawValue: 50),
                   let subtype = CGEventField(rawValue: 83) else { return nil }
             self.targetPid = targetPid
             self.windowId = windowId
-            self.recordLength = recordLength
             self.subtype = subtype
         }
     }
     private static let fields = Fields()
     /// AppKit-defined events. `NSEvent.EventType.appKitDefined` is 13; the mask is that bit alone.
     private static let appKitDefinedType = 13
-    /// the record length every measured type-13 event carried, used as the layout probe
-    private static let expectedRecordLength = 248
 
     private static var eventTap: CFMachPort?
     /// Independent kill switch: a provider this experimental must be switchable off without touching the
@@ -120,44 +109,38 @@ class WindowAttentionEvents {
         return Unmanaged.passUnretained(event)
     }
 
-    /// **Fails closed on an unknown layout.** If the record length is not what every measurement produced,
-    /// the field ids may mean something else on this OS build and a wid read from them would be a guess. The
-    /// event is counted as invalid and nothing is stamped.
-    private static func decode(_ event: CGEvent) {
-        guard let fields else { return }
-        let length = event.getIntegerValueField(fields.recordLength)
-        guard length == expectedRecordLength else { return invalid(nil) }
-        let subtype = Int(event.getIntegerValueField(fields.subtype))
-        guard let kind = AttentionSubtype(rawValue: subtype) else { return other(subtype) }
-        let wid = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(fields.windowId))
-        let pid = pid_t(truncatingIfNeeded: event.getIntegerValueField(fields.targetPid))
-        guard wid != 0, pid > 0 else { return invalid(subtype) }
-        DispatchQueue.main.async { deliver(kind, pid: pid, wid: wid) }
+    /// macOS 27.3 changed the record length without changing the target fields.
+    /// Only QA needs the length to flag new formats (CF-08, CF-09).
+    private static func recordLength(_ event: CGEvent) -> Int64? {
+        #if DEBUG
+        return CGEventField(rawValue: 50).map { event.getIntegerValueField($0) }
+        #else
+        return nil
+        #endif
     }
 
-    private static func deliver(_ kind: AttentionSubtype, pid: pid_t, wid: CGWindowID) {
+    private static func decode(_ event: CGEvent) {
+        guard let fields else { return }
+        let subtype = Int(event.getIntegerValueField(fields.subtype))
+        guard let kind = AttentionSubtype(rawValue: subtype) else { return other(subtype) }
+        let length = recordLength(event)
+        let wid = CGWindowID(truncatingIfNeeded: event.getIntegerValueField(fields.windowId))
+        let pid = pid_t(truncatingIfNeeded: event.getIntegerValueField(fields.targetPid))
+        guard wid != 0, pid > 0 else { return TrackingTelemetryRecorder.attentionTapInvalid(length: length, subtype: subtype) }
+        DispatchQueue.main.async { deliver(kind, length: length, pid: pid, wid: wid) }
+    }
+
+    private static func deliver(_ kind: AttentionSubtype, length: Int64?, pid: pid_t, wid: CGWindowID) {
         guard !isOurOwnPanel(pid) else { return }
-        switch kind {
-        case .clickActivate, .clickReactivate:
-            AttentionEngine.directedAttention(.clickActivation, pid: pid, wid: wid, subtype: kind.rawValue)
-        case .commandBacktick:
-            AttentionEngine.directedAttention(.commandBacktick, pid: pid, wid: wid, subtype: kind.rawValue)
-        case .resignA, .resignB:
-            // Diagnostics only, never a winner. A resign fires in pairs a millisecond apart, and one of them
-            // has been measured naming the window that had just ACQUIRED key — so "the last resign names who
-            // really had it" is false, and a hung app can leave a Space with no key window at all while its
-            // resign still fired.
-            TrackingTelemetryRecorder.attentionResign(pid: pid, wid: wid, subtype: kind.rawValue)
-        }
+        TrackingTelemetryRecorder.sessionTapEvent(length: length, subtype: kind.rawValue, pid: pid, wid: wid)
+        // A resign can name the window which just acquired key. Neither it nor a cycle confirms focus.
+        guard kind == .clickActivate || kind == .clickReactivate else { return }
+        AttentionEngine.activationClick(pid: pid, wid: wid)
     }
 
     /// AltTab's own panels take no attention: the switcher appearing is not the user going somewhere.
     private static func isOurOwnPanel(_ pid: pid_t) -> Bool {
         pid == AXUIElement.currentProcessPid
-    }
-
-    private static func invalid(_ subtype: Int?) {
-        TrackingTelemetryRecorder.attentionTapInvalid(subtype: subtype)
     }
 
     private static func other(_ subtype: Int) {

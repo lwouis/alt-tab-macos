@@ -92,10 +92,9 @@ struct TrackingTelemetryState: Equatable {
         }
     }
 
-    /// A type-13 event the tap decoded, or refused to. An undecodable event is counted, never guessed at: the
-    /// field layout is private, so an unknown one means the OS changed under us and the provider must fail
-    /// closed rather than stamp a wid it inferred.
+    /// QA checks the reported length independently of whether the event named a valid target.
     mutating func recordSessionTapEvent(subtype: Int?, pid: Int32?, wid: UInt32?, decoded: Bool,
+                                        length: Int64? = nil,
                                         at: TimeInterval) {
         if decoded { sessionTap.decodedCount += 1 } else { sessionTap.invalidCount += 1 }
         sessionTap.lastEventAt = at
@@ -104,6 +103,7 @@ struct TrackingTelemetryState: Equatable {
             $0.source = TrackingProvider.annotatedSession.telemetryName
             $0.pid = pid
             $0.wid = wid
+            $0.recordLength = length
             $0.subtype = subtype
             $0.status = decoded ? "decoded" : "invalid"
         }
@@ -144,6 +144,7 @@ struct TelemetryRecord: Codable, Equatable {
     var wid: UInt32?
     var generation: UInt64?
     var status: String?
+    var recordLength: Int64?
     var subtype: Int?
     var count: Int?
 }

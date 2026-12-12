@@ -2,12 +2,12 @@ import Foundation
 
 /// **Attention is two facts, not one, and they come from different places.**
 ///
-/// Which app has attention comes from `NSWorkspace` and from the click's pid. Which window inside that app
+/// Which app has attention comes from `NSWorkspace`. Which window inside that app
 /// normally comes from that app, over Accessibility. Modelled separately, a late answer from app X is only a
 /// fact about X; it cannot compete with whichever process is now in front.
 ///
-///     frontProcess                <- NSWorkspace, and the click's pid
-///     focusedWindow[process]      <- that app's own answer, the click's wid, one bounded read
+///     frontProcess                <- NSWorkspace
+///     focusedWindow[process]      <- that app's own answer, one bounded read
 ///     the visible front           == the app’s focused window unless its answer needs confirming
 ///
 /// The design is measured rather than reasoned: twelve focus scenarios with all four signal sources on one
@@ -66,7 +66,6 @@ enum AttentionModel {
             // The app can name its window before activation, then finish settling that answer while the
             // activation read is in flight. That read has a later issue sequence but is only a fallback.
             if namer == .activationRead, state.frontProcess == process, before != nil { return .none }
-            if namer.carriesTheFrontProcess { state.frontProcess = process }
             state.focusedWindow[process] = FocusedWindowFact(observed: observed, target: target,
                 sequence: sequence)
             // R2, every namer writes a fact, never a command. A late answer from an app the user has already
@@ -169,17 +168,11 @@ struct FocusedWindowFact: Equatable {
     var sequence: IngressSequence
 }
 
-/// Who named the window. The click carries the front process with it, because the user's action names the app
-/// and the window in the same breath; the other two are the app talking about itself.
 enum AttentionNamer: Equatable {
-    /// the type-13 click channel — the earliest source there is, and the only one that survives a wedged app
-    case click
     /// the app's own accessibility answer about which of its windows is focused
     case app
     /// the one bounded `kAXFocusedWindow` read fired on an activation that named no window
     case activationRead
-
-    var carriesTheFrontProcess: Bool { self == .click }
 }
 
 enum AttentionModelInput: Equatable {

@@ -14,7 +14,7 @@ lets AltTab's own request back in through some other surface.
                                                                                                  │
     the app's AXObserver ─→ AxObserverRegistry ─→ AttentionEngine.axSemanticFocus ───────────────┤
                                                                                                  │
-    the click (type 13) ──→ WindowAttentionEvents ─→ AttentionEngine.directedAttention ──────────┤
+    the click (type 13) ──→ WindowAttentionEvents ─→ AttentionEngine.activationClick ────────────┤
                                                                                                  ▼
                                              AttentionDriver.translate ─→ AttentionModel.reduce
                                                                                                  │
@@ -36,7 +36,7 @@ one-window-per-app representation consume this statement. Unknown is never inter
 
 ## Who may write the order
 
-- **an attention decision** — a click naming its target, or an app answering which of its windows it
+- **an attention decision** — an app answering which of its windows it
   considers focused (including Cmd+`). The only source that may claim the user moved.
 - An external activation can identify the app before Mission Control identifies the selected window.
   When the overview or Space membership calls the stored window into question, the order waits for a
@@ -94,11 +94,13 @@ worse-looking but safer answer than guessing from z-order, and it is the central
 A window that never took keys has no attention record at all, so it sorts behind every window with confirmed
 focus history.
 
-The type-13 channel makes a cross-app click trackable even when the target app is wedged, including when the
-window beat ordinary discovery. There is no equivalent signal for an in-app click inside an already-front,
-wedged app: the measurements produced no type-13, AX, WindowServer, or workspace event. That case is
-unobservable and cannot be made resilient by another arbitration rule. A programmatic activation of a
-wedged app likewise names only its process; the model preserves its last confirmed per-app window.
+A type-13 activation click calls the cached answer into question. If the activated app has
+no window answer 250 ms after the click, a single off-main WindowServer snapshot checks the first
+normal on-screen window of that process. Only a match with the clicked window can temporarily
+put it first in the switcher. Changing apps, closing that window or receiving a focus answer
+ends this display order. No focus timestamp, tab selection or application focus is written.
+The CLI exposes the switcher rank as `lastFocusOrder` and the stored rank as `confirmedFocusOrder`
+in QA snapshots. CF-13 checks the drawn tile and the unchanged focus timestamp.
 
 ## Timing bounds
 
@@ -106,9 +108,7 @@ wedged app likewise names only its process; the model preserves its last confirm
 answers once per window and ends where it started (#5974). An app redirecting focus may end on a different
 window (WL-04). Recent user input selects the short quiet interval, and an app acting on its own gets
 longer to finish. The policy's [timing rules and examples](AttentionSettlePolicySpecs.md) give the bounds.
-The AX answer's process generation and ingress sequence are captured on arrival, so an exact click
-arriving during the settle remains newer when the timer fires. Changes spaced beyond the quiet interval
-commit separately.
+An AX answer retains its original sequence while it settles. A newer answer can supersede it.
 
 The activation read has a separate 250ms messaging timeout. It is a blocking-IPC safety bound, not
 an arbitration delay: it runs off-main and only when the current activation lacks a confirmed window and a verification read.

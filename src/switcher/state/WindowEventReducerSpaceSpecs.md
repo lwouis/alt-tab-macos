@@ -122,7 +122,7 @@ reactive topology read advances it, including the leading edge of a later Space 
 
 ### G. A window admitted on attention learns its Space when its discovery lands
 
-Exact attention (a click, AltTab's own target, an app's focus notification) can admit a window from its
+Exact attention (AltTab's own target or an app's focus notification) can admit a window from its
 WindowServer row before AX discovery describes it. That discovery then lands for a window that is already
 tracked, so it is not `newlyTracked`, and the membership it read was dropped. The window kept
 `.unavailable`, which the app-side close check reads as "outside the query's scope": a window the app had

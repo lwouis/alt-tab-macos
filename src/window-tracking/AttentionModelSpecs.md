@@ -4,8 +4,8 @@ The kernel behind `AttentionOrderSpecs.md`, which is the one-page statement of w
 order. Attention as two levels: which app has it, and which of that app's windows has it. The two come from
 different places and are never compared with each other.
 
-    frontProcess             <- NSWorkspace, and the click's pid
-    focusedWindow[process]   <- that app's own answer, the click's wid, one bounded read
+    frontProcess             <- NSWorkspace
+    focusedWindow[process]   <- that app's own answer, one bounded read
     the visible front        == the focused-window fact while it applies to the active app
 
 The measurement base is twelve focus scenarios recorded with all four signal sources on one clock.
@@ -17,7 +17,7 @@ may erase a cached answer when its window ceases to exist; it never names or mov
 
 ## Levels
 
-- `frontProcess` is set by an app activation, and by the one namer that carries an app with it: the click.
+- `frontProcess` is set by an app activation.
   An app's own answer never changes which app is in front.
 - `focusedWindow` is per process. Two apps holding different facts is not a conflict, it is the normal state.
 - while an activation needs fresh window evidence, the current user context names only the application
@@ -35,17 +35,15 @@ may erase a cached answer when its window ceases to exist; it never names or mov
 - **unknown is a value** — a read that came back empty does not move the front, and does not erase what the
   app said before it. No guess is substituted from stacking order.
 - An activation identifies the application. Ordinarily its reported focused-window property survives a
-  change of active app. A new window-selection overview, an observed Space mismatch, or a change of tab
+  change of active app. A cross-app click, a new window-selection overview, an observed Space mismatch, or a change of tab
   representative calls that answer into question. The new app's window stays unknown and the order stays as it was
-  until the app or a click identifies a window.
+  until the app identifies a window.
 - A pending app notification or post-focus verification supplies its own answer. While the observed
   window overview is still up, wait for the OS to dismiss it. A known app ordinarily gets one settle
   interval to publish its change. If dismissal or a settled echo leaves the window unknown, the
   fallback read can start immediately in the background. Silence never names a window.
 - a confirmed window moves to the front even when it matches the app's last window. A fallback read
   arriving after confirmation cannot replace it.
-- **the app outranks the click** — not as a rule of its own, but because the app's answer arrives later and
-  arrival is the sequence. The click is a prediction; the app's answer is the outcome.
 - a settle taking the LAST answer per process is correct with no extra rule, and lives in the impure caller
   (`AttentionEngine.axSemanticFocus`). A raise burst produced four true answers inside 0.6 ms and
   ended on the window it started on; a deferred burst emits in generation order with the click's outcome
@@ -75,9 +73,7 @@ may erase a cached answer when its window ceases to exist; it never names or mov
 - `testActivationWithNoFactAsksForOneBoundedRead` — the one hole, and the one trigger.
 - `testMissionControlSelectionMovesOnlyTheWindowPicked` — an external pick preserves the previous window.
 - `testInvalidatedWindowMakesTheNextActivationReadAgain` — a dead cached window is not resurrected.
-- `testClickCarriesBothLevels` — the click names the app and the window at once.
 - `testAnAppAnswerNeverChangesWhichAppIsInFront` — a fact is never a command.
-- `testTheAppCorrectsTheClickBecauseItArrivesLater` — the outcome beats the prediction, by arrival.
 - `testTheBoundedReadCannotOverwriteAFresherAnswerFromItsOwnApp` — where per-process monotonicity bites.
 - `testAcrossProcessesNothingIsCompared` — and where it deliberately does not.
 - `testAnUnknownReadNeitherMovesNorErasesTheFront` — unknown is a value.

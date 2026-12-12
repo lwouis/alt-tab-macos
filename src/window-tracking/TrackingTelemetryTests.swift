@@ -7,7 +7,7 @@ final class TrackingTelemetryTests: XCTestCase {
     /// has to be added here first, which is the point: the review is forced, not hoped for.
     private static let allowedKeys: Set<String> = [
         "v", "seq", "at", "kind", "source", "reason", "pid", "wid", "generation", "status",
-        "subtype", "count",
+        "subtype", "count", "recordLength",
     ]
 
     private func record(_ state: TrackingTelemetryState) -> TelemetryRecord {
@@ -34,13 +34,28 @@ final class TrackingTelemetryTests: XCTestCase {
         XCTAssertEqual(state.drainRecords().map { $0.seq }, [2, 3])
     }
 
+    func testDecodedClickReportsItsTargetAndLengthToQA() {
+        var state = TrackingTelemetryState()
+        for length: Int64? in [248, 288, 328, nil] {
+            state.recordSessionTapEvent(subtype: 9, pid: 4, wid: 5, decoded: true, length: length, at: 1)
+            let event = record(state)
+            XCTAssertEqual(event.recordLength, length)
+            XCTAssertEqual(event.status, "decoded")
+            XCTAssertEqual(event.subtype, 9)
+            XCTAssertEqual(event.pid, 4)
+            XCTAssertEqual(event.wid, 5)
+        }
+    }
+
     /// Unset fields are omitted from the encoding, so a record carries only what its own kind observed. A
     /// type-13 event that failed to decode names no window, and the record must not carry an empty or
     /// invented one.
     func testUnsetFieldsAreOmittedFromTheEncoding() {
         var state = TrackingTelemetryState()
-        state.recordSessionTapEvent(subtype: nil, pid: nil, wid: nil, decoded: false, at: 7)
+        state.recordSessionTapEvent(subtype: nil, pid: nil, wid: nil, decoded: false, length: 328, at: 7)
         let json = String(decoding: try! JSONEncoder().encode(record(state)), as: UTF8.self)
+        XCTAssertTrue(json.contains("\"recordLength\":328"))
+        XCTAssertFalse(json.contains("\"subtype\""))
         XCTAssertFalse(json.contains("\"wid\""))
         XCTAssertFalse(json.contains("\"pid\""))
         XCTAssertTrue(json.contains("\"kind\":\"sessionTap\""))
@@ -53,7 +68,7 @@ final class TrackingTelemetryTests: XCTestCase {
         state.recordAttentionRefused(pid: 4, wid: 6, source: .annotatedSession, reason: "ineligible", at: 2)
         state.recordAxProvider(pid: 4, state: .healthy, observerGeneration: 1, attempts: 2,
             capabilities: [.mainWindowChanged], lastError: .cannotComplete, at: 3)
-        state.recordSessionTapEvent(subtype: 9, pid: 4, wid: 5, decoded: true, at: 4)
+        state.recordSessionTapEvent(subtype: 9, pid: 4, wid: 5, decoded: true, length: 288, at: 4)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         for line in state.drainRecords().map({ String(decoding: try! encoder.encode($0), as: UTF8.self) }) {

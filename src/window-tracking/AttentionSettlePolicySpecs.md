@@ -19,7 +19,7 @@ order** — no other rule looks at runs of events any more.
 - an answer supersedes whatever that process had pending, **including its deadline** — otherwise a run
   commits `settle` after its FIRST member rather than after its last
 - every answer carries the process generation and ingress sequence allocated when AX delivered it; settling
-  delays commitment without redating the evidence behind a click that arrived during the delay
+  delays commitment without changing that sequence
 - a deadline is identified by that unique ingress sequence, so a timer left over from a superseded answer
   commits nothing even if two offers share the same clock reading
 - state is per process: one app's burst never delays another app's answer
@@ -48,6 +48,5 @@ focus about 310ms after the intermediate window. A user switching twice can stil
 - **testSeparateUserSwitchesKeepBothVisits** — two keyboard-driven switches 100ms apart each count.
 - **testSeparateProgrammaticSwitchesKeepBothVisits** — two app-driven changes that each settle count separately.
 
-The cross-policy integration case lives in `AttentionDriverTests`:
-`AX(B2) → exact click(B1) → AX timer fires` leaves B1 in front because the delayed AX offer retains its
-earlier sequence.
+In `testSemanticAnswerKeepsIngressOrderAcrossSettleDelay`, a later AX answer supersedes
+a pending offer even when the offer's timer fires last.

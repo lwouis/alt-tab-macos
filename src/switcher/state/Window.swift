@@ -23,6 +23,7 @@ class Window {
     /// etc. — so call sites stay unchanged without per-property boilerplate on this class.
     var state: WindowState {
         var s = tracked.storedWindowState
+        s.lastFocusOrder = AttentionEngine.switcherOrder(self)
         s.isTabbed = isTabbed
         s.isPhantom = isPhantom
         s.isHeldVisibleForTab = cgWindowId.map { Windows.windowsHeldVisibleForTab.contains($0) } ?? false

@@ -84,23 +84,16 @@ enum TrackingTelemetryRecorder {
 
     // MARK: the click channel
 
-    static func sessionTapEvent(subtype: Int, pid: pid_t?, wid: CGWindowID?, decoded: Bool) {
+    static func sessionTapEvent(length: Int64?, subtype: Int, pid: pid_t, wid: CGWindowID) {
         #if DEBUG
-        state.recordSessionTapEvent(subtype: subtype, pid: pid, wid: wid, decoded: decoded, at: now())
+        state.recordSessionTapEvent(subtype: subtype, pid: pid, wid: wid, decoded: true, length: length, at: now())
         #endif
     }
 
-    /// A window losing key. Counted, never used to name a winner.
-    static func attentionResign(pid: pid_t, wid: CGWindowID, subtype: Int) {
-        #if DEBUG
-        state.recordSessionTapEvent(subtype: subtype, pid: pid, wid: wid, decoded: true, at: now())
-        #endif
-    }
-
-    static func attentionTapInvalid(subtype: Int?) {
+    static func attentionTapInvalid(length: Int64?, subtype: Int) {
         #if DEBUG
         DispatchQueue.main.async {
-            state.recordSessionTapEvent(subtype: subtype, pid: nil, wid: nil, decoded: false, at: now())
+            state.recordSessionTapEvent(subtype: subtype, pid: nil, wid: nil, decoded: false, length: length, at: now())
         }
         #endif
     }
