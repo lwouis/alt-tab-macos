@@ -32,8 +32,8 @@ extension ProPromptWindow {
     /// The history is read before the window exists, so it opens on its final tab and height instead of
     /// switching both during its appearance.
     static func showWithTrialEvidence(userInitiated: Bool = false, _ show: @escaping (ProJourneyEvidence) -> Void) {
-        ProPromptHost.windowPresentation.load(using: UsageStats.loadTrialEvidence,
-            fallback: ProJourneyEvidence(),
+        ProPromptHost.windowPresentation.loadTrialEvidence(preferences: UsageStats.trialPreferenceEvidence,
+            using: UsageStats.loadTrialEvidence,
             canPresent: { ProPromptHost.canPresent(userInitiated: userInitiated) }, show: show)
     }
 

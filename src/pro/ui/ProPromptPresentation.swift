@@ -20,6 +20,12 @@ final class ProPromptPresentation {
         timeout = nil
     }
 
+    func loadTrialEvidence(preferences: ProJourneyEvidence,
+                           using read: (ProJourneyEvidence, @escaping (ProJourneyEvidence) -> Void) -> Void,
+                           canPresent: @escaping () -> Bool, show: @escaping (ProJourneyEvidence) -> Void) {
+        load(using: { read(preferences, $0) }, fallback: preferences, canPresent: canPresent, show: show)
+    }
+
     func load<Value>(using load: (@escaping (Value) -> Void) -> Void,
                      fallback: Value? = nil,
                      canPresent: @escaping () -> Bool, show: @escaping (Value) -> Void) {

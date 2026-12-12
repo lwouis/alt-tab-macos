@@ -1,6 +1,25 @@
 import XCTest
 
 final class ProPromptPresentationTests: XCTestCase {
+    func testSlowHistoryKeepsTheRecordedStyleWithoutInventingCounts() {
+        var deadline: DispatchWorkItem?
+        let presentation = ProPromptPresentation(scheduleTimeout: { deadline = $0 })
+        let preferences = ProJourneyEvidence(adoptedStyle: 2, usedAuto: true)
+        var complete: ((ProJourneyEvidence) -> Void)?
+        var shown = [ProJourneyEvidence]()
+        presentation.loadTrialEvidence(preferences: preferences, using: { snapshot, reply in
+            XCTAssertEqual(snapshot.adoptedStyle, 2)
+            complete = reply
+        }, canPresent: { true }, show: { shown.append($0) })
+        deadline?.perform()
+        XCTAssertEqual(shown.first?.adoptedStyle, 2)
+        XCTAssertEqual(shown.first?.usedAuto, true)
+        XCTAssertNil(shown.first?.searches)
+        XCTAssertNil(shown.first?.extraShortcuts)
+        complete?(ProJourneyEvidence(searches: 42))
+        XCTAssertEqual(shown.count, 1)
+    }
+
     func testUnavailableHistoryShowsFallbackOnceAndIgnoresLateHistory() {
         var deadline: DispatchWorkItem?
         let presentation = ProPromptPresentation(scheduleTimeout: { deadline = $0 })
