@@ -95,6 +95,9 @@ class Applications {
     }
 
     static func initialDiscovery() {
+        // WindowServer can discover an app during permission setup, before the AX runloop exists.
+        // Register those live generations now so their later focus changes are heard (OB-01).
+        list.forEach { AxObserverRegistry.shared.processStarted($0.pid) }
         addInitialRunningApplications()
         RunningApplicationsEvents.observe()
     }

@@ -9,6 +9,8 @@ decisions, and cancelling the generation synchronously on teardown.
 
 ## Capabilities and lifecycle
 
+- Apps discovered while the permission window is open start reporting focus changes when setup finishes.
+  Initial discovery registers the live processes already in the model as soon as the observer runloop is available.
 - The enabled capability set is exactly focused-window changed, main-window changed, title-changed,
   window-created, and element-destroyed. Focused-UI-element changed is deliberately not representable.
 - Three capabilities have been added to that set, each because it REPLACES work the app was already doing
