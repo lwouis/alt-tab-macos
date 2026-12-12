@@ -706,6 +706,21 @@ final class TabGroupResolverTests: XCTestCase {
         XCTAssertEqual(n.matchedWids, [140])
     }
 
+    func testTabSwitchDoesNotClaimAnotherVisibleWindowThroughAnOldLinkOrDuplicateTitle() {
+        let links: [CGWindowID] = [161, 162, 166]
+        let active = tw(wid: 161, position: CGPoint(x: 80, y: 600), title: "Recents", tabbedSiblingWids: links,
+                        isOrderedIn: true, tabCount: 3, tabGroupToken: 404)
+        let other = tw(wid: 166, position: CGPoint(x: 80, y: 80), title: "Recents", isTabbed: true,
+                       tabbedSiblingWids: links, isOrderedIn: true, tabCount: 3, tabGroupToken: 428)
+        let outgoing = tw(wid: 163, position: active.position, spaceIds: [], title: "Recents", tabGroupToken: 404)
+        for isNew in [false, true] {
+            let result = TabGroupResolver.matchSiblings(active: active, axTitles: Array(repeating: "Recents", count: 3),
+                sameAppWindows: [active, other, outgoing], activeIsNewlyDiscovered: isNew)
+            XCTAssertEqual(result.matchedWids, [163])
+            XCTAssertEqual(result.toUntabWids, [166])
+        }
+    }
+
     func testStabilityDoesNotKeepMembersReadInAnotherTabGroup() {
         // #6146, from the window rig in a VM: two same-frame tabbed windows on two Spaces. Launch geometry filed
         // tab 153 of the Space 2 window under the Space 1 window (147 and its tabs, all read with token 49).

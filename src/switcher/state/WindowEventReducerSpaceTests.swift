@@ -66,6 +66,70 @@ final class WindowEventReducerSpaceTests: XCTestCase {
         }
     }
 
+    func testSwitchToIncorrectlyGroupedFinderTabKeepsTheOtherWindowVisible() {
+        let join: CGWindowID = 240, leave: CGWindowID = 242, other: CGWindowID = 245
+        let titles = Array(repeating: "Recents", count: 3)
+        for joinFirst in [true, false] {
+            var s = state()
+            s.windows = [window(join, spaceId: 1, order: 2), window(leave, spaceId: 1, order: 0),
+                         window(other, spaceId: 1, order: 1)]
+            s.windows[0].spaceIsBorrowed = true
+            s.windows[1].position = CGPoint(x: 0, y: 600)
+            for i in [1, 2] {
+                s.windows[i].tabGroupObservation = .group(titles: titles, token: i == 1 ? 840 : 864)
+                s.windows[i].tabCount = 3
+                s.windows[i].isOrderedIn = true
+            }
+            s.formGroup([other, join], representative: other, reason: "geometry")
+            for added in [joinFirst, !joinFirst] {
+                _ = WindowEventReducer.reduce(&s, .spaceMembershipChanged(wid: added ? join : leave, spaceId: 1,
+                    added: added, now: added == joinFirst ? 2 : 2.001, inSpaceTransition: false))
+                if !added { _ = WindowEventReducer.reduce(&s, .windowOrderedOut(wid: leave, inSpaceTransition: false)) }
+            }
+            _ = WindowEventReducer.reconcile(&s)
+            XCTAssertEqual(Set(s.groups.siblingWids(of: join) ?? []), [join, leave])
+            XCTAssertFalse(s.groups.isTabbed(other))
+        }
+    }
+
+    func testCoincidentSpaceChangesCannotOverrideTwoKnownTabBars() {
+        var s = state()
+        s.windows = [window(100, spaceId: 1, order: 0), window(101, spaceId: 1, order: 1),
+                     window(102, spaceId: 1, order: 2)]
+        for i in s.windows.indices {
+            s.windows[i].tabGroupObservation = .group(titles: ["Recents", "Recents"], token: i == 0 ? 700 : 800)
+            s.windows[i].tabCount = 2
+            s.windows[i].isOrderedIn = i != 2
+        }
+        s.windows[2].spaceIsBorrowed = true
+        s.formGroup([101, 102], representative: 101, reason: "fixture")
+        _ = WindowEventReducer.reduce(&s, .spaceMembershipChanged(wid: 100, spaceId: 1, added: false,
+            now: 2, inSpaceTransition: false))
+        _ = WindowEventReducer.reduce(&s, .spaceMembershipChanged(wid: 102, spaceId: 1, added: true,
+            now: 2.001, inSpaceTransition: false))
+        XCTAssertEqual(Set(s.groups.siblingWids(of: 102) ?? []), [101, 102])
+        XCTAssertNil(s.groups.groupId(of: 100))
+    }
+
+    func testEarlyTabBarReadKeepsThePreviousWindowSecondDuringTheSwitch() {
+        let join: CGWindowID = 109, leave: CGWindowID = 111, previous: CGWindowID = 114
+        let bar = TabGroupObservation.group(titles: ["Recents", "Recents"], token: 247)
+        var s = state()
+        s.windows = [window(leave, spaceId: 1, order: 0), window(previous, spaceId: 1, order: 1),
+                     window(join, spaceId: 1, order: 2), window(115, spaceId: 1, order: 3)]
+        s.windows[3].isOrderedIn = true
+        s.windows[0].tabGroupObservation = bar
+        s.windows[1].isOrderedIn = true
+        s.windows[2].tabGroupObservation = bar
+        _ = WindowEventReducer.reduce(&s, .spaceMembershipChanged(wid: join, spaceId: 1, added: true,
+            now: 2, inSpaceTransition: false))
+        _ = WindowEventReducer.reduce(&s, .spaceMembershipChanged(wid: leave, spaceId: 1, added: false,
+            now: 2.001, inSpaceTransition: false))
+        XCTAssertEqual(s.window(join)?.lastFocusOrder, 0)
+        let targets = s.windows.filter { $0.wid != leave }.sorted { $0.lastFocusOrder < $1.lastFocusOrder }
+        XCTAssertEqual(targets.compactMap { $0.wid }, [join, previous, 115])
+    }
+
     // MARK: - A. The leading edge is the topology read, and nothing else
 
     /// The leading edge exists to make ONE cheap fact current before the summon that follows it. A repaint

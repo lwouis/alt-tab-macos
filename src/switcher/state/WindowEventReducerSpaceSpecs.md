@@ -147,3 +147,12 @@ capture never matched it (macOS 26, 2026-10-05).
 ## Merging standalone windows of different sizes
 
 During a Terminal merge, three standalone windows left the current Space together and retained their individual frames. When the visible window reports a new tab bar, AltTab can link those departures if the native tab count equals the number of departing windows plus the visible window. `testMergeUsesSimultaneousDeparturesOfUnequalStandaloneWindows` covers a tab bar reported before the departures and checks that a window that leaves later is left ungrouped.
+
+## Switching tabs between two visible Finder windows
+
+A Finder tab can retain another window’s frame while inactive. When a tab takes the place of a window on a Space and the other window still shows a different tab bar, AltTab keeps both windows available through the handover. This holds whichever Space notification arrives first. `testSwitchToIncorrectlyGroupedFinderTabKeepsTheOtherWindowVisible` exercises both orders.
+
+If Finder reports the incoming tab’s bar before its window is ordered in, the two halves of the switch still identify which tab took focus. The other Finder window keeps its place as the return target while the switcher is open. `testEarlyTabBarReadKeepsThePreviousWindowSecondDuringTheSwitch` reproduces this ordering.
+
+If the incoming window reports a different bar or a standalone window, the timing of the two
+Space changes cannot override that observation (testCoincidentSpaceChangesCannotOverrideTwoKnownTabBars).

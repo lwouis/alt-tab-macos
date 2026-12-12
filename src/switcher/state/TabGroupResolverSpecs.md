@@ -464,6 +464,7 @@ even if AltTab is holding it visible. T-24 verifies that both windows remain ind
 
 ### B2. matchSiblings — the group token
 
+- **testTabSwitchDoesNotClaimAnotherVisibleWindowThroughAnOldLinkOrDuplicateTitle** — when two Finder windows have identically named tabs, selecting a tab in one keeps the other window available. A visible window that identifies a different tab bar cannot fill a title slot or be adopted through an earlier geometry link.
 - **testTokenClaimsSiblingNoTitleCanName** — #5785's shape (composed titles name nobody, the tab bar made the
   frames disagree): both windows named the same `AXTabGroup` element, so the sibling is matched anyway. One
   title is still reported untracked, and that is pre-existing accounting, not the token: when an app composes
