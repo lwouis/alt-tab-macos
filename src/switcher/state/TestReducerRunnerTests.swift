@@ -628,6 +628,48 @@ final class TestReducerRunnerTests: XCTestCase {
         XCTAssertTrue(harness.trace.contains { $0.contains("standalone split confirmed #20") })
     }
 
+    private func returningTabAfterDetach() -> TrackedWindowState {
+        var s = activeTabTornIntoWindowState()
+        s.windows[s.windowIndex(20)!].tabGroupObservation = .standalone
+        s.windows[s.windowIndex(21)!].tabGroupObservation = .group(titles: ["Remaining", "Background"], token: 42)
+        _ = s.setGroupRepresentative(21, reason: "joinedSpace")
+        _ = s.noteFocus(21, at: 5)
+        s.now = 6
+        return s
+    }
+
+    func testReturningTabKeepsItsGroupWhenTheFormerRepresentativeWasDetached() {
+        var s = returningTabAfterDetach()
+        var stayedOnParent = s
+        _ = WindowEventReducer.reduce(&s, .dragOutCheck(wid: 21, previousRepWid: 20, attempt: 0, attendedWid: 20))
+        XCTAssertNil(s.groups.groupId(of: 20))
+        XCTAssertEqual(s.groups.siblingWids(of: 21)?.sorted(), [21, 22])
+        XCTAssertEqual(s.mruFrontWid, 20)
+        _ = WindowEventReducer.reduce(&stayedOnParent, .dragOutCheck(wid: 21, previousRepWid: 20, attempt: 0, attendedWid: 21))
+        XCTAssertEqual(stayedOnParent.mruFrontWid, 21)
+    }
+
+    func testDetachedTabKeepsFocusWhenGeometryAlreadyRegroupedItsSiblings() {
+        var s = returningTabAfterDetach()
+        s.formGroup([21, 22], representative: 21, reason: "geometry")
+        XCTAssertNil(s.groups.groupId(of: 20))
+        var stayedOnParent = s
+        var movedElsewhere = s
+        movedElsewhere.frontmostPid = nil
+        var differentSpace = s
+        differentSpace.windows[differentSpace.windowIndex(20)!].spaceMembershipObservation = .known([4])
+        let check = ReducerInput.dragOutCheck(wid: 21, previousRepWid: 20, attempt: 0, attendedWid: 20)
+        _ = WindowEventReducer.reduce(&s, check)
+        XCTAssertEqual(s.mruFrontWid, 20)
+        XCTAssertEqual(s.groups.siblingWids(of: 21)?.sorted(), [21, 22])
+        _ = WindowEventReducer.reduce(&stayedOnParent, .dragOutCheck(wid: 21, previousRepWid: 20, attempt: 0, attendedWid: 21))
+        XCTAssertEqual(stayedOnParent.mruFrontWid, 21)
+        _ = WindowEventReducer.reduce(&movedElsewhere, check)
+        XCTAssertEqual(movedElsewhere.mruFrontWid, 21)
+        _ = WindowEventReducer.reduce(&differentSpace, check)
+        XCTAssertEqual(differentSpace.mruFrontWid, 21)
+    }
+
     /// The same tear-out, from the state a real one is actually in (captured live, T-06 2026-09-17). Two
     /// facts the fixture above did not have, each of which alone kept the group whole:
     /// - the escaped tab was DISPLACED before it was dragged out, so the read that followed the

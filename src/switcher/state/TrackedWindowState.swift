@@ -982,7 +982,7 @@ enum ReducerInput: Equatable {
 
     // timer checks firing
     case holdReleaseCheck(wid: CGWindowID, attempt: Int)                                     // `checkHoldRelease`
-    case dragOutCheck(wid: CGWindowID, previousRepWid: CGWindowID, attempt: Int)             // `checkDragOut`
+    case dragOutCheck(wid: CGWindowID, previousRepWid: CGWindowID, attempt: Int, attendedWid: CGWindowID? = nil)
     case standaloneTabCheck(wid: CGWindowID, siblingWid: CGWindowID, attempt: Int)
 }
 

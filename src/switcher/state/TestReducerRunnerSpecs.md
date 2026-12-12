@@ -174,6 +174,12 @@ report a violation. These are tests OF the harness, not of the reducer.
   successfully dragged into a second window, but the completed standalone AX answer followed the transient-
   nil keep rule and left all three wids grouped forever. A second ordered-in window on the same directly-
   observed Space, still at a different frame after a WindowServer re-query, confirms the split.
+- **testReturningTabKeepsItsGroupWhenTheFormerRepresentativeWasDetached** — moving the selected tab
+  into a new window brings a sibling back on screen. The sibling keeps the remaining tabs, and the window
+  the app identified as focused keeps its place at the front.
+- **testDetachedTabKeepsFocusWhenGeometryAlreadyRegroupedItsSiblings** — a frame update can split off
+  the selected tab before the drag check fires (WL-28). Correct the provisional order only if the
+  detached window still has attention and the two windows remain visible on the same Space.
 - **testTransientStandaloneAnswerCannotSplitARecoveredTabGroup** — the safety side: a newer AX group answer
   arriving before physical confirmation cancels the split, because real tab switches expose standalone
   transiently too.

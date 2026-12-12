@@ -189,7 +189,7 @@ final class TestReducerRunner {
             if let i = pendingTimers.firstIndex(where: {
                 if case .scheduleHoldReleaseCheck(let w, _) = $0 { return w == wid } else { return false }
             }) { pendingTimers.remove(at: i) }
-        case .dragOutCheck(let wid, _, _):
+        case .dragOutCheck(let wid, _, _, _):
             if let i = pendingTimers.firstIndex(where: {
                 if case .scheduleDragOutCheck(let w, _, _) = $0 { return w == wid } else { return false }
             }) { pendingTimers.remove(at: i) }

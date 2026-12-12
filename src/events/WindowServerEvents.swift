@@ -268,7 +268,8 @@ class WindowServerEvents {
     /// split: shell timer, reducer verdict (`.dragOutCheck`).
     static func armDragOutCheck(_ wid: CGWindowID, previousRepWid: CGWindowID, attempt: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + recheckInterval) {
-            TrackedWindowStateBridge.dispatch(.dragOutCheck(wid: wid, previousRepWid: previousRepWid, attempt: attempt))
+            TrackedWindowStateBridge.dispatch(.dragOutCheck(wid: wid, previousRepWid: previousRepWid,
+                                                           attempt: attempt, attendedWid: AttentionEngine.currentUserContext.wid))
         }
     }
 

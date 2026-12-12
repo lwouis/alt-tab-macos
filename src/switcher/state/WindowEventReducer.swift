@@ -199,8 +199,8 @@ enum WindowEventReducer {
             return attentionCommitted(&state, wid: wid, observed: observed, at: at)
         case .holdReleaseCheck(let wid, let attempt):
             return holdReleaseCheck(&state, wid: wid, attempt: attempt)
-        case .dragOutCheck(let wid, let previousRepWid, let attempt):
-            return dragOutCheck(&state, wid: wid, previousRepWid: previousRepWid, attempt: attempt)
+        case .dragOutCheck(let wid, let previousRepWid, let attempt, let attendedWid):
+            return dragOutCheck(&state, wid: wid, previousRepWid: previousRepWid, attempt: attempt, attendedWid: attendedWid)
         case .standaloneTabCheck(let wid, let siblingWid, let attempt):
             return standaloneTabCheck(&state, wid: wid, siblingWid: siblingWid, attempt: attempt)
         }
@@ -1597,9 +1597,19 @@ enum WindowEventReducer {
     /// interpretation stands (safe: a real drag-out's next frames keep diverging and the user sees a
     /// correct tile either way once its own window shows).
     private static func dragOutCheck(_ state: inout TrackedWindowState, wid: CGWindowID, previousRepWid: CGWindowID,
-                                     attempt: Int) -> [ReducerEffect] {
-        guard let window = state.window(wid), let prevRep = state.window(previousRepWid),
-              let gid = state.groups.groupId(of: wid), state.groups.groupId(of: previousRepWid) == gid else { return [] }
+                                     attempt: Int, attendedWid: CGWindowID?) -> [ReducerEffect] {
+        guard let window = state.window(wid), let prevRep = state.window(previousRepWid), window.pid == prevRep.pid,
+              let gid = state.groups.groupId(of: wid) else { return [] }
+        let movedSelectedTab = (window.tabGroupObservation.titles?.count ?? 0) > 1 && prevRep.tabGroupObservation == .standalone
+        let keptFocus = attendedWid == previousRepWid && state.frontmostPid == prevRep.pid && state.mruFrontWid == wid
+        // Geometry can already have regrouped the siblings before this check (WL-28).
+        // The provisional focus bump from joining the Space still needs to be undone.
+        guard let previousGroup = state.groups.groupId(of: previousRepWid) else {
+            guard movedSelectedTab, keptFocus, state.groups.representativeByGroup[gid] == wid,
+                  separateWindowsOnSameSpace(state, window, prevRep) else { return [] }
+            return applyFocusAndBump(&state, wid: previousRepWid, .structuralRepair)
+        }
+        guard previousGroup == gid else { return [] }
         // Attempt 0 already fires `recheckInterval` (0.4s) after the join, and each retry adds another — so
         // from the FIRST retry we are past `recentPairingWindow` (0.5s) and the absence of a paired leave has
         // stopped meaning "still in flight" and started meaning "there isn't one". Attempt 0 itself lands
@@ -1609,6 +1619,19 @@ enum WindowEventReducer {
                                                groupMembers: Set(state.groups.membersByGroup[gid] ?? []),
                                                pairingWindowElapsed: attempt > 0) {
         case .some(true):
+            // Moving the selected tab out brings one of its old siblings back onto the Space.
+            // The sibling still exposes the tab bar. The former representative is the detached window.
+            if movedSelectedTab {
+                // Scheduling the drag check already requested both frames across the timer boundary.
+                var effects = standaloneTabCheck(&state, wid: previousRepWid, siblingWid: wid, attempt: 1)
+                guard state.groups.groupId(of: previousRepWid) == nil else {
+                    return attempt < dragOutMaxAttempts ? [.scheduleDragOutCheck(wid: wid, previousRepWid: previousRepWid, attempt: attempt + 1)] : []
+                }
+                if keptFocus {
+                    effects += applyFocusAndBump(&state, wid: previousRepWid, .structuralRepair)
+                }
+                return effects
+            }
             var effects: [ReducerEffect] = [.log("dragOut confirmed #\(wid) left the group of #\(previousRepWid)")]
             effects.append(contentsOf: state.removeFromGroup(wid, reason: "dragOut").map { .log($0) })
             effects.append(.refreshUi(wids: [wid, previousRepWid], onlyWhileSwitcherOpen: true))
@@ -1634,20 +1657,24 @@ enum WindowEventReducer {
             return [.queryWindowServerState(wids: [wid, siblingWid]),
                     .scheduleStandaloneTabCheck(wid: wid, siblingWid: siblingWid, attempt: 1)]
         }
-        guard window.isOrderedIn, sibling.isOrderedIn,
-              let spaces = window.spaceMembershipObservation.spaceIds, !spaces.isEmpty,
-              let siblingSpaces = sibling.spaceMembershipObservation.spaceIds,
-              siblingSpaces.contains(where: { spaces.contains($0) }),
-              !state.tabWindow(window).isFullscreen, !state.tabWindow(sibling).isFullscreen,
-              let size = window.size, let position = window.position,
-              let siblingSize = sibling.size, let siblingPosition = sibling.position else { return [] }
-        guard size != siblingSize || position != siblingPosition else { return [] }
+        guard separateWindowsOnSameSpace(state, window, sibling) else { return [] }
         var effects: [ReducerEffect] = [.log("standalone split confirmed #\(wid) from group peer #\(siblingWid)")]
         effects.append(contentsOf: state.removeFromGroup(wid, reason: "standaloneSplit").map { .log($0) })
         if let i = state.windowIndex(wid) { state.windows[i].tabCount = 0 }
         effects.append(contentsOf: reconcile(&state))
         effects.append(.refreshUi(wids: [wid, siblingWid], onlyWhileSwitcherOpen: true))
         return effects
+    }
+
+    private static func separateWindowsOnSameSpace(_ state: TrackedWindowState, _ window: TrackedWindow, _ sibling: TrackedWindow) -> Bool {
+        guard window.isOrderedIn, sibling.isOrderedIn,
+              let spaces = window.spaceMembershipObservation.spaceIds, !spaces.isEmpty,
+              let siblingSpaces = sibling.spaceMembershipObservation.spaceIds,
+              siblingSpaces.contains(where: { spaces.contains($0) }),
+              !state.tabWindow(window).isFullscreen, !state.tabWindow(sibling).isFullscreen,
+              let size = window.size, let position = window.position,
+              let siblingSize = sibling.size, let siblingPosition = sibling.position else { return false }
+        return size != siblingSize || position != siblingPosition
     }
 
     // MARK: - reconcile (was `TabGroup.reconcile` + its three passes)
