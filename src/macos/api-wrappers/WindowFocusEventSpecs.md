@@ -5,6 +5,12 @@ left-mouse-up to the target process and window. The pair is sent for every app,
 including the repair of a superseded focus request. There are no executable-name,
 bundle-ID, title, or version checks.
 
+The event type describes the synthetic click. The button mask at `0xc4`
+(CGEvent field 108) also describes the ongoing gesture. Sample the left
+button once and keep its bit on both edges while it is held. On macOS 27
+a zero mask ends the receiving app's file drag before the user lets go
+(#6214). Both events still go out immediately. Nothing is posted on drop.
+
 An unmatched down outside a window's content leaves SDL Cocoa's
 `focusClickPending` set. SDL then postpones native relative mouse mode and disables
 cursor confinement, although the game can still receive mouse movement. The up

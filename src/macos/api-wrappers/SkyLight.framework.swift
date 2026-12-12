@@ -131,7 +131,8 @@ func SLPSPostEventRecordTo(_ psn: UnsafeMutablePointer<ProcessSerialNumber>, _ b
 /// content (#5381, #5900), and the down must have a matching up so clients such as SDL do not keep
 /// a pending focus click that suppresses mouse confinement. See WindowFocusEventSpecs.md.
 func makeKeyWindow(_ psn: inout ProcessSerialNumber, _ wid: CGWindowID) {
-    WindowFocusEvent.post(windowId: wid) { bytes in
+    let leftButtonDown = CGEventSource.buttonState(.combinedSessionState, button: .left)
+    WindowFocusEvent.post(windowId: wid, leftButtonDown: leftButtonDown) { bytes in
         SLPSPostEventRecordTo(&psn, bytes)
     }
 }

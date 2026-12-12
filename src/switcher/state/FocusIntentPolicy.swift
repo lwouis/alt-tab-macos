@@ -51,6 +51,11 @@ struct FocusOutcomePolicy {
 /// hence the repair, which re-asserts the current intent. This is that rule as a pure function; `FocusIntents`
 /// holds it behind a lock and `Window.focus()` does the actual calls.
 struct FocusIntentPolicy {
+    static func returningToSibling(_ wid: CGWindowID, _ pid: pid_t, frontPid: pid_t?, focusedWid: CGWindowID?) -> Bool {
+        guard let frontPid, let focusedWid else { return false }
+        return frontPid != pid && focusedWid != wid
+    }
+
     /// The process-wide AX messaging timeout (`AXUIElement.globalMessagingTimeoutInSeconds`), which is the
     /// longest a stale operation can plausibly have been blocked. Past it, the front the user is looking at is
     /// more likely one they chose than one AltTab owes them.

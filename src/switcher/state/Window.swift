@@ -5,7 +5,7 @@ import Cocoa
 /// `WindowSurfaceInventory`; native tabs are grouped into logical destinations by `TabGroups`.
 class Window {
     private static var globalCreationCounter = Int.zero
-    private typealias FocusTarget = (wid: CGWindowID, pid: pid_t, element: AXUIElement?, isMinimized: Bool)
+    private typealias FocusTarget = (wid: CGWindowID, pid: pid_t, element: AXUIElement?, isMinimized: Bool, returningToSibling: Bool)
 
     /// **The single backing record for every fact the reducer owns** (`TrackedWindow`), held as ONE value so
     /// the bridge moves it whole: `TrackedWindowStateBridge.modelWindow` reads it and `adopt(_:)` takes the
@@ -401,7 +401,9 @@ class Window {
             let targetMaybeCrossSpace = !self.spaceIds.isEmpty && !self.spaceIds.contains(originSpaceId)
             let originFrontPid = targetMaybeCrossSpace
                 ? NSWorkspace.shared.frontmostApplication.flatMap(Applications.knownPid) : nil
-            let target: FocusTarget = (cgWindowId!, application.pid, axUiElement, self.isMinimized)
+            let returningToSibling = FocusIntentPolicy.returningToSibling(cgWindowId!, application.pid,
+                frontPid: Applications.frontmostPid, focusedWid: application.focusedWindow?.cgWindowId)
+            let target: FocusTarget = (cgWindowId!, application.pid, axUiElement, self.isMinimized, returningToSibling)
             BackgroundWork.accessibilityCommandsQueue.addOperation { [weak self] in
                 self?.applyFocus(target, generation, originSpaceId, originFrontPid, onFronted)
             }
@@ -410,6 +412,8 @@ class Window {
 
     /// Focusing another app's window reliably takes the steps below. The public APIs alone don't move key
     /// focus across apps (macOS 14 downgraded NSRunningApplication.activate to an advisory "request").
+    ///   0. Restore a minimized window. When dragging back to another window of a background app,
+    ///      select that window before activation so AppKit does not restore the drag source (FX-36).
     ///   1. _SLPSSetFrontProcessWithOptions fronts the process + the target window (passing the wid raises
     ///      only that window, not all the app's windows). For a cross-Space target it also makes macOS switch
     ///      to a Space showing it. The global front clobbers the front process of other Spaces where the app
@@ -436,10 +440,16 @@ class Window {
         if target.isMinimized, let element = target.element {
             try? element.setAttribute(kAXMinimizedAttribute, false)
         }
-        // Step 0 is the only step that blocks BEFORE this operation has touched the screen, so a supersede
-        // caught here owes nothing. Repairing on this exit was measured useless (2026-09-09): the re-front lands
-        // while macOS is still animating the window out of the Dock, and the restore draws over it afterwards.
+        // A repair during the Dock restore animation is drawn over when the window finishes restoring.
         guard FocusIntents.shared.mayProceed(generation) else { return }
+        if target.returningToSibling, let element = target.element,
+           CGEventSource.buttonState(.combinedSessionState, button: .left) {
+            guard FocusIntents.shared.mayProceed(generation) else { return }
+            if (try? element.setAttribute(kAXMainAttribute, true)) != nil {
+                FocusIntents.shared.noteReordered(generation)
+            }
+            guard FocusIntents.shared.mayProceed(generation) else { return repairIfSuperseded(generation, target.wid) }
+        }
         var psn = ProcessSerialNumber()
         GetProcessForPID(target.pid, &psn)
         _SLPSSetFrontProcessWithOptions(&psn, target.wid, SLPSMode.userGenerated.rawValue)

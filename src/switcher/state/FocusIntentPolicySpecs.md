@@ -22,6 +22,17 @@ When the older operation's z-order call lands after the newer one's front-switch
 app while the old app's window sits on top. That split is only reachable because the two kinds of call can
 interleave; nothing else in `focus()` moves them apart.
 
+## Returning during a file drag
+
+On macOS 27.3, activating the drag source's app can restore its last key window
+even when the user chose another one. If the app is in the background, its last
+focused window is known and different, and the left button is still down,
+request AXMain on the target before activation. A failed request does not
+prevent the normal switch. A newer intent supersedes this step too.
+
+FX-36 verifies the round trip, one file delivered on mouse-up, and typing into
+the selected window without clicking. I-27 keeps the same-app path independent.
+
 ## The rule
 
 - a request supersedes every earlier one, and only the newest may act — an operation checks before each step,

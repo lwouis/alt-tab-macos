@@ -7,6 +7,14 @@ final class FocusIntentPolicyTests: XCTestCase {
     private let terminal: pid_t = 600
     private let finder: pid_t = 700
 
+    func testOnlyReturningToADifferentWindowOfABackgroundAppCanRequireDragPreparation() {
+        XCTAssertTrue(FocusIntentPolicy.returningToSibling(1, finder, frontPid: safari, focusedWid: 2))
+        XCTAssertFalse(FocusIntentPolicy.returningToSibling(1, finder, frontPid: finder, focusedWid: 2))
+        XCTAssertFalse(FocusIntentPolicy.returningToSibling(1, finder, frontPid: safari, focusedWid: 1))
+        XCTAssertFalse(FocusIntentPolicy.returningToSibling(1, finder, frontPid: safari, focusedWid: nil))
+        XCTAssertFalse(FocusIntentPolicy.returningToSibling(1, finder, frontPid: nil, focusedWid: 2))
+    }
+
     func testDeferredRaiseRequiresTheSameNativeFocusAtExecution() {
         XCTAssertTrue(FocusOutcomePolicy.mayRaise(1, safari, frontPid: safari, focusedWid: 1,
             current: true, now: 10.2, deadline: 11))

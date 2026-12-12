@@ -2,9 +2,9 @@ import CoreGraphics
 import XCTest
 
 final class WindowFocusEventTests: XCTestCase {
-    private func records(windowId: CGWindowID = 0x1234_5678) -> [[UInt8]] {
+    private func records(windowId: CGWindowID = 0x1234_5678, leftButtonDown: Bool = false) -> [[UInt8]] {
         var records = [[UInt8]]()
-        WindowFocusEvent.post(windowId: windowId) { pointer in
+        WindowFocusEvent.post(windowId: windowId, leftButtonDown: leftButtonDown) { pointer in
             records.append(Array(UnsafeBufferPointer(start: pointer, count: WindowFocusEvent.bufferSize)))
         }
         return records
@@ -18,6 +18,15 @@ final class WindowFocusEventTests: XCTestCase {
         let events = records()
         XCTAssertEqual(events.count, 2)
         XCTAssertEqual(events.map { read($0, at: 0x08, as: UInt32.self) }, [1, 2])
+    }
+
+    func testHeldLeftButtonChangesOnlyTheButtonMaskOnBothEdges() {
+        var expected = records()
+        for i in expected.indices {
+            XCTAssertEqual(read(expected[i], at: 0xC4, as: UInt32.self), 0)
+            expected[i][0xC4] = 1
+        }
+        XCTAssertEqual(records(leftButtonDown: true), expected)
     }
 
     func testGlobalAndWindowCoordinatesAreFiniteAndOutsideContent() {
