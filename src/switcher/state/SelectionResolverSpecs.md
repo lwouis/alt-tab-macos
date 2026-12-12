@@ -34,6 +34,19 @@ left is already known. If it still heads the visible list, it is the return targ
 identifies its window. A focus request alone leaves the default pick in place, so a refused switch
 can be retried. `testQuickReturnFollowsTheObservedChangeOfApplication` covers both routes.
 
+The read can finish before the list changes. For at most one second, keep the exact departure window
+as a fallback while it still heads the list and the requested app is in front. A newer request,
+a different app or a replacement window cancels this fallback. It never writes the window order.
+`testQuickReturnWhenActivationPrecedesTheNewWindowOrder` covers this interval.
+
+Two complete shortcuts can already be waiting when macOS lets the first one run (F-01).
+If the second physical press predates the first focus request, it cannot be a retry of a
+refusal. While the request is still unanswered and both the request and press are less than
+a second old, select the exact departure window if it still leads the list and its app remains
+in front. A missing timestamp, an intervening app, or a reply without activation leaves the
+ordinary selection intact. `testTwoSwitchesQueuedBeforeTheFirstFocusRequestAlternate` covers
+these cases. This selection never promotes a window.
+
 The first summon can also be the first observation that Mission Control closed. Apply the settled
 selection before sorting the windows. Two quick switches then lead back to the original window and
 back to the one chosen in the overview, even if the app reported that choice before it activated.

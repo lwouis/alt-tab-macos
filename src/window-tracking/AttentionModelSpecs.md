@@ -34,10 +34,10 @@ may erase a cached answer when its window ceases to exist; it never names or mov
   updates that app's entry and moves nothing.
 - **unknown is a value** — a read that came back empty does not move the front, and does not erase what the
   app said before it. No guess is substituted from stacking order.
-- An activation identifies the application. Ordinarily its reported focused-window property survives a
-  change of active app. A cross-app click, a new window-selection overview, an observed Space mismatch, or a change of tab
-  representative calls that answer into question. The new app's window stays unknown and the order stays as it was
-  until the app identifies a window.
+- An activation identifies the application. The driver asks for verification when another
+  tracked window could have received focus and the answer dates from an earlier visit. A click,
+  overview, Space mismatch or change of tab representative can independently require verification.
+  While waiting, keep the previous order and expose only the application as current.
 - A pending app notification or post-focus verification supplies its own answer. While the observed
   window overview is still up, wait for the OS to dismiss it. A known app ordinarily gets one settle
   interval to publish its change. If dismissal or a settled echo leaves the window unknown, the

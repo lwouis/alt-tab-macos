@@ -59,6 +59,13 @@ has run (`WindowServerEvents.readFocusedWindowAfterFocusing`). A repair that re-
 therefore visible in the next switcher as the window the user is actually in, rather than hidden behind an
 order that claims the switch succeeded (#6055).
 
+On macOS 27.3 the target app can report its focused window before Workspace delivers the activation
+notification. If the read also observes that app in front, apply both observations together. Discard a
+superseded read before it can clear the newer request or update the order. The app's own notification
+can confirm the exact requested window. Record the visit as soon as both the activation and the
+notification have arrived for the same request. SP-09 exercises two quick return switches with
+another window of the same app on a different desktop.
+
 ## What is still awaited
 
 A request also records that AltTab is now waiting to hear where focus landed, until the read answers for that

@@ -426,6 +426,7 @@ class App: AppCenterApplication {
         OnboardingPopover.switcherWasSummoned()
         let session = SwitcherSession.current ?? {
             let new = SwitcherSession()
+            new.openingPress = pressedAt
             // The window set as it stood at the press. Only something ABSENT from it can be a newcomer that
             // the default pick steps over — see `SwitcherSession.windowIdsAtSummon`.
             new.windowIdsAtSummon = Set(Windows.list.map { $0.id })

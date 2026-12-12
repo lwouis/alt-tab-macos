@@ -332,8 +332,8 @@ class WindowServerEvents {
     /// activation, so for an app whose AX focus notifications never arrive this read is the only thing that
     /// says the user moved (`testTwoAltTabsIntoTheSameAppBothMoveTheOrder`). A focus that did not take reads
     /// back the window that kept focus, and the order stays true to the screen (#6055).
-    static func readFocusedWindowAfterFocusing(_ pid: pid_t, attempt: Int = 0) {
-        guard Applications.findOrCreate(pid) != nil else { return }
+    static func readFocusedWindowAfterFocusing(_ pid: pid_t, _ generation: FocusGeneration, attempt: Int = 0) {
+        guard FocusIntents.shared.mayProceed(generation), Applications.findOrCreate(pid) != nil else { return }
         if pid == getpid() {
             FocusIntents.shared.heardBack(pid: pid)
             if let wid = NativeAppWindows.source.focusedWid() {
@@ -341,11 +341,19 @@ class WindowServerEvents {
             }
             return
         }
+        let previousFront = Applications.frontmostPid
         AXCallScheduler.shared.schedule(key: "pid-\(pid)-post-focus", pid: pid) {
             let focused = try FocusIntentPolicy.focusedWindowAnswer { try focusedWindowElement(pid) }
             let wid = focused.flatMap { try? $0.cgWindowId(pid: pid) }
+            let becameFront = wid != nil && previousFront != pid && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
             DispatchQueue.main.async {
-                guard !readAgainIfTooEarly(pid, wid, attempt) else { return }
+                guard FocusIntents.shared.mayProceed(generation), !readAgainIfTooEarly(pid, wid, generation, attempt) else { return }
+                // Workspace can announce the activation after the app has confirmed its window and
+                // the next shortcut has arrived (SP-09). Apply the observed pair in the same turn.
+                if becameFront && Applications.frontmostPid == previousFront {
+                    Applications.frontmostPid = pid
+                    TrackedWindowStateBridge.dispatch(.appActivated(pid: pid, now: ProcessInfo.processInfo.systemUptime))
+                }
                 FocusIntents.shared.heardBack(pid: pid)
                 if let wid {
                     TrackedWindowStateBridge.dispatch(.axFocusedWindowRead(pid: pid, wid: wid, viaActivationRead: false))
@@ -361,10 +369,10 @@ class WindowServerEvents {
     }
 
     /// See `FocusIntentPolicy.answeredTooEarly`.
-    private static func readAgainIfTooEarly(_ pid: pid_t, _ wid: CGWindowID?, _ attempt: Int) -> Bool {
+    private static func readAgainIfTooEarly(_ pid: pid_t, _ wid: CGWindowID?, _ generation: FocusGeneration, _ attempt: Int) -> Bool {
         guard FocusIntents.shared.answeredTooEarly(pid: pid, wid: wid, attempt: attempt) else { return false }
         DispatchQueue.main.asyncAfter(deadline: .now() + FocusIntentPolicy.earlyAnswerRereadDelay) {
-            readFocusedWindowAfterFocusing(pid, attempt: attempt + 1)
+            readFocusedWindowAfterFocusing(pid, generation, attempt: attempt + 1)
         }
         return true
     }

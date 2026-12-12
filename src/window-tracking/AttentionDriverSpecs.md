@@ -8,7 +8,7 @@ The translation is the architecture. The reducer's vocabulary is shaped by where
 model's by what it says about the user. Four groups:
 
 - **a plain activation names an app and nothing else** — `frontProcessChanged` carries whether AltTab
-  already expects a verification read. Otherwise an ordinary activation can retain the focused window the app last reported.
+  already expects a verification read. Returning to a multi-window app can require fresh evidence.
 - **a namer names a window of one app** — the app answers about itself. AltTab's own switch
   is not a namer: it is heard through the activation and the app's answers, like any other switch
 - **an app failing to answer names nothing, and says so** — the bounded read coming back empty is
@@ -44,10 +44,30 @@ model's by what it says about the user. Four groups:
   at activation supplies the answer itself; a reply to an outstanding read cannot displace a pending offer.
 - If the post-focus read supplies the app's window before activation, it supersedes any older notification
   still settling. The activation may use the new answer immediately, without another read.
-- **testKnownApplicationsCanAlternateWithoutWindowReads** — ordinary known-window switches need no
-  additional read. A window-selection overview and incompatible Space evidence only invalidate the old
-  answer. Neither can identify the new window.
+- **testActivationConfirmsOnlyTheWindowNamedDuringTheSameSwitch** — in SP-09 the selected window can
+  answer before its app activates, and the next switch can precede both settling and the post-focus read.
+  Activation confirms the latest pending answer only if it matches the same switch to that exact window.
+  An earlier request for the same window cannot supply the confirmation.
+- **testKnownApplicationsCanAlternateWithoutWindowReads** — an ordinary return to an app with
+  one known window can reuse its last answer. A change of Space, overview or tab representative
+  can still require verification.
+- **testReturningAppReportingItsOldWindowBeforeTheRequestedOneDoesNotMoveBoth** — while AltTab
+  awaits a particular window, a notification naming its sibling gets the programmatic quiet interval.
+  The selected window can still confirm immediately (QA A-09).
+- **testADifferentWindowCanStillWinWhenTheRequestedSwitchFails** — the only answer wins once
+  settled. An unrelated process retains its normal input timing.
+- **testMultiWindowActivationNeverCommitsThePreviousVisitsWindow** — when an app has another
+  tracked window and the recorded answer predates the current visit to a different app, wait for
+  AX. The switcher can still select the window just left. WL-35 checks that it remains second
+  when the returning app reports a different destination.
+- **testMultiWindowActivationUsesOneReadWhenTheAppIsSilent** — if no notification arrives,
+  share one bounded background read. A failed read leaves the current window unknown.
+- **testAnAnswerReceivedWhileAwayAvoidsAnotherMultiWindowRead** — an AX answer received since
+  the last process change can precede activation. Reuse it without another call.
 - During a cross-app overview selection, the app can name its window before macOS reports activation.
+  **testQuickOverviewPickSettlesEvenWhenTheSystemDoesNotReportTheClick** covers a return after
+  357ms in SP-09. The answer uses the user settle interval even without a recent input timestamp.
+  Settling alone cannot select the window while the overview remains open.
   A settled background answer updates that app's own fact. If the app activates in the same open
   overview, dismissal can confirm its latest distinct, represented window on a visible desktop.
   Repeated reports compare with the window from before the overview. An echo of that window, an

@@ -25,8 +25,10 @@ order** — no other rule looks at runs of events any more.
 - state is per process: one app's burst never delays another app's answer
 - a process exit drops its pending answer, so a reused pid inherits nothing
 
-Recent hardware input uses a 60ms settle, a little over the measured 29ms spacing. When the last key,
-mouse button or scroll event is older than 500ms, the app gets 400ms of quiet after its last answer.
+Recent hardware input and cross-app overview picks use a 60ms settle, a little over the measured 29ms
+spacing. Outside overview picks, a sibling reported during a pending switch gets the programmatic
+interval even with recent input (see AttentionDriverSpecs). Otherwise, when the last key, mouse button or scroll event is older than 500ms,
+the app gets 400ms of quiet after its last answer.
 This groups both the raises 150ms apart in A-11 and the handoff in WL-04, where the destination took
 focus about 310ms after the intermediate window. A user switching twice can still record both visits.
 

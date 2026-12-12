@@ -7,12 +7,12 @@ final class AttentionDriverTests: XCTestCase {
 
     /// Every wid belongs to `pid` and stands for itself, unless a test says otherwise.
     private func context(representatives: [CGWindowID: CGWindowID] = [:],
-                         answerPending: Set<pid_t> = []) -> AttentionDriver.Context {
+                         request: FocusIntentPolicy? = nil) -> AttentionDriver.Context {
         AttentionDriver.Context(
             generation: { ProcessGeneration(pid: $0, generation: 1) },
             representativeOf: { representatives[$0] ?? $0 },
             frontmostPid: { nil },
-            answerPending: { answerPending.contains($0) })
+            awaitedGeneration: { request?.awaitedGeneration(from: $0, window: $1, now: 0.1) })
     }
 
     private func activated(_ driver: inout AttentionDriver, _ pid: pid_t) {
@@ -250,13 +250,69 @@ final class AttentionDriverTests: XCTestCase {
         var driver = AttentionDriver()
         activated(&driver, otherPid)
         _ = driver.decide(.axFocusedWindowRead(pid: pid, wid: 2, viaActivationRead: false), context: context())
-        let activation = driver.decide(.appActivated(pid: pid, now: 1),
-            context: context(answerPending: [pid]))
+        var request = FocusIntentPolicy()
+        _ = request.request(wid: 5, pid: pid, now: 0)
+        let activation = driver.decide(.appActivated(pid: pid, now: 1), context: context(request: request))
         XCTAssertNil(activation.wid)
         XCTAssertNil(activation.readPid, "the read that answers this one is already out")
         let answer = driver.decide(.axFocusedWindowRead(pid: pid, wid: 5, viaActivationRead: false),
             context: context())
         XCTAssertEqual(answer.wid, 5)
+    }
+
+    func testReturningAppReportingItsOldWindowBeforeTheRequestedOneDoesNotMoveBoth() throws {
+        var driver = AttentionDriver()
+        confirmed(&driver, pid, 1)
+        confirmed(&driver, otherPid, 9)
+        var request = FocusIntentPolicy()
+        _ = request.request(wid: 2, pid: pid, now: 0)
+        let ctx = context(request: request)
+        let old = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 1, context: ctx))
+        var timer = AttentionSettlePolicy()
+        let delay = driver.settleInterval(for: old, recentInputAge: 0.02)
+        let armed = timer.offer(old, now: 0, settle: delay)
+        XCTAssertNil(driver.decide(.appActivated(pid: pid, now: 0.01), context: ctx).wid)
+        if armed.deadline <= 0.20, let due = timer.fire(pid: pid, token: armed.token) {
+            XCTAssertNil(driver.decideSemantic(due, context: ctx).wid, "Do not move the previous window up")
+        }
+        let target = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: ctx))
+        XCTAssertNotNil(target.requestedBy)
+        XCTAssertEqual(driver.decideSemantic(target, context: ctx).wid, 2)
+        XCTAssertNil(driver.decideSemantic(old, context: ctx).wid)
+    }
+
+    func testADifferentWindowCanStillWinWhenTheRequestedSwitchFails() throws {
+        var driver = AttentionDriver()
+        var request = FocusIntentPolicy()
+        _ = request.request(wid: 2, pid: pid, now: 0)
+        let ctx = context(request: request)
+        _ = driver.decide(.appActivated(pid: pid, now: 0.01), context: ctx)
+        let actual = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 3, context: ctx))
+        XCTAssertEqual(driver.settleInterval(for: actual, recentInputAge: 0), AttentionSettlePolicy.programmaticSettle)
+        XCTAssertEqual(driver.decideSemantic(actual, context: ctx).wid, 3)
+        let other = try XCTUnwrap(driver.offerSemantic(pid: otherPid, wid: 9, context: ctx))
+        XCTAssertEqual(driver.settleInterval(for: other, recentInputAge: 0), AttentionSettlePolicy.userSettle)
+    }
+
+    func testActivationConfirmsOnlyTheWindowNamedDuringTheSameSwitch() throws {
+        enum Scenario: CaseIterable { case match, differentWindow, earlierSwitch, beforeRequest, replaced }
+        for scenario in Scenario.allCases {
+            var driver = AttentionDriver()
+            confirmed(&driver, pid, 1)
+            confirmed(&driver, otherPid, 9)
+            var request = FocusIntentPolicy()
+            if scenario != .beforeRequest { _ = request.request(wid: 2, pid: pid, now: 0) }
+            let answer = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: scenario == .differentWindow ? 3 : 2,
+                context: context(request: request)))
+            if scenario == .earlierSwitch || scenario == .beforeRequest {
+                _ = request.request(wid: 2, pid: pid, now: 0.05)
+            }
+            if scenario == .replaced { _ = driver.offerSemantic(pid: pid, wid: 3, context: context(request: request)) }
+            let activation = driver.decide(.appActivated(pid: pid, now: 0.1), context: context(request: request))
+            XCTAssertEqual(activation.wid, scenario == .match ? 2 : nil, String(describing: scenario))
+            XCTAssertNil(activation.readPid)
+            if scenario == .match { XCTAssertNil(driver.decideSemantic(answer, context: context()).wid) }
+        }
     }
 
     /// An app that answers with a background tab names the tile that stands for it, since that is what the
@@ -297,8 +353,7 @@ final class AttentionDriverTests: XCTestCase {
         let relaunched = AttentionDriver.Context(
             generation: { ProcessGeneration(pid: $0, generation: 2) },
             representativeOf: { $0 },
-            frontmostPid: { nil },
-            answerPending: { _ in false })
+            frontmostPid: { nil })
         let outcome = driver.decide(.appActivated(pid: pid, now: 1),
             context: relaunched)
         XCTAssertEqual(outcome.reason, "needsRead", "the new generation starts with no fact of its own")
@@ -404,6 +459,52 @@ final class AttentionDriverTests: XCTestCase {
         XCTAssertNil(returned.readPid)
     }
 
+    func testMultiWindowActivationNeverCommitsThePreviousVisitsWindow() throws {
+        var driver = AttentionDriver()
+        confirmed(&driver, pid, 1)
+        confirmed(&driver, otherPid, 9)
+        var ctx = context()
+        ctx.hasOtherWindow = { $0.wid == 1 }
+        let activation = driver.decide(.appActivated(pid: pid, now: 1), context: ctx)
+        XCTAssertNil(activation.wid)
+        XCTAssertEqual(activation.readPid, pid)
+        XCTAssertNil(driver.attention.visibleFront)
+        XCTAssertEqual(driver.previousWindowWhileConfirming?.wid, 9)
+        let answer = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: ctx))
+        XCTAssertFalse(driver.shouldSendScheduledRead(answer.process))
+        XCTAssertEqual(driver.decideSemantic(answer, context: ctx).wid, 2)
+        XCTAssertNil(driver.previousWindowWhileConfirming)
+    }
+
+    func testMultiWindowActivationUsesOneReadWhenTheAppIsSilent() {
+        for answer: CGWindowID? in [1, 2, nil] {
+            var driver = AttentionDriver()
+            confirmed(&driver, pid, 1)
+            confirmed(&driver, otherPid, 9)
+            var ctx = context()
+            ctx.hasOtherWindow = { _ in true }
+            let activation = ReducerInput.appActivated(pid: pid, now: 1)
+            XCTAssertEqual(driver.decide(activation, context: ctx).readPid, pid)
+            XCTAssertNil(driver.decide(activation, context: ctx).readPid)
+            let read = answer.map { ReducerInput.axFocusedWindowRead(pid: pid, wid: $0, viaActivationRead: true) }
+            XCTAssertEqual(driver.decide(read ?? .axFocusedWindowReadFailed(pid: pid), context: ctx).wid, answer)
+            XCTAssertEqual(driver.attention.visibleFront?.wid, answer)
+        }
+    }
+
+    func testAnAnswerReceivedWhileAwayAvoidsAnotherMultiWindowRead() {
+        var driver = AttentionDriver()
+        confirmed(&driver, pid, 1)
+        confirmed(&driver, otherPid, 9)
+        var ctx = context()
+        ctx.hasOtherWindow = { _ in true }
+        let answer = driver.decide(.axFocusedWindowRead(pid: pid, wid: 2, viaActivationRead: false), context: ctx)
+        XCTAssertNil(answer.wid)
+        let activation = driver.decide(.appActivated(pid: pid, now: 1), context: ctx)
+        XCTAssertEqual(activation.wid, 2)
+        XCTAssertNil(activation.readPid)
+    }
+
     func testKnownApplicationsCanAlternateWithoutWindowReads() {
         var driver = AttentionDriver()
         confirmed(&driver, pid, 1)
@@ -459,6 +560,29 @@ final class AttentionDriverTests: XCTestCase {
         let selected = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: context()))
         XCTAssertEqual(driver.decideSemantic(selected, context: context()).wid, 2)
         XCTAssertFalse(driver.shouldSendScheduledRead(selected.process))
+    }
+
+    func testQuickOverviewPickSettlesEvenWhenTheSystemDoesNotReportTheClick() throws {
+        for activationFirst in [false, true] {
+            var driver = AttentionDriver()
+            confirmed(&driver, pid, 1)
+            confirmed(&driver, otherPid, 9)
+            var open = context()
+            open.selectionSnapshot = { (1, true) }
+            open.onOtherSpace = { $0 == 1 }
+            let activation = ReducerInput.appActivated(pid: pid, now: 0)
+            if activationFirst { _ = driver.decide(activation, context: open) }
+            let pick = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 2, context: open))
+            let delay = driver.settleInterval(for: pick, recentInputAge: 1)
+            XCTAssertEqual(delay, AttentionSettlePolicy.userSettle)
+            if !activationFirst { _ = driver.decide(activation, context: open) }
+            if delay <= 0.357 { XCTAssertNil(driver.decideSemantic(pick, context: open).wid) }
+            var closed = open
+            closed.selectionSnapshot = { (1, false) }
+            XCTAssertEqual(driver.overviewEnded(context: closed).wid, 2)
+            let ordinary = try XCTUnwrap(driver.offerSemantic(pid: pid, wid: 3, context: closed))
+            XCTAssertEqual(driver.settleInterval(for: ordinary, recentInputAge: 1), AttentionSettlePolicy.programmaticSettle)
+        }
     }
 
     func testDismissalCommitsTheLastSettledOnSpaceWindowBeforeTheQuickReturn() throws {

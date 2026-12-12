@@ -78,7 +78,8 @@ final class SelectionResolverTests: XCTestCase {
             let destination: pid_t = 2
             var pendingPid: pid_t? = external ? nil : destination
             var ctx = AttentionDriver.Context(generation: { ProcessGeneration(pid: $0, generation: 1) },
-                representativeOf: { $0 }, frontmostPid: { nil }, answerPending: { $0 == pendingPid })
+                representativeOf: { $0 }, frontmostPid: { nil },
+                awaitedGeneration: { pid, _ in pid == pendingPid ? FocusGeneration(rawValue: 1) : nil })
             var order = ["21", "20", "10"]
             func apply(_ outcome: AttentionDriver.Outcome) {
                 guard let wid = outcome.wid else { return }
@@ -119,6 +120,56 @@ final class SelectionResolverTests: XCTestCase {
         }
     }
 
+    func testTwoSwitchesQueuedBeforeTheFirstFocusRequestAlternate() {
+        var policy = FocusIntentPolicy()
+        let origin = WindowIdentity(process: ProcessGeneration(pid: 1, generation: 1), wid: 1526)
+        func pick(_ press: TimeInterval?, front: pid_t? = 1, now: TimeInterval = 10.002) -> Int? {
+            var input = inputs(list: [w("1526"), w("1530", focusOrder: 1)], userPickedSelection: false)
+            input.previousWindowWhileConfirming = policy.returnWindow(frontPid: front, now: now, pressedAt: press).map { String($0.wid) }
+            return SelectionResolver.initialPickIndex(input)
+        }
+        XCTAssertEqual(pick(9.5), 1)
+        _ = policy.request(wid: 1530, pid: 2, now: 10, origin: origin)
+        XCTAssertEqual(pick(9.9), 0)
+        XCTAssertEqual(pick(10.001), 1)
+        XCTAssertEqual(pick(nil), 1)
+        XCTAssertEqual(pick(9.9, front: nil), 1)
+        XCTAssertEqual(pick(9.9, front: 3), 1)
+        XCTAssertEqual(pick(9.9, now: 11.1), 1)
+        XCTAssertEqual(pick(8.9), 1)
+        policy.heardBack(pid: 2)
+        XCTAssertEqual(pick(9.9), 1)
+        _ = policy.request(wid: 1530, pid: 1, now: 10, origin: origin)
+        XCTAssertEqual(pick(9.9), 1)
+    }
+
+    func testQuickReturnWhenActivationPrecedesTheNewWindowOrder() {
+        var policy = FocusIntentPolicy()
+        let finder = WindowIdentity(process: ProcessGeneration(pid: 1, generation: 1), wid: 856)
+        let windows = [w("856"), w("853", focusOrder: 1), w("857", focusOrder: 2)]
+        func pick(_ pid: pid_t?, _ list: [SelectionWindow], now: TimeInterval = 0.048) -> String? {
+            var input = inputs(list: list, userPickedSelection: false)
+            input.previousWindowWhileConfirming = policy.returnWindow(frontPid: pid, now: now).map { String($0.wid) }
+            return SelectionResolver.initialPickIndex(input).map { list[$0].id }
+        }
+        _ = policy.request(wid: 857, pid: 2, now: 0, origin: finder)
+        XCTAssertEqual(pick(1, windows), "853")
+        XCTAssertEqual(pick(nil, windows), "853")
+        XCTAssertEqual(pick(3, windows), "853")
+        XCTAssertEqual(pick(2, windows), "856")
+        policy.heardBack(pid: 2)
+        XCTAssertEqual(pick(2, windows), "856")
+        XCTAssertEqual(pick(2, [w("857"), w("856"), w("853")]), "856")
+        XCTAssertEqual(pick(2, [w("857"), w("900"), w("856")]), "900")
+        XCTAssertEqual(pick(2, [w("856", visible: false), w("857"), w("900")]), "900")
+        XCTAssertEqual(pick(2, windows, now: 1.1), "853")
+        _ = policy.request(wid: 858, pid: 1, now: 0.05, origin: finder)
+        XCTAssertEqual(pick(1, windows, now: 0.1), "853")
+        XCTAssertEqual(pick(2, windows, now: 0.1), "853")
+        policy.supersede()
+        XCTAssertNil(policy.returnWindow(frontPid: 1, now: 0.1))
+    }
+
     func testTwoQuickSwitchesAfterAnOverviewPickReportedBeforeActivation() throws {
         for settledBeforeActivation in [false, true] {
             var driver = AttentionDriver()
@@ -127,7 +178,7 @@ final class SelectionResolverTests: XCTestCase {
             let finder: UInt32 = 156, remote: UInt32 = 147, picked: UInt32 = 157
             let app: pid_t = 2
             let ctx = AttentionDriver.Context(generation: { ProcessGeneration(pid: $0, generation: 1) },
-                representativeOf: { $0 }, frontmostPid: { front }, answerPending: { _ in false },
+                representativeOf: { $0 }, frontmostPid: { front },
                 selectionSnapshot: { overview }, onOtherSpace: { $0 == remote })
             var state = TrackedWindowState()
             state.visibleSpaces = [1]

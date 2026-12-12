@@ -8,7 +8,7 @@ final class AttentionSettlePolicyTests: XCTestCase {
 
     private func offer(_ pid: pid_t, _ wid: CGWindowID, _ sequence: UInt64 = 1) -> SemanticAttentionOffer {
         SemanticAttentionOffer(process: ProcessGeneration(pid: pid, generation: 1), wid: wid,
-            sequence: IngressSequence(rawValue: sequence))
+            sequence: IngressSequence(rawValue: sequence), requestedBy: nil)
     }
 
     private func committedWindows(_ windows: [CGWindowID], spacedBy interval: TimeInterval,

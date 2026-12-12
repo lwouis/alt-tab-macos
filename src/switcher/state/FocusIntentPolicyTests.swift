@@ -214,6 +214,19 @@ final class FocusIntentPolicyTests: XCTestCase {
         XCTAssertNil(policy.awaitedAnswer(now: 0.07))
     }
 
+    func testOnlyTheCurrentSwitchTargetCanConfirmARapidVisit() {
+        var policy = FocusIntentPolicy()
+        let first = policy.request(wid: 1, pid: safari, now: 0)
+        let second = policy.request(wid: 2, pid: safari, now: 0.02)
+        XCTAssertFalse(policy.mayProceed(first))
+        XCTAssertTrue(policy.mayProceed(second))
+        XCTAssertNil(policy.awaitedGeneration(from: safari, window: 1, now: 0.03))
+        XCTAssertNil(policy.awaitedGeneration(from: terminal, window: 2, now: 0.03))
+        XCTAssertEqual(policy.awaitedGeneration(from: safari, window: 2, now: 0.03), second)
+        policy.heardBack(pid: safari)
+        XCTAssertNil(policy.awaitedGeneration(from: safari, window: 2, now: 0.04))
+    }
+
     /// The read can beat the app to its own key change, and then names the window being left.
     func testAnAnswerNamingAnotherWindowOfTheAwaitedAppIsAskedAgain() {
         var policy = FocusIntentPolicy()

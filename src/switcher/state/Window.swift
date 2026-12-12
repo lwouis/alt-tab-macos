@@ -397,7 +397,7 @@ class Window {
             // as cross-Space ran SLSSpaceSetFrontPSN on the CURRENT Space, re-fronting the previous app and
             // undoing the raise while the window stayed key (#5586, the Slack-after-sleep variant).
             // The window order is NOT moved here. It moves when the OS reports the focus (#6055).
-            let generation = FocusIntents.shared.request(wid: cgWindowId!, pid: application.pid)
+            let generation = FocusIntents.shared.request(wid: cgWindowId!, pid: application.pid, origin: Windows.switchOrigin)
             Windows.promoteAttentionEvidence(cgWindowId!)
             let targetMaybeCrossSpace = !self.spaceIds.isEmpty && !self.spaceIds.contains(originSpaceId)
             let originFrontPid = targetMaybeCrossSpace
@@ -436,7 +436,7 @@ class Window {
     private func applyFocus(_ target: FocusTarget, _ generation: FocusGeneration, _ originSpaceId: CGSSpaceID, _ originFrontPid: pid_t?, _ onFronted: @escaping () -> Void) {
         guard FocusIntents.shared.mayProceed(generation) else { return }
         #if DEBUG
-        if FocusIntents.shared.consumeRefusalForQa() { return refusedForQa(target.wid, target.pid) }
+        if FocusIntents.shared.consumeRefusalForQa() { return refusedForQa(target.wid, target.pid, generation) }
         #endif
         if target.isMinimized, let element = target.element {
             try? element.setAttribute(kAXMinimizedAttribute, false)
@@ -460,15 +460,15 @@ class Window {
         restoreOriginSpaceFront(originSpaceId, originFrontPid, target.pid)
         repairIfSuperseded(generation, target.wid)
         guard FocusIntents.shared.mayProceed(generation) else { return }
-        hearWhereFocusLanded(target.pid)
+        hearWhereFocusLanded(target.pid, generation)
         verifyNotCovered(target, generation)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
             WindowThumbnails.previewSelectedIfNeeded()
         }
     }
 
-    private func hearWhereFocusLanded(_ pid: pid_t) {
-        DispatchQueue.main.async { WindowServerEvents.readFocusedWindowAfterFocusing(pid) }
+    private func hearWhereFocusLanded(_ pid: pid_t, _ generation: FocusGeneration) {
+        DispatchQueue.main.async { WindowServerEvents.readFocusedWindowAfterFocusing(pid, generation) }
     }
 
     /// Steps 1 to 3 can all report success and still leave the previous app's window over the target (#6064).
@@ -546,9 +546,9 @@ class Window {
 
     #if DEBUG
     /// The operation still asks where focus landed, as a real one the OS ignored would.
-    private func refusedForQa(_ wid: CGWindowID, _ pid: pid_t) {
+    private func refusedForQa(_ wid: CGWindowID, _ pid: pid_t, _ generation: FocusGeneration) {
         Logger.info { "QA: refused the focus of #\(wid)" }
-        hearWhereFocusLanded(pid)
+        hearWhereFocusLanded(pid, generation)
     }
     #endif
 
@@ -609,7 +609,7 @@ class Window {
         _SLPSSetFrontProcessWithOptions(&psn, intent.wid, SLPSMode.userGenerated.rawValue)
         makeKeyWindow(&psn, intent.wid)
         Logger.debug { "focus repair: re-asserting #\(intent.wid) over the late \(wid)" }
-        DispatchQueue.main.async { WindowServerEvents.readFocusedWindowAfterFocusing(intent.pid) }
+        DispatchQueue.main.async { WindowServerEvents.readFocusedWindowAfterFocusing(intent.pid, intent.generation) }
     }
 
     /// The AX title, or the WindowServer's read live when AX has none. Called OFF-main, next to the AX read

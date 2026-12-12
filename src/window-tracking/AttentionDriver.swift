@@ -7,6 +7,7 @@ struct SemanticAttentionOffer: Equatable {
     let process: ProcessGeneration
     let wid: CGWindowID
     let sequence: IngressSequence
+    let requestedBy: FocusGeneration?
 }
 
 /// **Drives `AttentionModel` from the reducer's input stream.** It holds the model's state and allocates
@@ -27,11 +28,13 @@ struct AttentionDriver {
         let representativeOf: (CGWindowID) -> CGWindowID?
         /// the app that is frontmost RIGHT NOW, from the model rather than from observed transitions
         let frontmostPid: () -> pid_t?
-        /// is a `kAXFocusedWindow` answer for this app already on its way, because AltTab asked it to focus a
-        /// window and reads back where focus landed (`FocusIntents.awaitedAnswer`)
-        let answerPending: (pid_t) -> Bool
+        /// The switch still awaiting a reply from this app, optionally restricted to its exact window.
+        var awaitedGeneration: (pid_t, CGWindowID?) -> FocusGeneration? = { _, _ in nil }
         var selectionSnapshot: () -> (episode: UInt64, isVisible: Bool) = { (0, false) }
+        var hasOtherWindow: (WindowIdentity) -> Bool = { _ in false }
         var onOtherSpace: (CGWindowID) -> Bool = { _ in false }
+
+        func answerPending(_ pid: pid_t) -> Bool { awaitedGeneration(pid, nil) != nil }
     }
 
     /// What the model decided, and the window it decided about before the tab mapping was applied.
@@ -58,6 +61,7 @@ struct AttentionDriver {
     /// confirm a return visit.
     private struct PendingOffer {
         let offer: SemanticAttentionOffer
+        let awaitingAnotherWindow: Bool
         var left = false
         var overview: OverviewOrigin?
         var isSettled = false
@@ -130,14 +134,25 @@ struct AttentionDriver {
     mutating func offerSemantic(pid: pid_t, wid: CGWindowID, context: Context) -> SemanticAttentionOffer? {
         syncFrontmost(context)
         guard let process = register(pid, context) else { return nil }
-        let offer = SemanticAttentionOffer(process: process, wid: wid, sequence: nextAttention())
-        var pending = PendingOffer(offer: offer)
+        let offer = SemanticAttentionOffer(process: process, wid: wid, sequence: nextAttention(),
+            requestedBy: context.awaitedGeneration(pid, wid))
+        var pending = PendingOffer(offer: offer, awaitingAnotherWindow: offer.requestedBy == nil && context.answerPending(pid))
         let selection = context.selectionSnapshot()
         if selection.isVisible, attention.frontProcess != process || awaitingOverview == process {
             pending.overview = overviewOrigin(process, selection.episode)
         }
         pendingOffers[process] = pending
         return offer
+    }
+
+    func settleInterval(for offer: SemanticAttentionOffer, recentInputAge: @autoclosure () -> TimeInterval) -> TimeInterval {
+        // A Mission Control pick can arrive without a recent click (SP-09). Dismissal still gates the selection.
+        let pending = pendingOffers[offer.process]
+        if pending?.overview != nil { return AttentionSettlePolicy.userSettle }
+        // Finder can name its previous window 200ms before the selected one (A-09).
+        // Recent input initiated the switch, but did not select that intermediate window.
+        if pending?.awaitingAnotherWindow == true { return AttentionSettlePolicy.programmaticSettle }
+        return AttentionSettlePolicy.settle(recentInputAge: recentInputAge())
     }
 
     /// A background app can report the chosen window before its activation. Its own fact can advance
@@ -274,19 +289,28 @@ struct AttentionDriver {
             let selection = context.selectionSnapshot()
             let clicked = click?.window.process == process
             let afterSelection = selection.isVisible || selection.episode != selectionEpisode
-            let postFocusRead = context.answerPending(pid)
+            let request = context.awaitedGeneration(pid, nil)
+            let postFocusRead = request != nil
             if attention.frontProcess == process, attention.visibleFront != nil, !postFocusRead {
                 return [.frontProcessChanged(process)]
             }
             let fact = attention.focusedWindow[process]
+            // An activation can precede the app naming a different window (WL-35).
+            // A fresh answer delivered before activation already identifies the destination.
+            let ambiguous = !postFocusRead && fact.map {
+                $0.sequence < visitStarted && context.hasOtherWindow($0.observed)
+            } == true
             let returningBeforeSettle = pendingOffers[process]?.left == true
-            observeActivation(process, selection, postFocusRead)
+            observeActivation(process, selection, postFocusRead, ambiguous: ambiguous)
             if !selection.isVisible { selectionEpisode = selection.episode }
-            let needsWindow = clicked || afterSelection || returningBeforeSettle || fact.map {
+            let needsWindow = ambiguous || clicked || afterSelection || returningBeforeSettle || fact.map {
                 context.onOtherSpace($0.target.wid) || context.representativeOf($0.observed.wid) != $0.target.wid
             } == true
             let pending = awaitingOverview == process || postFocusRead || (pendingOffers[process] != nil && !returningBeforeSettle)
-            return [.frontProcessChanged(process, answerPending: pending, verifyWindow: needsWindow)]
+            let activation = AttentionModelInput.frontProcessChanged(process, answerPending: pending, verifyWindow: needsWindow)
+            guard let request, !returningBeforeSettle, !selection.isVisible,
+                  let answer = takeSwitchAnswer(process, request, context) else { return [activation] }
+            return [activation, answer]
         case let .axFocusedWindowRead(pid, wid, true):
             return activationRead(pid, wid, context)
         case let .axFocusedWindowReadFailed(pid):
@@ -312,6 +336,15 @@ struct AttentionDriver {
              .attentionCommitted:
             return []
         }
+    }
+
+    /// The chosen window can answer first. A later switch, even to the same window,
+    /// must wait for its own answer (SP-09).
+    private mutating func takeSwitchAnswer(_ process: ProcessGeneration, _ request: FocusGeneration, _ context: Context) -> AttentionModelInput? {
+        guard let answer = pendingOffers[process], answer.overview == nil, answer.offer.requestedBy == request,
+              let window = identity(answer.offer.wid, process, context), let target = window.representative else { return nil }
+        pendingOffers[process] = nil
+        return .named(.app, observed: window.observed, representative: target, answer.offer.sequence)
     }
 
     private mutating func activationRead(_ pid: pid_t, _ wid: CGWindowID?, _ context: Context) -> [AttentionModelInput] {
@@ -415,7 +448,7 @@ struct AttentionDriver {
         _ = reduce(.frontProcessChanged(process, answerPending: true))
     }
 
-    private mutating func observeActivation(_ process: ProcessGeneration, _ selection: (episode: UInt64, isVisible: Bool), _ postFocus: Bool) {
+    private mutating func observeActivation(_ process: ProcessGeneration, _ selection: (episode: UInt64, isVisible: Bool), _ postFocus: Bool, ambiguous: Bool = false) {
         let fromOverview = selection.isVisible || selection.episode != selectionEpisode
         if attention.frontProcess != process {
             if let pending = pendingOffers[process], pending.isSettled,
@@ -423,7 +456,7 @@ struct AttentionDriver {
                 attention.focusedWindow[process]?.sequence != pending.offer.sequence {
                 pendingOffers[process] = nil
             }
-            previousWindowWhileConfirming = postFocus || fromOverview ? attention.visibleFront : nil
+            previousWindowWhileConfirming = postFocus || fromOverview || ambiguous ? attention.visibleFront : nil
         }
         if postFocus {
             overviewSelection = nil

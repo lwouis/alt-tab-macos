@@ -280,11 +280,28 @@ class Windows {
             restoreDefaultOnSearchClear: shouldRestoreDefaultSelectionOnSearchClear,
             bestMatchOnSearchChange: shouldSelectBestMatchOnSearchChange,
             currentWindowIsDrawn: currentWindowIsDrawn(),
-            previousWindowWhileConfirming: AttentionEngine.previousWindowWhileConfirming.flatMap { previous in
-                guard let window = byWindowId[previous.wid], window.application.pid == previous.process.pid else { return nil }
-                return window.id
-            },
+            previousWindowWhileConfirming: previousWindowWhileConfirming,
             removalFallback: session.removalFallback)
+    }
+
+    static var switchOrigin: WindowIdentity? {
+        guard let first = firstRankedWindow, first.process.pid == Applications.frontmostPid else { return nil }
+        return first
+    }
+
+    private static var firstRankedWindow: WindowIdentity? {
+        guard let first = list.first, first.lastFocusOrder == 0, !first.isMinimized, !first.isPhantom,
+              !first.isTabbed, let wid = first.cgWindowId else { return nil }
+        let pid = first.application.pid
+        return WindowIdentity(process: ProcessGeneration(pid: pid, generation: AttentionEngine.generation(of: pid)), wid: wid)
+    }
+
+    private static var previousWindowWhileConfirming: String? {
+        if let previous = AttentionEngine.previousWindowWhileConfirming, let window = byWindowId[previous.wid],
+           window.application.pid == previous.process.pid { return window.id }
+        guard let origin = FocusIntents.shared.returnWindow(frontPid: Applications.frontmostPid, pressedAt: SwitcherSession.current?.openingPress),
+              origin == firstRankedWindow else { return nil }
+        return list.first?.id
     }
 
     private static func currentWindowIsDrawn() -> Bool {

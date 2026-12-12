@@ -143,10 +143,17 @@ class AttentionEngine {
     ///
     /// The last answer is the right one for both cases — the raise ends where it started, a genuine switch
     /// ends on the new window — so waiting for the run to stop is enough, and nothing has to be guessed in
-    /// advance and taken back. Input recency selects the quiet interval in `AttentionSettlePolicy`.
+    /// advance and taken back. Overview selection and input recency determine the quiet interval.
     static func axSemanticFocus(pid: pid_t, wid: CGWindowID) {
         guard let offer = driver.offerSemantic(pid: pid, wid: wid, context: context()) else { return }
-        let settle = AttentionSettlePolicy.settle(recentInputAge: recentInputAge())
+        // A rapid return switch can finish within the settle interval. The front app naming the
+        // very window the user just selected confirms this visit before the user leaves again.
+        if Applications.frontmostPid == pid && offer.requestedBy != nil {
+            settlePolicy.forget(pid: pid)
+            applySemanticFocus(offer)
+            return
+        }
+        let settle = driver.settleInterval(for: offer, recentInputAge: recentInputAge())
         let armed = settlePolicy.offer(offer, now: ProcessInfo.processInfo.systemUptime, settle: settle)
         DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
             guard let target = settlePolicy.fire(pid: pid, token: armed.token) else { return }
@@ -300,8 +307,13 @@ class AttentionEngine {
                     ?? physicalRepresentative
             },
             frontmostPid: { Applications.frontmostPid },
-            answerPending: { FocusIntents.shared.isAwaitingAnswer(from: $0) },
+            awaitedGeneration: FocusIntents.shared.awaitedGeneration,
             selectionSnapshot: MissionControl.selectionSnapshot,
+            hasOtherWindow: { known in
+                Windows.list.contains {
+                    $0.application.pid == known.process.pid && $0.cgWindowId != nil && $0.cgWindowId != known.wid
+                }
+            },
             onOtherSpace: { wid in
                 guard let window = Windows.byWindowId[wid], !window.tracked.spaceIsBorrowed,
                       case let .known(ids) = window.tracked.spaceMembershipObservation,
