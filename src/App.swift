@@ -277,9 +277,6 @@ class App: AppCenterApplication {
         return true
     }
 
-    /// Mirrors the conditions under which `ProTransitionScheduler.computeNextFireDate()` returns
-    /// "now" for the Welcome prompt. Kept narrow on purpose: the other Day-X prompts are gated by
-    /// trial age and don't fire on the very first launch.
     private static func willShowDay1WelcomeOnAppLaunch() -> Bool {
         guard case .trial = LicenseManager.shared.state else { return false }
         return !ProTransitionManager.shared.hasSeenWelcome

@@ -89,6 +89,38 @@ final class ProPromptFlowTests: XCTestCase {
         XCTAssertFalse(manager.hasSeenWelcome)
     }
 
+    #if DEBUG
+    func testBadgeDeadlineDoesNotRetryAnInterruptedWelcome() throws {
+        let popover = FlowPopover(anchor: anchor)
+        popover.readiness = .settling
+        let license = prepareWelcome(popover)
+        let clock = try XCTUnwrap(license.clock as? MockClock)
+        let start = clock.now
+        manager.onAppLaunchComplete()
+        drain()
+        XCTAssertTrue(popover.isWaitingForAnchor)
+        Day1WelcomeLetterPopover.close()
+        popover.readiness = .ready
+        clock.advance(by: 12 * 86400 + 1)
+        manager.state.value.daysSinceTrialStart = license.daysSinceTrialStart
+        let deliver = manager.onAction
+        var refreshedBadge = false
+        manager.onAction = { action in
+            if case .refreshBadge = action { refreshedBadge = true }
+            if case .showWelcome = action { XCTFail("The badge must not retry Welcome") }
+            deliver?(action)
+        }
+        manager.rescheduleForQa()
+        drain()
+        XCTAssertTrue(refreshedBadge)
+        XCTAssertTrue(manager.shouldShowBadgeDot)
+        XCTAssertEqual(popover.showCount, 0)
+        XCTAssertFalse(manager.hasSeenWelcome)
+        XCTAssertEqual(ProTransitionState.defaults.double(forKey: "proTransition.nextScheduledDate"),
+                       start.timeIntervalSince1970 + 14 * 86400 + 1)
+    }
+    #endif
+
     func testInterruptedWelcomeCanBePresentedOnTheNextLaunch() {
         let first = FlowPopover(anchor: anchor)
         first.readiness = .settling
@@ -100,12 +132,12 @@ final class ProPromptFlowTests: XCTestCase {
         let next = FlowPopover(anchor: anchor)
         let state = manager.state
         let scheduler = ProTransitionScheduler(defaults: ProTransitionState.defaults,
-            licenseManager: license, state: state, onFire: {
+            licenseManager: license, state: state, onFire: { wake in
+                XCTAssertEqual(wake, .welcome)
                 Day1WelcomeLetterPopover.show(licenseManager: license, state: state,
                     makePopover: { ProPromptPopover.make(popover: next) })
             })
         defer { scheduler.cancel() }
-        XCTAssertEqual(scheduler.computeNextFireDate(), license.clock.now)
         scheduler.onAppLaunchComplete()
         drain()
         drain()

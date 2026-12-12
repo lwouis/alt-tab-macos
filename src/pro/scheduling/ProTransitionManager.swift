@@ -116,7 +116,7 @@ class ProTransitionManager {
         defaults: ProTransitionState.defaults,
         licenseManager: licenseManager,
         state: state,
-        onFire: { [weak self] in self?.evaluateAndShow() }
+        onFire: { [weak self] in self?.evaluateAndShow($0) }
     )
 
     private var pendingDismissAction: PendingDismissAction?
@@ -393,12 +393,12 @@ class ProTransitionManager {
 
     // MARK: - Timed fire dispatch
 
-    private func evaluateAndShow() {
+    private func evaluateAndShow(_ wake: ProTransitionScheduler.Wake) {
         // Days 13 and 14 have a badge and no prompt, so the icon is redrawn even when nothing may be shown now.
         emit(.refreshBadge)
         guard !switcherIsShown else { return }
         if licenseManager.trialEndedSinceLastRefresh { licenseManager.refreshState() }
-        guard !hasPendingPrompt, canPresentProactively() else { return }
+        guard wake == .welcome, !hasPendingPrompt, canPresentProactively() else { return }
         let action = ProTransitionManagerTestable.evaluateTimedAction(currentState())
         switch action {
         case .showWelcome:

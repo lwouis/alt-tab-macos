@@ -96,9 +96,8 @@ final class LateReminderTests: XCTestCase {
         experiment.recordActivity(context)
         defaults.set(context.now.addingTimeInterval(-1).timeIntervalSince1970, forKey: "proTransition.nextScheduledDate")
         let scheduler = ProTransitionScheduler(defaults: defaults, licenseManager: license,
-            state: ProTransitionState(), onFire: {})
+            state: ProTransitionState(), onFire: { _ in })
         scheduler.onAppLaunchComplete()
-        XCTAssertNil(scheduler.computeNextFireDate())
         XCTAssertNil(defaults.object(forKey: "proTransition.nextScheduledDate"))
         scheduler.cancel()
     }
@@ -114,13 +113,14 @@ final class LateReminderTests: XCTestCase {
         let state = ProTransitionState()
         state.hasSeenWelcome = true
         let fired = expectation(description: "badge deadline after the QA clock jump")
-        let scheduler = ProTransitionScheduler(defaults: defaults, licenseManager: license, state: state, onFire: {
+        let scheduler = ProTransitionScheduler(defaults: defaults, licenseManager: license, state: state, onFire: { wake in
+            XCTAssertEqual(wake, .trialDeadline)
             clock.now = badgeDate
             fired.fulfill()
         })
         defer { scheduler.cancel() }
         scheduler.onAppLaunchComplete()
-        XCTAssertEqual(scheduler.computeNextFireDate(), badgeDate)
+        XCTAssertEqual(defaults.double(forKey: "proTransition.nextScheduledDate"), badgeDate.timeIntervalSince1970)
         clock.now = badgeDate.addingTimeInterval(-0.05)
         scheduler.invalidateTimerForQa()
         XCTAssertEqual(defaults.double(forKey: "proTransition.nextScheduledDate"), badgeDate.timeIntervalSince1970)

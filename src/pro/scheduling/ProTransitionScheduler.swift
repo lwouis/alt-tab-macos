@@ -3,18 +3,25 @@ import Foundation
 /// Owns the single timed wake-up for Welcome and the trial deadlines.
 /// The coordinator rechecks eligibility when this scheduler fires.
 class ProTransitionScheduler {
+    enum Wake { case welcome, trialDeadline }
+
+    private struct ScheduledWake: Equatable {
+        let date: Date
+        let reason: Wake
+    }
+
     private let defaults: UserDefaults
     private let licenseManager: LicenseManager
     private let state: ProTransitionState
-    private let onFire: () -> Void
+    private let onFire: (Wake) -> Void
     private var workItem: DispatchWorkItem?
-    private var scheduledDate: Date?
+    private var scheduled: ScheduledWake?
     private var attemptedWelcome = false
 
     private static let nextScheduledDateKey = "proTransition.nextScheduledDate"
 
     init(defaults: UserDefaults, licenseManager: LicenseManager, state: ProTransitionState,
-         onFire: @escaping () -> Void) {
+         onFire: @escaping (Wake) -> Void) {
         self.defaults = defaults
         self.licenseManager = licenseManager
         self.state = state
@@ -26,7 +33,7 @@ class ProTransitionScheduler {
         guard licenseManager.state != .trialNotStarted, !state.onboardingInProgress else { cancel(); return }
         let saved = defaults.double(forKey: Self.nextScheduledDateKey)
         if saved > 0 && Date(timeIntervalSince1970: saved) <= licenseManager.clock.now {
-            fire()
+            fire(nextWake()?.reason ?? .trialDeadline)
         }
         scheduleNext()
     }
@@ -36,29 +43,29 @@ class ProTransitionScheduler {
         defaults.removeObject(forKey: Self.nextScheduledDateKey)
         workItem?.cancel()
         workItem = nil
-        scheduledDate = nil
+        scheduled = nil
     }
 
     /// Compute the next fire date and arm a single `DispatchWorkItem`. Reschedules itself after firing.
     func scheduleNext() {
-        let next = computeNextFireDate()
-        if next == scheduledDate, workItem != nil { return }
+        let next = nextWake()
+        if next == scheduled, workItem != nil { return }
         workItem?.cancel()
         workItem = nil
-        scheduledDate = next
-        guard let fireDate = next else {
+        scheduled = next
+        guard let next else {
             if defaults.object(forKey: Self.nextScheduledDateKey) != nil {
                 defaults.removeObject(forKey: Self.nextScheduledDateKey)
             }
             return
         }
-        defaults.set(fireDate.timeIntervalSince1970, forKey: Self.nextScheduledDateKey)
-        let delay = max(0, fireDate.timeIntervalSince(licenseManager.clock.now))
+        defaults.set(next.date.timeIntervalSince1970, forKey: Self.nextScheduledDateKey)
+        let delay = max(0, next.date.timeIntervalSince(licenseManager.clock.now))
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             workItem = nil
-            scheduledDate = nil
-            fire()
+            scheduled = nil
+            fire(next.reason)
             scheduleNext()
         }
         workItem = item
@@ -67,22 +74,20 @@ class ProTransitionScheduler {
         DispatchQueue.main.asyncAfter(wallDeadline: .now() + delay, execute: item)
     }
 
-    private func fire() {
+    private func fire(_ wake: Wake) {
         attemptedWelcome = true
-        onFire()
+        onFire(wake)
     }
 
-    /// Compute the next date when a time-based prompt should fire.
-    func computeNextFireDate() -> Date? {
-        if case .pro = licenseManager.state { return nil }
-        if state.onboardingInProgress { return nil }
-        guard let start = licenseManager.trialStartDate else { return nil }
-        // Welcome is immediate; the badge and expiry deadlines remain independent of promotional prompts.
-        if case .trial = licenseManager.state, !state.userOptedOut && !state.hasSeenWelcome && !attemptedWelcome {
-            return licenseManager.clock.now
+    private func nextWake() -> ScheduledWake? {
+        guard case .trial = licenseManager.state, !state.onboardingInProgress,
+              let start = licenseManager.trialStartDate else { return nil }
+        let now = licenseManager.clock.now
+        if !attemptedWelcome && !state.userOptedOut && !state.hasSeenWelcome {
+            return ScheduledWake(date: now, reason: .welcome)
         }
-        guard case .trial = licenseManager.state else { return nil }
-        return ProTransitionManagerTestable.nextTrialDeadline(after: licenseManager.clock.now, trialStart: start)
+        guard let date = ProTransitionManagerTestable.nextTrialDeadline(after: now, trialStart: start) else { return nil }
+        return ScheduledWake(date: date, reason: .trialDeadline)
     }
 
     #if DEBUG
@@ -91,7 +96,7 @@ class ProTransitionScheduler {
     func invalidateTimerForQa() {
         workItem?.cancel()
         workItem = nil
-        scheduledDate = nil
+        scheduled = nil
     }
 
     func resetForQa() {
