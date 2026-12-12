@@ -406,7 +406,8 @@ enum TabGroupResolver {
         // fullscreen — which is how a second fullscreen window annexed the first's tabs and, through the
         // membership union, its active too (rec26 live capture: a 14-member group across two real windows,
         // reproduced as `testSecondFullscreenWindowNeverSwallowsTheFirstsGroup`).
-        background = background.filter { !settledOnAnotherWindowsSpace($0, among: members, visible: visible) }
+        // A held window leaving fullscreen can briefly own both Spaces before it is ordered in again (T-24).
+        background = background.filter { $0.spaceIds.count <= 1 && !settledOnAnotherWindowsSpace($0, among: members, visible: visible) }
         // ...nor a tab whose SUCCESSOR is standing right here. This is the same "it belongs to another
         // window" rule as the line above, but keyed on the handover rather than the Space — and it reaches
         // the case that one cannot, where the two windows SHARE a Space (see `belongsToTheWindowThatReplacedIt`).

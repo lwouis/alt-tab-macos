@@ -347,6 +347,10 @@ and silence is not a verdict.
 
 ### A. geometryGroups
 
+A window moving out of fullscreen can join its ordinary Space before it leaves its fullscreen
+Space. While it belongs to both, another window of the same size cannot claim it as a tab,
+even if AltTab is holding it visible. T-24 verifies that both windows remain individually selectable.
+
 - **testConfirmedVisiblePlusSpacelessIsAGroup** — same app + size, visible holds a Space and carries the
   group's `tabbedSiblingWids` (AX-confirmed), one sibling Space-less → grouped. The tab-switch re-link.
 - **testFullscreenVisibleGroupsWithoutAxConfirmation** — visible is fullscreen (no `tabbedSiblingWids`, since

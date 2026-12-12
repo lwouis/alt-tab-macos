@@ -20,6 +20,13 @@ final class TabGroupResolverTests: XCTestCase {
 
     // MARK: - A. geometryGroups
 
+    func testHeldWindowLeavingFullscreenCannotBecomeAnotherWindowsTab() {
+        let visible = tw(wid: 882, position: CGPoint(x: 180, y: 180), spaceIds: [1], isOrderedIn: true)
+        var moving = tw(wid: 881, position: CGPoint(x: 140, y: 220), spaceIds: [38, 1], isFullscreen: true)
+        moving.isHeld = true
+        XCTAssertEqual(TabGroupResolver.geometryGroups([visible, moving]), [])
+    }
+
     func testConfirmedVisiblePlusSpacelessIsAGroup() {
         // an AX-confirmed group (visible carries its `tabbedSiblingWids`) whose tab switch left a sibling
         // Space-less: geometry re-links it. This is the "pop-in" case geometry exists to catch.
