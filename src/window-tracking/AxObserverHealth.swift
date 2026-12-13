@@ -112,6 +112,10 @@ enum AxObserverError: Equatable {
     case invalidObserver
     case invalidArgument
     case genericFailure
+
+    static func accessDenied(hasFullAccess: Bool) -> Self {
+        hasFullAccess ? .cannotComplete : .apiDisabled
+    }
 }
 
 enum AxSubscriptionResult: Equatable {

@@ -257,10 +257,25 @@ final class AxObserverHealthTests: XCTestCase {
         }
     }
 
+    func testOneRefusalWithFullAccessDoesNotDisableFocusForNewApps() {
+        var state = state([process])
+        let generation = begin(&state, process)
+        let refusal = AxObserverError.accessDenied(hasFullAccess: true)
+        XCTAssertEqual(complete(&state, process, generation, .focusedWindowChanged, .failed(refusal)),
+                       .retryScheduled(.focusedWindowChanged, at: time(10), sparse: false))
+        XCTAssertFalse(state.hasGlobalPermissionFailure)
+        _ = AxObserverHealth.reduce(&state, .processStarted(other), policy: policy)
+        let otherGeneration = begin(&state, other)
+        XCTAssertNotEqual(otherGeneration, 0)
+        XCTAssertEqual(complete(&state, other, otherGeneration, .focusedWindowChanged, .success),
+                       .capabilitySubscribed(.focusedWindowChanged))
+    }
+
     func testApiDisabledGatesEveryPidUntilGlobalRecovery() {
         var state = state([process, other])
         let generation = begin(&state, process)
-        XCTAssertEqual(complete(&state, process, generation, .focusedWindowChanged, .failed(.apiDisabled)),
+        let refusal = AxObserverError.accessDenied(hasFullAccess: false)
+        XCTAssertEqual(complete(&state, process, generation, .focusedWindowChanged, .failed(refusal)),
                        .globalPermissionFailed)
         XCTAssertTrue(state.hasGlobalPermissionFailure)
         XCTAssertEqual(state.entry(for: other)?.lifecycle, .globalPermissionFailure)

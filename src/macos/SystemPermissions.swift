@@ -6,12 +6,13 @@ import ScreenCaptureKit.SCShareableContent
 // There is no public API to observe permission changes. tccd posts the Darwin notification `com.apple.tcc.access.changed` right
 // after each write to its database, for any app and service, in both directions (measured on macOS 27: ~30ms after the toggle;
 // zero spontaneous posts while idle). `sandboxd` subscribes to it in its launchd plist, in copies from 2020 already. We re-read both
-// permissions on each post, coalesced while a check waits to start. A timed-out read gets three bounded retries; resolved checks do no background work.
+// permissions on each post, coalesced while a check waits to start. A timeout gets three bounded retries. A running app confirms loss of control before restarting.
 // We don't listen to the distributed `com.apple.accessibility.api`: System Settings posts it before tccd writes, see `AccessibilityPermission`.
 class SystemPermissions {
     static var preStartupPermissionsPassed = false
     private static var notifyToken = NOTIFY_TOKEN_INVALID
     private static var permissionRetry = PermissionCheckRetry()
+    private static var revocation = AccessibilityRevocation()
     private static let pendingCheckLock = NSLock()
     private static var checkIsPending = false
 
@@ -49,14 +50,20 @@ class SystemPermissions {
 
     private static func checkPermissions() {
         let control = AccessibilityPermission.update()
+        let checkedAt = ProcessInfo.processInfo.systemUptime
         let recording = ScreenRecordingPermission.update()
-        retryUnknownPermissionCheck(control == nil || recording == nil)
+        var retry = permissionRetry.nextDelay(unknown: control == nil || recording == nil)
         Logger.debug { "accessibility:\(AccessibilityPermission.status) screenRecording:\(ScreenRecordingPermission.status)" }
         if !preStartupPermissionsPassed {
             checkPermissionsPreStartup()
         } else {
-            checkPermissionsPostStartup()
+            switch revocation.review(control, now: checkedAt) {
+            case .none: break
+            case .verify(let delay): retry = delay
+            case .restart: restartAfterRevocation()
+            }
         }
+        if let retry { schedulePermissionCheck(after: retry) }
         DispatchQueue.main.async {
             Menubar.refreshPermissionCallout()
             if PermissionsWindow.shared != nil {
@@ -65,8 +72,7 @@ class SystemPermissions {
         }
     }
 
-    private static func retryUnknownPermissionCheck(_ unknown: Bool) {
-        guard let delay = permissionRetry.nextDelay(unknown: unknown) else { return }
+    private static func schedulePermissionCheck(after delay: TimeInterval) {
         let generation = permissionRetry.generation
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             BackgroundWork.permissionsCheckQueue.addOperation {
@@ -91,10 +97,11 @@ class SystemPermissions {
         ).check()
     }
 
-    private static func checkPermissionsPostStartup() {
-        if AccessibilityPermission.status == .notGranted {
+    private static func restartAfterRevocation() {
+        DispatchQueue.main.async {
+            guard AccessibilityPermission.status == .notGranted else { return }
             Logger.error { "Accessibility permission revoked while AltTab was running" }
-            DispatchQueue.main.async { StartupRecovery.failed("accessibility revoked") }
+            StartupRecovery.failed("accessibility revoked")
         }
     }
 
