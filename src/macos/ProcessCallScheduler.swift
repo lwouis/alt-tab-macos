@@ -12,6 +12,13 @@ class ProcessCallScheduler {
     static var debugQueue: LabeledOperationQueue { queue }
     #endif
 
+    static func frontmostPid(_ thenMain: @escaping (pid_t?) -> Void) {
+        queue.addOperation {
+            let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            DispatchQueue.main.async { thenMain(pid) }
+        }
+    }
+
     /// Whether a pid is a real, switchable application. The XPC / zombie / emulator checks behind this do
     /// process & sysctl IPC, so we run them off-main and deliver the verdict on main.
     static func isActualApplication(_ pid: pid_t, _ bundleId: String?, thenMain: @escaping (Bool) -> Void) {

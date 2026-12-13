@@ -21,6 +21,8 @@ class WindowServerEvents {
     private static var started = false
     private static let ingressLock = NSLock()
     private static var ingress = WsEventIngress()
+    private static var frontCheck = FrontmostAppCheck()
+    private static var frontmostObservation: NSKeyValueObservation?
     private static var ingressDrainScheduled = false
     #if DEBUG
     static var delayNextDestructionForQa: CGWindowID?
@@ -73,11 +75,22 @@ class WindowServerEvents {
         installNotifyProcs()
         // app activation + hidden state have no WindowServer equivalent (they're AppKit concepts) — NSWorkspace
         let center = NSWorkspace.shared.notificationCenter
+        frontmostObservation = NSWorkspace.shared.observe(\.frontmostApplication, options: [.new]) { _, change in
+            guard let app = change.newValue ?? nil else { return }
+            DispatchQueue.main.async {
+                guard let request = frontCheck.observedChange(to: app.processIdentifier),
+                      let owner = Windows.byWindowId[request.window]?.application,
+                      owner.runningApplication.isEqual(app) else { return }
+                confirmActivation(request.pid, replacing: request.previous)
+            }
+        }
         center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
             if let app = runningApp(note), let pid = Applications.knownPid(app) {
+                frontCheck.cancel()
                 Applications.frontmostPid = pid
                 let frontmostApp = Applications.findOrCreate(pid)
                 TrackedWindowStateBridge.dispatch(.appActivated(pid: pid, now: ProcessInfo.processInfo.systemUptime))
+                App.frontmostAppConfirmed()
                 if let frontmostApp {
                     _ = frontmostApp.addWindowlessWindowIfNeeded()
                     App.checkIfShortcutsShouldBeDisabled(frontmostApp.focusedWindow, frontmostApp)
@@ -211,6 +224,29 @@ class WindowServerEvents {
         MissionControl.surfacesChanged()
     }
 
+    static func displayDeadline(_ filter: AppsToShowPreference) -> DispatchTime? {
+        frontCheck.displayDeadline(filtersByActivation: filter == .active || filter == .nonActive)
+    }
+
+    // A focus notification can precede workspace activation (G-16). It names a candidate,
+    // but only the workspace can confirm which app owns the keyboard.
+    private static func checkFrontmostApp(_ wid: CGWindowID) {
+        let previous = Applications.frontmostPid
+        guard let app = Windows.byWindowId[wid]?.application,
+              let request = frontCheck.begin(app.pid, current: previous, window: wid) else { return }
+        ProcessCallScheduler.frontmostPid { [weak app] front in
+            guard frontCheck.confirm(request, observed: front), let app, Windows.byWindowId[wid]?.application === app else { return }
+            confirmActivation(app.pid, replacing: previous)
+        }
+    }
+
+    private static func confirmActivation(_ pid: pid_t, replacing previous: pid_t?) {
+        guard Applications.frontmostPid == previous else { return }
+        Applications.frontmostPid = pid
+        TrackedWindowStateBridge.dispatch(.appActivated(pid: pid, now: ProcessInfo.processInfo.systemUptime))
+        App.frontmostAppConfirmed()
+    }
+
     /// Turn a WindowServer notification into a `ReducerInput` and dispatch it through the reducer — which owns
     /// every decision this switch used to make inline (`WindowEventReducer.reduce`). Window events key off
     /// `w0` (the wid); Space-membership events (1325/1326) key off `widInSpace`/`space` from the payload.
@@ -219,6 +255,7 @@ class WindowServerEvents {
                               _ widInSpace: CGWindowID, _ now: TimeInterval) {
         switch WsEventRouting.action(for: n) {
         case .noteFocusEvent:
+            checkFrontmostApp(w0)
             TrackedWindowStateBridge.dispatch(.windowFocused(wid: w0, now: now))
         case .remove:
             TrackedWindowStateBridge.dispatch(.windowDestroyed(wid: w0))
@@ -350,10 +387,7 @@ class WindowServerEvents {
                 guard FocusIntents.shared.mayProceed(generation), !readAgainIfTooEarly(pid, wid, generation, attempt) else { return }
                 // Workspace can announce the activation after the app has confirmed its window and
                 // the next shortcut has arrived (SP-09). Apply the observed pair in the same turn.
-                if becameFront && Applications.frontmostPid == previousFront {
-                    Applications.frontmostPid = pid
-                    TrackedWindowStateBridge.dispatch(.appActivated(pid: pid, now: ProcessInfo.processInfo.systemUptime))
-                }
+                if becameFront { confirmActivation(pid, replacing: previousFront) }
                 FocusIntents.shared.heardBack(pid: pid)
                 if let wid {
                     TrackedWindowStateBridge.dispatch(.axFocusedWindowRead(pid: pid, wid: wid, viaActivationRead: false))

@@ -39,6 +39,7 @@ class App: AppCenterApplication {
     static var sparkleDelegate: SparkleDelegate?
     static var updaterController: SPUStandardUpdaterController?
     private static var delayedDisplayWork: DispatchWorkItem?
+    private static var awaitingActivation: DispatchWorkItem?
 
     override init() {
         super.init()
@@ -84,6 +85,8 @@ class App: AppCenterApplication {
         MainThreadStall.step()
         Logger.debug { "active:\(SwitcherSession.isActive)" }
         guard let session = SwitcherSession.current else { return false }
+        awaitingActivation?.cancel()
+        awaitingActivation = nil
         session.repaints.cancel()
         DismissalInput.begin()
         SwitcherSession.current = nil
@@ -440,6 +443,8 @@ class App: AppCenterApplication {
         if session.isFirstSummon || shortcutIndex != session.shortcutIndex {
             delayedDisplayWork?.cancel()
             delayedDisplayWork = nil
+            awaitingActivation?.cancel()
+            awaitingActivation = nil
             NSScreen.updatePreferred()
             let isLaunchSummon = isVeryFirstSummon
             if isVeryFirstSummon {
@@ -471,12 +476,12 @@ class App: AppCenterApplication {
                 ? DispatchTimeInterval.milliseconds(max(Preferences.windowDisplayDelayInMs, launchInventoryGraceInMs))
                 : Preferences.windowDisplayDelay
             if displayDelay == DispatchTimeInterval.milliseconds(0) {
-                buildUiAndShowPanel()
+                showAfterActivation(session, delayed: false)
             } else {
                 let work = DispatchWorkItem { [weak session] in
                     guard let session, SwitcherSession.current === session else { return }
                     delayedDisplayWork = nil
-                    buildUiAndShowPanel(true)
+                    showAfterActivation(session, delayed: true)
                 }
                 delayedDisplayWork = work
                 // Keep the full startup discovery grace. Queue even an elapsed deadline so dismissal can cancel it.
@@ -489,6 +494,30 @@ class App: AppCenterApplication {
         } else {
             cycleSelection(.leading)
             KeyRepeatTimer.startRepeatingKeyNextWindow()
+        }
+    }
+
+    private static func showAfterActivation(_ session: SwitcherSession, delayed: Bool) {
+        guard let deadline = WindowServerEvents.displayDeadline(Preferences.appsToShow[session.shortcutIndex]) else {
+            buildUiAndShowPanel(delayed)
+            return
+        }
+        let work = DispatchWorkItem { [weak session] in
+            guard let session, SwitcherSession.current === session else { return }
+            awaitingActivation = nil
+            buildUiAndShowPanel(true)
+        }
+        awaitingActivation = work
+        DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
+    }
+
+    static func frontmostAppConfirmed() {
+        guard let work = awaitingActivation else { return }
+        DispatchQueue.main.async {
+            guard awaitingActivation === work else { return }
+            work.cancel()
+            awaitingActivation = nil
+            buildUiAndShowPanel(true)
         }
     }
 
