@@ -240,6 +240,7 @@ extension TilesPanel: NSWindowDelegate {
         // this avoids command+q from quitting AltTab itself, or command+p from printing
         DispatchQueue.main.async { [weak session = SwitcherSession.current] in
             guard let session, SwitcherSession.current === session, self.isKeyWindow else { return }
+            if session.pendingPreviewId != nil { WindowThumbnails.previewSelectedIfNeeded() }
             MainMenu.toggle(false)
             if TilesView.isSearchEditing {
                 MainMenu.toggleEditMenu(true)

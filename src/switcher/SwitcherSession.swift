@@ -164,6 +164,8 @@ final class SwitcherSession {
     private static let maxPreviewFrames = 10
     /// A preview capture can outlive dismissal. Its identifier does not retain the old session or its images.
     lazy var previewCaptureId = UUID()
+    /// Only this selection can open a missing preview when its image or keyboard focus arrives.
+    var pendingPreviewId: CGWindowID?
     /// each frame with the area its capture covered (`Window.capturedArea`)
     private var previewFrames = [CGWindowID: (contents: CALayerContents, area: CGRect?)]()
     private var previewFramesLru = [CGWindowID]() // most recently used last

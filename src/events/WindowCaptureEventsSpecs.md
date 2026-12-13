@@ -60,6 +60,10 @@ Fullscreen windows use `captureSampleBuffer` because the screenshot API fails wh
 - **Thumbnail and Preview requests stay distinct**: pending discovery and throttling keys include the
   resolution, so a thumbnail request cannot coalesce away a full-resolution Preview request for the same
   window.
+- **First preview (CP-06, CP-08)**: the selected window appears once both keyboard focus and an image
+  are available, even if the image fits the reserved space and no further layout occurs. A neighboring
+  capture cannot open the preview. Only this session can supply the full-resolution image, and a
+  thumbnail arriving afterwards cannot replace it.
 - **Privacy attribution cost is API-independent**: both APIs flip replayd's screen-capture attribution
   (~4 `updateScreenCaptureDidStart` events per capture) and cost systemstatusd the same CPU (measured
   within 2%). Switching APIs fixes the WindowServer leak, not the per-capture attribution overhead.

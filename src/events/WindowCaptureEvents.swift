@@ -285,7 +285,7 @@ class WindowCaptureScreenshots {
                 guard !WindowThumbnails.isPartialFrame(window, contents, fullRes: true) else { return }
                 session.storePreviewFrame(wid, contents, area)
                 if let area = area ?? window.frame {
-                    PreviewPanel.updateIfShowing(wid, contents, area)
+                    PreviewPanel.captureArrived(wid, contents, area)
                 }
             } else {
                 window.refreshThumbnail(contents, area)

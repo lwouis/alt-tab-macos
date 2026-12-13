@@ -74,10 +74,13 @@ class PreviewPanel: NSPanel, SwitcherAuxiliarySurface {
         }
     }
 
-    static func updateIfShowing(_ id: CGWindowID?, _ preview: CALayerContents, _ area: CGRect) {
-        if Self.shared.isVisible && id == currentId {
+    static func captureArrived(_ id: CGWindowID?, _ preview: CALayerContents, _ area: CGRect) {
+        guard let id else { return }
+        if id == currentId && Self.shared.isVisible {
             repositionAndResize(area)
             previewView.updateContents(preview, area.size)
+        } else if SwitcherSession.current?.pendingPreviewId == id, Windows.selectedWindow()?.cgWindowId == id {
+            WindowThumbnails.previewSelectedIfNeeded()
         }
     }
 

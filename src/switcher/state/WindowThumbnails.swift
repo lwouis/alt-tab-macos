@@ -4,19 +4,18 @@ import Cocoa
 /// "preview the selected window" overlay shown next to the switcher panel.
 enum WindowThumbnails {
     static func previewSelectedIfNeeded() {
-        if let session = SwitcherSession.current, ScreenRecordingPermission.status == .granted
-               && Preferences.effectivePreviewSelectedWindow(session.shortcutIndex)
-               && TilesPanel.shared.isKeyWindow,
-           let window = Windows.selectedWindow(),
-           let id = window.cgWindowId,
-           // the session's full-res frame if already fetched, else the thumbnail upscaled while
-           // fetchPreviewFrames' capture is in flight (it swaps in via PreviewPanel.updateIfShowing)
-           let preview = session.previewFrame(id) ?? window.thumbnail.map({ ($0, window.capturedArea) }),
-           let area = preview.area ?? window.frame {
-            PreviewPanel.show(id, preview.contents, area)
-        } else {
-            PreviewPanel.hide()
+        guard let session = SwitcherSession.current else { return PreviewPanel.hide() }
+        session.pendingPreviewId = nil
+        guard session.gridIsPresented, ScreenRecordingPermission.status == .granted,
+              Preferences.effectivePreviewSelectedWindow(session.shortcutIndex),
+              let window = Windows.selectedWindow(), let id = window.cgWindowId else { return PreviewPanel.hide() }
+        guard TilesPanel.shared.isKeyWindow,
+              let preview = session.previewFrame(id) ?? window.thumbnail.map({ ($0, window.capturedArea) }),
+              let area = preview.area ?? window.frame else {
+            session.pendingPreviewId = id
+            return PreviewPanel.hide()
         }
+        PreviewPanel.show(id, preview.contents, area)
     }
 
     /// ≤1 background capture of a given focused window per 800ms.
