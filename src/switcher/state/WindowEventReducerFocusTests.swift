@@ -462,6 +462,25 @@ final class WindowEventReducerFocusTests: XCTestCase {
                        "windows being born in the frontmost app moved the front off the window the user was on")
     }
 
+    func testDiscoveryDuringASpaceSwitchKeepsTheWindowTheAppFocused() {
+        let first = Self.reaperMainWid
+        let second = Self.reaperDialogWid
+        let harness = TestReducerRunner(initial: state([], frontmost: Self.reaperPid))
+        harness.run([
+            .input(.windowCreated(wid: first, now: 10.194, inSpaceTransition: true)),
+            .input(.windowCreated(wid: second, now: 10.208, inSpaceTransition: true)),
+            .input(.spaceMembershipChanged(wid: second, spaceId: 4, added: true, now: 10.267, inSpaceTransition: true)),
+            .input(.spaceMembershipChanged(wid: first, spaceId: 4, added: true, now: 10.267, inSpaceTransition: true)),
+            .track(window(first, Self.reaperPid, "First", order: 0)),
+            .input(.attentionCommitted(wid: first, observed: first, at: 10.269)),
+            .track(window(second, Self.reaperPid, "Second", order: 1)),
+            .input(.discoveryLanded(wid: second, accepted: true, newlyTracked: true, adoptedAsInactiveTab: false,
+                                    queriedSpaceIds: [4], isOrderedIn: true, tabTitles: nil, tabGroupToken: nil)),
+        ])
+        XCTAssertNotNil(harness.state.window(second))
+        XCTAssertEqual(harness.state.mruFrontWid, first)
+    }
+
     // MARK: tabs — the app naming one of its own tabs
 
     /// **A tab switch is an app naming a background tab.** Attention lands on the tile that stands for the

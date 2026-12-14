@@ -114,6 +114,9 @@ own any more — both were bursts of 815s and 808s, and neither event can reach 
   is discovered without taking the front from where they are.
 - **testABurstOfWindowsBornInTheFrontmostAppDoesNotMoveTheFront** — the same rule when the newcomers
   belong to the app the user is already in, which the frontmost-app test alone cannot catch.
+- **testDiscoveryDuringASpaceSwitchKeepsTheWindowTheAppFocused** — two windows appear while switching
+  desktops. The app identifies the first as focused. Discovering the second later must keep the first
+  in front, even though the transition suppressed both creation events.
 
 ### D. Tabs — the app naming one of its own tabs
 

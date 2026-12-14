@@ -630,7 +630,6 @@ enum WindowEventReducer {
                 state.carried.lastUntrackedSpaceJoinAt = now
                 armInheritanceAfterJoin(&state, joiner: wid)
                 if state.visibleSpaces.contains(spaceId) {
-                    state.pendingFocusPromotion[wid] = .asserted
                     state.carried.lastUntrackedVisibleSpaceJoinAt = now
                     state.carried.lastUntrackedVisibleSpaceJoinWid = wid
                     // Discover it NOW, not at the next summon's full scan. A fullscreen tab switch to a
@@ -642,9 +641,11 @@ enum WindowEventReducer {
                     // undiscovered). This is the 1325 analogue of the 808 path above, which already
                     // discovers an untracked focused wid. A join onto a VISIBLE Space means the window is on
                     // the current Space, reachable by the current-Space acquisition. Idempotent (discovery
-                    // no-ops if already tracked); skipped mid Space-transition, where joins are animation
-                    // noise, not a switch.
+                    // no-ops if already tracked).
+                    // During a Space switch we ignore create events. A new window joining then looks
+                    // like a reused tab and would displace the app's focused window on later discovery.
                     if !inSpaceTransition {
+                        state.pendingFocusPromotion[wid] = .asserted
                         effects.append(.discoverWindow(wid: wid))
                     }
                 }
