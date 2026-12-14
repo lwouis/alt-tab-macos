@@ -41,6 +41,7 @@ enum ModifierReleaseLog {
     struct ModifierChange {
         let sequence: UInt64
         let timestamp: UInt64
+        let pressed: CarbonModifierFlags
     }
 
     private struct WindowCommand {
@@ -62,7 +63,7 @@ enum ModifierReleaseLog {
         var released: Bool { releasedAt != nil }
         var deliveredThrough: UInt64 = 0
         var observedModifierSequence: UInt64 = 0
-        var handledModifier = ModifierChange(sequence: 0, timestamp: 0)
+        var handledModifier = ModifierChange(sequence: 0, timestamp: 0, pressed: 0)
         var pending = [WindowCommand]()
 
         init(_ chords: Set<Chord>, _ hold: CarbonModifierFlags, _ opened: UInt64, _ target: String?) {
@@ -225,7 +226,7 @@ enum ModifierReleaseLog {
         let modifiers = cocoaToCarbonFlags(flags).cleaned()
         lock.lock()
         defer { lock.unlock() }
-        let change = ModifierChange(sequence: nextSequence(), timestamp: timestamp)
+        let change = ModifierChange(sequence: nextSequence(), timestamp: timestamp, pressed: modifiers & ~latestModifiers)
         latestModifiers = modifiers
         if let config = commands, !config.released, timestamp >= config.opened {
             if modifiers & config.hold == config.hold {

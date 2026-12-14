@@ -527,6 +527,95 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         handleKeyboardEvent(nil, nil, code, flags, false, event)
     }
 
+    private func changeModifiers(_ flags: NSEvent.ModifierFlags, at timestamp: UInt64) {
+        ModifierFlags.current = flags
+        handleModifierChange(flags, ModifierReleaseLog.record(flags, timestamp: timestamp))
+    }
+
+    func testHoldingShiftDoesNotNavigateOnMinimizePressOrRelease() throws {
+        try checkMinimizeWhileHoldingShift("m", extra: [])
+    }
+
+    func testHoldingShiftDoesNotNavigateOnCommandReleaseAfterMinimize() throws {
+        for releaseCommandFirst in [false, true] {
+            try checkMinimizeWhileHoldingShift("⌘m", extra: .command, releaseModifierFirst: releaseCommandFirst)
+        }
+    }
+
+    private func checkMinimizeWhileHoldingShift(_ key: String, extra: NSEvent.ModifierFlags, releaseModifierFirst: Bool = false) throws {
+        let saved = ControlsTab.shortcuts
+        let flags = ModifierFlags.current
+        defer {
+            resetState()
+            ControlsTab.shortcuts = saved
+            ModifierFlags.current = flags
+        }
+        ControlsTab.shortcuts = ControlsTab.defaultShortcuts
+        ControlsTab.shortcuts["holdShortcut"] = ATShortcut(Shortcut(keyEquivalent: "⌃⇧")!, "holdShortcut", .global, .up, 0)
+        ControlsTab.shortcuts["nextWindowShortcut"] = ATShortcut(Shortcut(keyEquivalent: "⌃⇧⇥")!, "nextWindowShortcut", .global, .down, 0)
+        let minimize = Shortcut(keyEquivalent: key)!
+        ControlsTab.shortcuts["minDeminWindowShortcut"] = ATShortcut(minimize, "minDeminWindowShortcut", .local, .down)
+        resetState()
+        let hold: NSEvent.ModifierFlags = [.control, .shift]
+        changeModifiers(hold, at: 100)
+        let tab = KeyboardEventsTestable.globalShortcutsIds["nextWindowShortcut"]
+        handleKeyboardEvent(tab, .down, nil, nil, false)
+        handleKeyboardEvent(tab, .up, nil, nil, false)
+        XCTAssertTrue(SwitcherSession.isActive)
+        ControlsTab.shortcutsActionsTriggered = []
+        let combined = hold.union(extra)
+        if !extra.isEmpty { changeModifiers(combined, at: 400) }
+        let m = minimize.carbonKeyCode
+        try postKey(m, flags: combined, at: 500)
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["minDeminWindowShortcut"])
+        if releaseModifierFirst { changeModifiers(hold, at: 550) }
+        let remaining = releaseModifierFirst ? hold : combined
+        let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(m), keyDown: false))
+        cg.flags = CGEventFlags(rawValue: UInt64(remaining.rawValue))
+        cg.timestamp = 600
+        let release = try XCTUnwrap(NSEvent(cgEvent: cg))
+        handleKeyboardEvent(nil, nil, nil, remaining, false, release)
+        if remaining != hold { changeModifiers(hold, at: 700) }
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["minDeminWindowShortcut"])
+    }
+
+    func testPreviousWindowRequiresAFreshModifierPress() {
+        let flags = ModifierFlags.current
+        defer { ModifierFlags.current = flags }
+        openForWindowCommands()
+        ControlsTab.shortcutsActionsTriggered = []
+        changeModifiers([held, .shift], at: 200)
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["previousWindowShortcut"])
+        changeModifiers([held, .shift, .command], at: 300)
+        changeModifiers([held, .shift], at: 400)
+        changeModifiers([held, .shift], at: 500)
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["previousWindowShortcut"])
+        changeModifiers(held, at: 600)
+        XCTAssertEqual(ControlsTab.shortcuts["previousWindowShortcut"]?.state, .up)
+        changeModifiers([held, .shift], at: 700)
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["previousWindowShortcut", "previousWindowShortcut"])
+    }
+
+    func testCustomPreviousWindowOnlyMovesWhenCompletingItsModifiers() {
+        let id = "previousWindowShortcut"
+        let original = ControlsTab.shortcuts[id]
+        let flags = ModifierFlags.current
+        defer { ControlsTab.shortcuts[id] = original; ModifierFlags.current = flags }
+        ControlsTab.shortcuts[id] = ATShortcut(Shortcut(keyEquivalent: "⌃⇧")!, id, .local, .down)
+        openForWindowCommands()
+        ControlsTab.shortcutsActionsTriggered = []
+        changeModifiers([held, .control], at: 200)
+        XCTAssertTrue(ControlsTab.shortcutsActionsTriggered.isEmpty)
+        changeModifiers([held, .control, .shift], at: 300)
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, [id])
+        changeModifiers([held, .control, .shift, .command], at: 400)
+        changeModifiers([held, .control, .shift], at: 500)
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, [id])
+        changeModifiers([held, .shift], at: 600)
+        changeModifiers([held, .shift, .control], at: 700)
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, [id, id])
+    }
+
     private func release(at timestamp: UInt64, deliver: Bool = true) {
         ModifierReleaseLog.record([], timestamp: timestamp)
         ModifierFlags.current = []

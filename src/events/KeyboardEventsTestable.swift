@@ -219,7 +219,14 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
         // Only the hold needs earlier transitions to recognize its next release. Matching a
         // modifier event against Tab would mark it up and stop the new session's repeat.
         if beforeOpening && !shortcut.id.hasPrefix("holdShortcut") { continue }
-        if shortcut.matches(globalId, shortcutState, keyCode, modifiers) && !beforeOpening && shortcut.shouldTrigger() {
+        // Releasing Command after ⌘M can restore the exact Shift chord. Update repeat
+        // state on release, but navigate only when a bound modifier was pressed.
+        var canTrigger = !beforeOpening
+        if shortcut.scope == .local && shortcut.shortcut.keyCode == .none {
+            guard let modifier else { continue }
+            canTrigger = modifier.pressed & shortcut.shortcut.carbonModifierFlags != 0
+        }
+        if shortcut.matches(globalId, shortcutState, keyCode, modifiers) && canTrigger && shortcut.shouldTrigger() {
             let previous = SwitcherSession.current?.selectedTarget
             if case let .command(target, _) = delivery, let action = WindowCommandAction(rawValue: shortcut.id) {
                 if let target { ShortcutActions.executeWindowCommand(action, target: target, isARepeat: isARepeat) }
