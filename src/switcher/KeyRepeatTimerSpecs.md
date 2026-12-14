@@ -3,11 +3,11 @@
 ## Summary
 
 `KeyRepeatTimerTestable.shouldApplyArtificialRepeat` is the pure decision kernel for the artificial
-key-repeat (hold-to-cycle for modifier-only shortcuts). `KeyRepeatTimer` owns the `DispatchSource`
+key-repeat. `KeyRepeatTimer` owns the `DispatchSource`
 timer; on each tick it asks this kernel whether the tick should actually advance the selection.
 
-The artificial repeat exists because a modifier-only shortcut (e.g. ⌥⇥ where ⇥ has no keycode of its
-own once ⌥ is the hold) gets no OS key-repeat, so AltTab synthesizes one. The timer is armed at
+AltTab supplies repeats for the global next-window shortcut (except Escape) and for a
+modifier-only previous-window shortcut. The timer is armed at
 show-invoke time with the user's `InitialKeyRepeat` delay + `KeyRepeat` rate.
 
 ## The problem it guards (why gate on visibility)
@@ -140,6 +140,9 @@ Mirrors `KeyRepeatTimerTests.swift` 1:1.
 - With Tab and Option held, a 159 ms physical key read on the first scheduled tick still advances
   the selection. The following tick advances again while both keys remain down.
 - A key-up sample from a replaced timer cannot stop a new hold of the same shortcut.
+- After reopening with Tab held, delayed modifier changes from before the new Tab press
+  must leave the first repeat armed. Releasing Tab stops it and releasing Option commits
+  the advanced selection once.
 - If Tab and Option are physically up and both release notifications are missing, the scheduled tick
   stops cycling and focuses the selected target once. A later modifier notification preserves that result.
 - If Tab is up but Option still reads as held, recheck the hold two seconds later even when neither

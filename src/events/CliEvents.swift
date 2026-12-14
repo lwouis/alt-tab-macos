@@ -169,6 +169,13 @@ class CliServer {
             Logger.info { "QA: muting ax destroys for \(pids.isEmpty ? "no pids" : "\(pids.sorted())")" }
             return noOutput
         }
+        if rawValue == "--qa-defer-modifiers" {
+            KeyboardEvents.deferredModifiersForQA = []
+            return noOutput
+        }
+        if rawValue == "--qa-deliver-modifiers" {
+            return KeyboardEvents.deliverDeferredModifiersForQA()
+        }
         // **Fault injection: hold the main thread for a while.** Takes milliseconds, and returns before the
         // stall starts so the caller can post events into it. Keyboard events keep arriving throughout — the
         // Carbon hotkeys queue on the main run loop, the `.flagsChanged` tap keeps running on its own thread

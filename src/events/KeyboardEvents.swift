@@ -37,6 +37,17 @@ class KeyboardEvents {
     /// `escapeEventTap` is enabled at all (see `updateEscapeAbsorptionTap`).
     static var anyShortcutUsesEscape = false
     #if DEBUG
+    // F-15 reproduces Carbon overtaking the modifier callbacks queued during Escape dismissal.
+    // Only main-thread delivery waits. The passive tap still records the physical input order.
+    static var deferredModifiersForQA: [(NSEvent.ModifierFlags, ModifierReleaseLog.ModifierChange)]?
+
+    static func deliverDeferredModifiersForQA() -> Int {
+        let changes = deferredModifiersForQA ?? []
+        deferredModifiersForQA = nil
+        for (flags, change) in changes { handleModifierChange(flags, change) }
+        return changes.count
+    }
+
     private static let traceTab = CommandLine.arguments.contains("--qa-trace-tab")
 
     private static func traceTabDelivery(_ globalId: Int, down: Bool) {
@@ -58,6 +69,12 @@ class KeyboardEvents {
             let modifiers = NSEvent.ModifierFlags(rawValue: UInt(cgEvent.flags.rawValue))
             let change = ModifierReleaseLog.record(modifiers, timestamp: cgEvent.timestamp)
             DispatchQueue.main.async {
+                #if DEBUG
+                if deferredModifiersForQA != nil {
+                    deferredModifiersForQA?.append((modifiers, change))
+                    return
+                }
+                #endif
                 handleModifierChange(modifiers, change)
             }
             return Unmanaged.passUnretained(cgEvent)

@@ -12,6 +12,10 @@ the resulting actions.
 
 ## Behavior & edge cases
 
+- After Escape and a fresh shortcut press, earlier modifier changes delivered late only update
+  the hold state. They cannot act on the new selection or stop a held Tab from repeating.
+  The new hold release still commits exactly once (#6210, QA F-15, KeyRepeatGestureTests).
+
 - The common flows (hold modifier → press next-window key → release) resolve to the expected
   summon/cycle/focus actions.
 - **Missing events**: when an expected event is dropped, the machine recovers where it safely can

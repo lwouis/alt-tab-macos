@@ -212,15 +212,21 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
                                       _ modifier: ModifierReleaseLog.ModifierChange?, _ pressedAt: DispatchTime?) -> Bool {
     let owner: SwitcherSession?
     if case .command = delivery { owner = SwitcherSession.current } else { owner = nil }
+    let beforeOpening = (modifier?.timestamp ?? .max) < (SwitcherSession.current?.openingPress?.uptimeNanoseconds ?? 0)
     var someShortcutTriggered = false
     for shortcut in ControlsTab.shortcuts.values {
         if let owner, SwitcherSession.current !== owner { return someShortcutTriggered }
-        if shortcut.matches(globalId, shortcutState, keyCode, modifiers) && shortcut.shouldTrigger() {
+        // Only the hold needs earlier transitions to recognize its next release. Matching a
+        // modifier event against Tab would mark it up and stop the new session's repeat.
+        if beforeOpening && !shortcut.id.hasPrefix("holdShortcut") { continue }
+        if shortcut.matches(globalId, shortcutState, keyCode, modifiers) && !beforeOpening && shortcut.shouldTrigger() {
             let previous = SwitcherSession.current?.selectedTarget
             if case let .command(target, _) = delivery, let action = WindowCommandAction(rawValue: shortcut.id) {
                 if let target { ShortcutActions.executeWindowCommand(action, target: target, isARepeat: isARepeat) }
             } else {
+                let opening = !SwitcherSession.isActive
                 shortcut.executeAction(isARepeat, pressedAt)
+                if opening { SwitcherSession.current?.openingPress = pressedAt }
             }
             if case .ordinary = delivery, let session = SwitcherSession.current, session.selectedTarget != previous {
                 ModifierReleaseLog.didNavigate(to: session.selectedTarget, at: timestamp, modifier: modifier)

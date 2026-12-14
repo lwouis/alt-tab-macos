@@ -189,6 +189,32 @@ final class KeyRepeatGestureTests: XCTestCase {
         XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, [shortcut, shortcut])
     }
 
+    func testReopeningWithTabHeldRepeatsDespiteQueuedModifierChanges() throws {
+        let tab = try XCTUnwrap(KeyboardEventsTestable.globalShortcutsIds[shortcut])
+        handleKeyboardEvent(tab, .up, nil, nil, false)
+        SwitcherSession.current = nil
+        handleKeyboardEvent(nil, nil, nil, [.option], false)
+        let release = ModifierReleaseLog.record([], timestamp: 100)
+        let hold = ModifierReleaseLog.record(.option, timestamp: 200)
+        handleKeyboardEvent(tab, .down, nil, nil, false, nil, .init(pressedAt: .init(uptimeNanoseconds: 300), holdReleased: false))
+        let session = try XCTUnwrap(SwitcherSession.current)
+        session.selectedTarget = "Finder"
+        session.panelShownAt = clock.systemUptime
+        KeyRepeatTimer.startRepeatingKeyNextWindow()
+        XCTAssertTrue(KeyRepeatTimer.timer.active)
+        handleModifierChange([], release)
+        handleModifierChange(.option, hold)
+        XCTAssertTrue(SwitcherSession.current === session)
+        XCTAssertTrue(ControlsTab.focusedTargets.isEmpty)
+        try fireScheduledTick()
+        XCTAssertEqual(session.selectedTarget, "next")
+        handleKeyboardEvent(tab, .up, nil, nil, false)
+        XCTAssertFalse(KeyRepeatTimer.timer.active)
+        handleModifierChange([], ModifierReleaseLog.record([], timestamp: 400))
+        XCTAssertEqual(ControlsTab.focusedTargets, ["next"])
+        XCTAssertNil(SwitcherSession.current)
+    }
+
     func testLostOptionReleaseAfterTabStoppedRepeatingStillCommitsTheSelection() throws {
         try stopRepeatingWithOptionHeld()
         handleKeyboardEvent(KeyboardEventsTestable.globalShortcutsIds[shortcut], .up, nil, nil, false)

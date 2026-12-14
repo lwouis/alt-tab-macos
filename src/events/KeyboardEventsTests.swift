@@ -111,6 +111,24 @@ final class KeyboardEventsUtilsTests: XCTestCase {
                        ["nextWindowShortcut", "holdShortcut", "nextWindowShortcut", "holdShortcut"])
     }
 
+    func testReleaseBeforeReopeningCannotCommitTheNewSelection() throws {
+        resetState()
+        ModifierFlags.current = [.option]
+        handleKeyboardEvent(nil, nil, nil, [.option], false)
+        let oldRelease = ModifierReleaseLog.record([], timestamp: 100)
+        let newHold = ModifierReleaseLog.record(.option, timestamp: 200)
+        let tab = KeyboardEventsTestable.globalShortcutsIds["nextWindowShortcut"]
+        handleKeyboardEvent(tab, .down, nil, nil, false, nil, .init(pressedAt: .init(uptimeNanoseconds: 300), holdReleased: false))
+        handleKeyboardEvent(tab, .up, nil, nil, false)
+        handleModifierChange([], oldRelease)
+        handleModifierChange(.option, newHold)
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["nextWindowShortcut"])
+        XCTAssertTrue(SwitcherSession.isActive)
+        handleModifierChange([], ModifierReleaseLog.record([], timestamp: 400))
+        XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["nextWindowShortcut", "holdShortcut"])
+        XCTAssertFalse(SwitcherSession.isActive)
+    }
+
     func testRecordedReleaseSettlesTheSessionOpenedByItsDelayedHotkey() throws {
         resetState()
         ModifierFlags.current = [.option]
