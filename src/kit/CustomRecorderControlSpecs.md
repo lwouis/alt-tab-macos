@@ -12,19 +12,27 @@ existing AltTab shortcut or a macOS-reserved one.
 ## Behavior & edge cases
 
 - A normal key+modifier combo is **accepted**.
-- A "modifiers only" recording is rejected — *unless* it actually carries a keycode (the
-  modifiers-only-but-contains-keycode case is accepted).
-- A combo that **conflicts** with an already-bound AltTab shortcut is rejected.
+- A hold accepts modifiers only. A recording that includes a regular key is rejected.
+- The recorder lists each newly conflicting action once, including triggers under different
+  holds. Cancelling leaves every assignment intact. Confirming clears all listed conflicts
+  before saving the new shortcut. Unrelated triggers keep working after restart (#5924, QA G-34).
 - A press (`nextWindowShortcut`) candidate is checked against the local shortcuts (arrow keys, vim
   keys, statics like Space) combined with its **own** hold — not just the other shortcuts' holds.
   A press edit replaces only the press, so the same-index hold's combinations stay in the "old"
   set; only a hold candidate excludes the hold it replaces.
-- Only a collision the edit **introduces** is reported. A saved configuration is never re-validated,
-  so it can already double-assign a chord (written before a validation hole was plugged, or via
-  "Unassign existing shortcut and continue", which clears the one conflict it named and then applies
-  the edit without re-checking, letting a second conflict from that edit land silently); recomputing
-  that same pair while editing something else must not block the edit, since the dialog would name a
-  shortcut the user isn't touching and offer to unassign it (#5455). "Already collided" is decided
+- A hold edit also compares the trigger with local actions under that same new hold. With Tab
+  for next and Shift-Tab for previous, changing Option to Control-Shift makes both directions
+  use Control-Shift-Tab. Offer to clear previous, preserving the trigger being edited.
+- If changing the hold makes two local actions identical, name both and leave the shortcuts
+  unchanged. Neither action was chosen for replacement (QA G-35).
+- Two local actions must collide under the same hold to count as a conflict. With Control
+  and Command as separate holds, Command-M and Control-M can coexist. Control-Command-M
+  runs just one of them depending on which shortcut opened the switcher.
+- If an edit conflicts with another shortcut and with Force Quit, show both reasons and
+  allow only cancellation (QA G-36). The same applies to multiple reserved actions.
+- Only a collision the edit **introduces** is reported. A saved configuration can already
+  double-assign a chord. Recomputing that same pair must not require unassigning an action
+  (#5455), even when the pair moves together to a different hold. "Already collided" is decided
   with the same `chordsCollide` rule used to report, so it covers the modifiers-only superset case too.
 - A combo **reserved by macOS** is rejected.
 - Regression (#5585): a Cmd-based hold shortcut is **no longer blocked** by the macOS 26 Game Overlay
@@ -43,6 +51,13 @@ Mirrors `CustomRecorderControlTests.swift` 1:1.
 - **testIsShortcutAcceptable_accepted** — a valid key+modifier combo is accepted.
 - **testIsShortcutAcceptable_modifiersOnlyButContainsKeycode** — modifiers-only flags but with a real keycode → accepted.
 - **testIsShortcutAcceptable_conflictWithExistingShortcut** — collides with an existing shortcut → rejected.
+- **testChangingHoldCanMakeNextAndPreviousUseTheSameChord** — report the local action once, alongside any conflicting trigger, and accept after clearing both.
+- **testHoldConflictNamesBothActionsAndLeavesExistingPairAlone** — adding Shift can merge M and Shift-M. A different hold without Shift remains valid.
+- **testHoldEditOffersToClearOnlyConflictsInTheSameSession** — changing Option to Control warns about Previous alone and leaves both pairs of M and F bindings intact.
+- **testLocalConflictsAgreeWithRuntimeMatchingAcrossHolds** — compare all 256 pairs of modifier sets on M against the keyboard matcher under Control and Command holds.
+- **testMixedConflictListsForceQuitAndReverseTogether** — show both conflicts, then allow the ordinary reassignment once the reserved shortcut is gone.
+- **testHoldEditCannotDiscardTwoReservedActions** — name both actions using reserved Escape shortcuts.
+- **testChangingHoldPreservesAnExistingConflictUnderThatHold** — moving an already shared Escape chord to another hold introduces no new collision.
 - **testIsShortcutAcceptable_holdChangeStripsOldHoldFromCombinedNextWindow** — changing a shortcut's hold (e.g. ⌘→⌥) so its chord now duplicates another shortcut is detected; the same-index nextWindow is stored COMBINED with the old hold, so the old hold is stripped before applying the new one (else ⌥⌘+Tab is compared instead of ⌥+Tab and the conflict is missed).
 - **testIsShortcutAcceptable_pressConflictsWithLocalShortcutsUnderItsOwnHold** — recording a press that collides with a local shortcut (arrow keys, statics like Space) under the SAME shortcut's hold is rejected. Regression: the old-combos exclusion dropped the candidate's own hold, so the collision was only caught when another shortcut happened to share the same hold modifiers — the default double-⌥ holds masked the bug (⌥+→ flagged by luck), while ⌃+→ recorded with no conflict dialog after the arrow-keys toggle had unassigned it.
 - **testIsShortcutAcceptable_preExistingCollisionDoesNotBlockAnUnrelatedEdit** — regression #5455: a chord the configuration already double-assigns (Cancel = ⎋ under S1's ⌘ hold, which is also S1's own ⌘⎋ trigger) must not reject an unrelated edit that merely recomputes it (giving S2 a ⌘ hold to reach ⌘\`). A collision the edit does introduce is still reported.

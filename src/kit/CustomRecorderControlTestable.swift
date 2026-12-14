@@ -25,51 +25,64 @@ class CustomRecorderControlTestable {
         }
         let newCombos = newCombinationsFromCandidate(candidateId, candidateShortcut)
         let oldCombos = oldCombinationsExcludingTargetOfCandidate(candidateId)
-        // TODO: a user can assign a shortcut that's both .conflictWithExistingShortcut and .reservedByMacos
-        // It's a mess to deal with. Current implem may let them bypass isReservedByMacos. Would be nice to think about what UX to do here
-        if let alreadyAssigned = isAlreadyUsedByAnotherShortcut(newCombos, oldCombos, currentCombinations()) {
-            return .conflictWithExistingShortcut(shortcutAlreadyAssigned: alreadyAssigned)
+        var conflicts = conflictingShortcuts(newCombos, oldCombos, currentCombinations())
+        var localConflicts = Set<String>()
+        if candidateId.hasPrefix("holdShortcut") {
+            let previous = ControlsTab.shortcuts[candidateId].map { newCombinationsFromCandidate(candidateId, $0.shortcut) } ?? []
+            conflicts.formUnion(triggerConflicts(newCombos).subtracting(triggerConflicts(previous)))
+            let added = localPairs(newCombos).subtracting(localPairs(previous))
+            localConflicts = Set(added.flatMap { $0 })
         }
-        if let shortcutUsingEscape = isReservedByMacos(newCombos) {
-            return .reservedByMacos(shortcutUsingEscape: shortcutUsingEscape)
+        let reserved = reservedActions(newCombos)
+        // Neither local action is the one being edited. Clearing either silently would
+        // discard an unrelated binding. A mixed warning must not bypass Force Quit either.
+        if !localConflicts.isEmpty || reserved.count > 1 || (!reserved.isEmpty && !conflicts.isEmpty) {
+            return .blocked(conflicts: conflicts.union(localConflicts).sorted(), reserved: reserved)
         }
+        if let action = reserved.first { return .reservedByMacos(shortcutUsingEscape: action) }
+        if !conflicts.isEmpty { return .conflicts(conflicts.sorted()) }
         return .accepted
     }
 
-    static func newCombinationsFromCandidate(_ candidateId: String, _ candidateShortcut: Shortcut) -> [(String, Shortcut)] {
-        var combos = [(String, Shortcut)]()
-        for atShortcut in ControlsTab.shortcuts.values {
-            guard atShortcut.id != candidateId
-                      && !((candidateId.starts(with: "holdShortcut") || candidateId.starts(with: "nextWindowShortcut")) && (atShortcut.id.starts(with: "holdShortcut") || atShortcut.id.starts(with: "nextWindowShortcut")) && Preferences.nameToIndex(candidateId) != Preferences.nameToIndex(atShortcut.id))
-                      && !(atShortcut.shortcut.keyCode == .none && atShortcut.shortcut.modifierFlags == []) else { continue }
-            // candidate is holdShortcut
-            if candidateId.starts(with: "holdShortcut") {
-                // combine the candidate's (new) hold modifiers with a local shortcut, which is stored raw
-                if !atShortcut.id.starts(with: "holdShortcut") && !atShortcut.id.starts(with: "nextWindowShortcut") {
-                    combos.append((atShortcut.id, Shortcut(code: atShortcut.shortcut.keyCode, modifierFlags: [candidateShortcut.modifierFlags, atShortcut.shortcut.modifierFlags], characters: nil, charactersIgnoringModifiers: nil)))
-                // combine with the nextWindowShortcut of the same index. That shortcut is stored COMBINED
-                // with the CURRENT (old) hold, so strip the old hold before applying the candidate's new
-                // hold — otherwise changing the hold (e.g. ⌘→⌥) leaks the old modifier (⌥⌘⇥ instead of
-                // ⌥⇥) and a real conflict is missed. (No-op when nextWindow is stored raw, e.g. in tests.)
-                } else if atShortcut.id.starts(with: "nextWindowShortcut") && Preferences.nameToIndex(candidateId) == Preferences.nameToIndex(atShortcut.id) {
-                    let oldHoldModifiers = ControlsTab.shortcuts[Preferences.indexToName("holdShortcut", Preferences.nameToIndex(candidateId))]?.shortcut.modifierFlags ?? []
-                    combos.append((atShortcut.id, Shortcut(code: atShortcut.shortcut.keyCode, modifierFlags: [candidateShortcut.modifierFlags, atShortcut.shortcut.modifierFlags.subtracting(oldHoldModifiers)], characters: nil, charactersIgnoringModifiers: nil)))
-                }
-            // candidate is nextWindowShortcut
-            } else if candidateId.starts(with: "nextWindowShortcut") {
-                // combine with holdShortcut of same index
-                if (atShortcut.id.starts(with: "holdShortcut") && Preferences.nameToIndex(candidateId) == Preferences.nameToIndex(atShortcut.id)) {
-                    combos.append((candidateId, Shortcut(code: candidateShortcut.keyCode, modifierFlags: [candidateShortcut.modifierFlags, atShortcut.shortcut.modifierFlags], characters: nil, charactersIgnoringModifiers: nil)))
-                }
-            // candidate is a local shortcut
-            } else {
-                // combine with every holdShortcut
-                if atShortcut.id.starts(with: "holdShortcut") {
-                    combos.append((candidateId, Shortcut(code: candidateShortcut.keyCode, modifierFlags: [candidateShortcut.modifierFlags, atShortcut.shortcut.modifierFlags], characters: nil, charactersIgnoringModifiers: nil)))
-                }
-            }
+    /// Global triggers can fire in any session. Two local actions can only fire together
+    /// under the same hold, even if different holds produce identical physical chords.
+    private struct Combination {
+        let id: String
+        let chord: Shortcut
+        let localHold: String?
+
+        init(_ id: String, _ key: Shortcut, under holdId: String, _ hold: Shortcut, removing oldHold: NSEvent.ModifierFlags = []) {
+            self.id = id
+            localHold = id.hasPrefix("nextWindowShortcut") ? nil : holdId
+            chord = Shortcut(code: key.keyCode, modifierFlags: [hold.modifierFlags, key.modifierFlags.subtracting(oldHold)], characters: nil, charactersIgnoringModifiers: nil)
         }
-        return combos
+
+        func collides(with other: Combination) -> Bool {
+            if let localHold, let otherHold = other.localHold, localHold != otherHold { return false }
+            return CustomRecorderControlTestable.chordsCollide(chord, other.chord)
+        }
+    }
+
+    private static func newCombinationsFromCandidate(_ candidateId: String, _ candidateShortcut: Shortcut) -> [Combination] {
+        let editingHold = candidateId.hasPrefix("holdShortcut")
+        let editingTrigger = candidateId.hasPrefix("nextWindowShortcut")
+        return ControlsTab.shortcuts.values.compactMap { existing in
+            let key = existing.shortcut
+            guard existing.id != candidateId, key.keyCode != .none || !key.modifierFlags.isEmpty else { return nil }
+            if editingHold {
+                guard !existing.id.hasPrefix("holdShortcut") else { return nil }
+                // A saved trigger already includes its hold. Local actions are stored raw.
+                if existing.id.hasPrefix("nextWindowShortcut") {
+                    guard Preferences.nameToIndex(candidateId) == Preferences.nameToIndex(existing.id) else { return nil }
+                    let oldHold = ControlsTab.shortcuts[candidateId]?.shortcut.modifierFlags ?? []
+                    return Combination(existing.id, key, under: candidateId, candidateShortcut, removing: oldHold)
+                }
+                return Combination(existing.id, key, under: candidateId, candidateShortcut)
+            }
+            guard existing.id.hasPrefix("holdShortcut"),
+                  !editingTrigger || Preferences.nameToIndex(candidateId) == Preferences.nameToIndex(existing.id) else { return nil }
+            return Combination(candidateId, candidateShortcut, under: existing.id, key)
+        }
     }
 
     /// Whether `existingId`'s chords are already represented in `newCombinationsFromCandidate`,
@@ -87,18 +100,18 @@ class CustomRecorderControlTestable {
         return existingId.starts(with: "nextWindowShortcut") || candidateId.starts(with: "holdShortcut")
     }
 
-    static func oldCombinationsExcludingTargetOfCandidate(_ candidateId: String) -> [(String, Shortcut)] {
+    private static func oldCombinationsExcludingTargetOfCandidate(_ candidateId: String) -> [Combination] {
         combinations { isRecomputedInNewCombinations(candidateId, $0) }
     }
 
     /// Every chord the saved configuration produces today, with no candidate edit applied. Used to
     /// tell a collision the edit introduces from one that was already there.
-    static func currentCombinations() -> [(String, Shortcut)] {
+    private static func currentCombinations() -> [Combination] {
         combinations { _ in false }
     }
 
     /// hold × non-hold chords over the shortcut registry, skipping the ids `isExcluded` rejects.
-    private static func combinations(_ isExcluded: (String) -> Bool) -> [(String, Shortcut)] {
+    private static func combinations(_ isExcluded: (String) -> Bool) -> [Combination] {
         var holds = [ATShortcut]()
         var nonHolds = [ATShortcut]()
         for atShortcut in ControlsTab.shortcuts.values {
@@ -110,40 +123,57 @@ class CustomRecorderControlTestable {
                 nonHolds.append(atShortcut)
             }
         }
-        var combos = [(String, Shortcut)]()
+        var combos = [Combination]()
         for hold in holds {
             for nonHold in nonHolds {
                 guard !nonHold.id.starts(with: "nextWindowShortcut") || Preferences.nameToIndex(nonHold.id) == Preferences.nameToIndex(hold.id) else { continue }
-                combos.append((nonHold.id, Shortcut(code: nonHold.shortcut.keyCode, modifierFlags: [hold.shortcut.modifierFlags, nonHold.shortcut.modifierFlags], characters: nil, charactersIgnoringModifiers: nil)))
+                combos.append(Combination(nonHold.id, nonHold.shortcut, under: hold.id, hold.shortcut))
             }
         }
         return combos
     }
 
-    static func isReservedByMacos(_ newCombinationsFromCandidate: [(String, Shortcut)] ) -> String? {
-        for r in (ReservedMacosShortcut.allCases.map { $0.basicShortcut }) {
-            for c in newCombinationsFromCandidate {
-                if c.1.carbonKeyCode == r.carbonKeyCode && c.1.carbonModifierFlags == r.carbonModifierFlags {
-                    return c.0
-                }
-            }
-        }
-        return nil
+    private static func reservedActions(_ combos: [Combination]) -> [String] {
+        let reserved = ReservedMacosShortcut.allCases.map { $0.basicShortcut }
+        return Set(combos.compactMap { combo in
+            reserved.contains { chordsCollide(combo.chord, $0) } ? combo.id : nil
+        }).sorted()
     }
 
-    static func isAlreadyUsedByAnotherShortcut(_ newCombos: [(String, Shortcut)], _ oldCombos: [(String, Shortcut)], _ currentCombos: [(String, Shortcut)]) -> String? {
+    private static func localPairs(_ combos: [Combination]) -> Set<Set<String>> {
+        let locals = combos.filter { $0.localHold != nil }
+        var pairs = Set<Set<String>>()
+        for (index, first) in locals.enumerated() {
+            for second in locals.dropFirst(index + 1) where first.collides(with: second) {
+                pairs.insert([first.id, second.id])
+            }
+        }
+        return pairs
+    }
+
+    /// Editing a hold recomputes both its trigger and its local actions, leaving neither in
+    /// the unchanged set. Keep the trigger being edited and offer to clear the local actions.
+    private static func triggerConflicts(_ combos: [Combination]) -> Set<String> {
+        guard let trigger = combos.first(where: { $0.localHold == nil }) else { return [] }
+        return Set(combos.compactMap { combo in
+            combo.id != trigger.id && combo.collides(with: trigger) ? combo.id : nil
+        })
+    }
+
+    private static func conflictingShortcuts(_ newCombos: [Combination], _ oldCombos: [Combination], _ currentCombos: [Combination]) -> Set<String> {
+        var conflicts = Set<String>()
         for newCombo in newCombos {
-            for oldCombo in oldCombos where newCombo.0 != oldCombo.0 {
-                guard chordsCollide(newCombo.1, oldCombo.1) else { continue }
+            for oldCombo in oldCombos where newCombo.id != oldCombo.id {
+                guard newCombo.collides(with: oldCombo) else { continue }
                 // The 2 already collided before the edit, so the edit doesn't introduce that collision.
                 // Reporting it blocks an unrelated change, naming a shortcut the user isn't editing and
                 // can only "fix" by sacrificing it (#5455). A saved configuration is never re-validated,
                 // so one written before a validation hole was plugged still carries such a pair.
-                guard !currentCombos.contains(where: { $0.0 == newCombo.0 && chordsCollide($0.1, oldCombo.1) }) else { continue }
-                return oldCombo.0
+                guard !currentCombos.contains(where: { $0.id == newCombo.id && $0.collides(with: oldCombo) }) else { continue }
+                conflicts.insert(oldCombo.id)
             }
         }
-        return nil
+        return conflicts
     }
 
     /// 2 chords can't coexist when they are the same key+modifiers, or when both are modifiers-only
@@ -158,20 +188,9 @@ class CustomRecorderControlTestable {
 enum ShortcutAcceptance: Equatable {
     case accepted
     case modifiersOnlyButContainsKeycode
-    case conflictWithExistingShortcut(shortcutAlreadyAssigned: String)
+    case conflicts([String])
+    case blocked(conflicts: [String], reserved: [String])
     case reservedByMacos(shortcutUsingEscape: String)
-
-    static func == (lhs: ShortcutAcceptance, rhs: ShortcutAcceptance) -> Bool {
-        switch (lhs, rhs) {
-        case (.accepted, .accepted),
-             (.modifiersOnlyButContainsKeycode, .modifiersOnlyButContainsKeycode),
-             (.reservedByMacos, .reservedByMacos),
-             (.conflictWithExistingShortcut, .conflictWithExistingShortcut):
-            return true
-        default:
-            return false
-        }
-    }
 }
 /// Hard-set Force-Quit chords. macOS reserves these and they cannot be unbound, so AltTab refuses
 /// to assign them. (`⌘⎋` was previously listed here for Game Overlay; it's been removed because

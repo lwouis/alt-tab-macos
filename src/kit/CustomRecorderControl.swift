@@ -76,34 +76,61 @@ class CustomRecorderControl: RecorderControl {
         }
     }
 
-    func alertIfSameShortcutAlreadyAssigned(_ candidateShortcut: Shortcut, _ shortcutAlreadyAssigned: String) -> Bool {
-        let conflict = ShortcutConflict.classify(shortcutAlreadyAssigned)
-        // `conflictLabel` returns nil only for an id with no known action, which can't happen for a
-        // real detected conflict.
-        let label = ControlsTab.conflictLabel(shortcutAlreadyAssigned) ?? "an unknown action"
-        // Always offer to resolve it, including when editing a Hold: unassigning a conflicting Trigger
-        // clears its "and press" part (the hold itself is never the thing unassigned).
-        let informativeText = String(format: NSLocalizedString("Shortcut already assigned to: %@", comment: ""),
-                                     ControlsTab.nonBreaking(label))
-        guard ControlsTab.confirmUnassigningConflict(informativeText, in: window) else { return false }
+    private func reservedMessage(_ labels: String) -> String {
+        return String(format: NSLocalizedString("macOS reserves ⌘⌥⎋, ⌘⌥⇧⎋, and ⌘⌥⇧⌃⎋ for Force Quit and they cannot be unbound. AltTab cannot use them.\n\nYour change would assign one of these to: %@.", comment: ""), labels)
+    }
+
+    private func conflictMessage(_ labels: [String]) -> String {
+        let list = labels.count == 1 ? labels[0] : "\n" + labels.map { "• " + $0 }.joined(separator: "\n")
+        return String(format: NSLocalizedString("Shortcut already assigned to: %@", comment: ""), ControlsTab.nonBreaking(list))
+    }
+
+    private func rejectEdit(_ ids: [String], _ reserved: [String]) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = NSLocalizedString("Conflicting shortcut", comment: "")
+        var messages = [String]()
+        let actions = reserved.compactMap(ControlsTab.conflictLabel)
+        if !actions.isEmpty { messages.append(reservedMessage(actions.joined(separator: ", "))) }
+        let conflicts = ids.compactMap(ControlsTab.conflictLabel)
+        if !conflicts.isEmpty { messages.append(conflictMessage(conflicts)) }
+        alert.informativeText = messages.joined(separator: "\n\n")
+        alert.addButton(withTitle: NSLocalizedString("Cancel", comment: "")).keyEquivalent = "\u{1b}"
+        _ = alert.runAttached(to: window)
+        return false
+    }
+
+    private func resolveConflicts(_ ids: [String], for candidate: Shortcut) -> Bool {
+        let labels = ids.compactMap(ControlsTab.conflictLabel)
+        guard labels.count == ids.count else { return false }
+        let message = conflictMessage(labels)
+        guard ControlsTab.confirmUnassigningConflict(message, in: window) else { return false }
+        ids.forEach { unassign(ShortcutConflict.classify($0)) }
+        updateShortcut(self, candidate, self, id)
+        return true
+    }
+
+    private func unassign(_ conflict: ShortcutConflict) {
         switch conflict {
         case .arrow:
             if let cb = ControlsTab.arrowKeysCheckbox {
                 cb.state = .off
                 ControlsTab.arrowKeysEnabledCallback(cb)
                 LabelAndControl.controlWasChanged(cb, nil)
+            } else {
+                Preferences.set("arrowKeysEnabled", "false")
             }
         case .vim:
             if let cb = ControlsTab.vimKeysCheckbox {
                 cb.state = .off
                 ControlsTab.vimKeysEnabledCallback(cb)
                 LabelAndControl.controlWasChanged(cb, nil)
+            } else {
+                Preferences.set("vimKeysEnabled", "false")
             }
         case .regular(let conflictingId):
             ControlsTab.unassignShortcut(conflictingId)
         }
-        updateShortcut(self, candidateShortcut, self, id)
-        return true
     }
 
     func updateShortcut(_ control: CustomRecorderControl, _ objectValue: Shortcut?, _ senderControl: NSControl, _ id: String) {
@@ -117,7 +144,7 @@ class CustomRecorderControl: RecorderControl {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = NSLocalizedString("Conflicting shortcut", comment: "")
-        alert.informativeText = String(format: NSLocalizedString("macOS reserves ⌘⌥⎋, ⌘⌥⇧⎋, and ⌘⌥⇧⌃⎋ for Force Quit and they cannot be unbound. AltTab cannot use them.\n\nYour change would assign one of these to: %@.", comment: ""), label)
+        alert.informativeText = reservedMessage(label)
         alert.addButton(withTitle: NSLocalizedString("Unassign existing shortcut and continue", comment: ""))
         let cancelButton = alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
         cancelButton.keyEquivalent = "\u{1b}"
@@ -139,9 +166,10 @@ class CustomRecorderControl: RecorderControl {
 extension CustomRecorderControl: RecorderControlDelegate {
     func recorderControl(_ control: RecorderControl, canRecord shortcut: Shortcut) -> Bool {
         switch CustomRecorderControlTestable.isShortcutAcceptable(id, shortcut) {
+        case .blocked(let ids, let reserved): return rejectEdit(ids, reserved)
         case .accepted: save()
         case .modifiersOnlyButContainsKeycode: return false
-        case .conflictWithExistingShortcut(let s): return alertIfSameShortcutAlreadyAssigned(shortcut, s)
+        case .conflicts(let ids): return resolveConflicts(ids, for: shortcut)
         case .reservedByMacos(let s): return alertIfShortcutReservedByMacos(shortcut, s)
         }
         return true

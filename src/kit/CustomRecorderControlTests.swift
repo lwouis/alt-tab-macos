@@ -22,9 +22,161 @@ final class CustomRecorderControlTests: XCTestCase {
     func testIsShortcutAcceptable_conflictWithExistingShortcut() {
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("vimCycleRight", Shortcut(keyEquivalent: "l")!), .accepted)
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut2", Shortcut(keyEquivalent: "⇧⇥")!), .accepted)
-        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("vimCycleLeft", Shortcut(keyEquivalent: "h")!), .conflictWithExistingShortcut(shortcutAlreadyAssigned: "hideShowAppShortcut"))
-        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut2", Shortcut(keyEquivalent: "⇥")!), .conflictWithExistingShortcut(shortcutAlreadyAssigned: "nextWindowShortcut"))
-        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut", Shortcut(keyEquivalent: "⇧")!), .conflictWithExistingShortcut(shortcutAlreadyAssigned: "previousWindowShortcut"))
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("vimCycleLeft", Shortcut(keyEquivalent: "h")!), .conflicts(["hideShowAppShortcut"]))
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut2", Shortcut(keyEquivalent: "⇥")!), .conflicts(["nextWindowShortcut"]))
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut", Shortcut(keyEquivalent: "⇧")!), .conflicts(["previousWindowShortcut"]))
+    }
+
+    func testHoldEditOffersToClearOnlyConflictsInTheSameSession() {
+        let saved = ControlsTab.shortcuts
+        defer { ControlsTab.shortcuts = saved }
+        ControlsTab.shortcuts = [
+            "holdShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥")!, "holdShortcut", .global, .up, 0),
+            "holdShortcut2": ATShortcut(Shortcut(keyEquivalent: "⌘")!, "holdShortcut2", .global, .up, 1),
+            "nextWindowShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥⇥")!, "nextWindowShortcut", .global, .down, 0),
+            "nextWindowShortcut2": ATShortcut(Shortcut(keyEquivalent: "⌘⇥")!, "nextWindowShortcut2", .global, .down, 1),
+        ]
+        for (id, value) in [("minDeminWindowShortcut", "⌘m"), ("hideShowAppShortcut", "⌃m"),
+                            ("toggleFullscreenWindowShortcut", "⌘f"), ("searchShortcut", "⌃f"), ("previousWindowShortcut", "⌃⇥")] {
+            let key = Shortcut(keyEquivalent: value)!
+            XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable(id, key), .accepted)
+            ControlsTab.shortcuts[id] = ATShortcut(key, id, .local, .down)
+        }
+        let ctrl = Shortcut(keyEquivalent: "⌃")!
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", ctrl), .conflicts(["previousWindowShortcut"]))
+        ControlsTab.shortcuts["previousWindowShortcut"] = nil
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", ctrl), .accepted)
+    }
+
+    func testLocalConflictsAgreeWithRuntimeMatchingAcrossHolds() {
+        let saved = ControlsTab.shortcuts
+        let previous = SwitcherSession.current
+        defer { ControlsTab.shortcuts = saved; SwitcherSession.current = previous }
+        let session = SwitcherSession()
+        SwitcherSession.current = session
+        ControlsTab.shortcuts = [
+            "holdShortcut": ATShortcut(Shortcut(keyEquivalent: "⌃")!, "holdShortcut", .global, .up, 0),
+            "holdShortcut2": ATShortcut(Shortcut(keyEquivalent: "⌘")!, "holdShortcut2", .global, .up, 1),
+        ]
+        let flags: [NSEvent.ModifierFlags] = [.shift, .control, .command, .option]
+        let modifiers = flags.reduce([NSEvent.ModifierFlags()]) { sets, flag in sets + sets.map { $0.union(flag) } }
+        let m = Shortcut(keyEquivalent: "m")!
+        func local(_ id: String, _ flags: NSEvent.ModifierFlags) -> ATShortcut {
+            let key = Shortcut(code: m.keyCode, modifierFlags: flags, characters: nil, charactersIgnoringModifiers: nil)
+            return ATShortcut(key, id, .local, .down)
+        }
+        for first in modifiers {
+            let minimize = local("minDeminWindowShortcut", first)
+            ControlsTab.shortcuts[minimize.id] = minimize
+            for second in modifiers {
+                let hide = local("hideShowAppShortcut", second)
+                let conflict = [NSEvent.ModifierFlags.control, .command].enumerated().contains { index, hold in
+                    session.shortcutIndex = index
+                    return [minimize, hide].allSatisfy { $0.matches(nil, nil, m.carbonKeyCode, first.union(hold)) && $0.shouldTrigger() }
+                }
+                XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable(hide.id, hide.shortcut),
+                               conflict ? .conflicts([minimize.id]) : .accepted, "\(first) vs \(second)")
+            }
+        }
+    }
+
+    func testShiftTabReportsEachConflictingTriggerOnceAcrossAllHolds() {
+        let saved = ControlsTab.shortcuts
+        defer { ControlsTab.shortcuts = saved }
+        for (index, hold, press) in [(0, "⌥", "⌥⇥"), (1, "⌥", "⌥⇧⇥"), (2, "⌘", "⌘⇧⇥"), (3, "⌘", "⌘⇥")] {
+            let holdId = Preferences.indexToName("holdShortcut", index)
+            let pressId = Preferences.indexToName("nextWindowShortcut", index)
+            ControlsTab.shortcuts[holdId] = ATShortcut(Shortcut(keyEquivalent: hold)!, holdId, .global, .up, index)
+            ControlsTab.shortcuts[pressId] = ATShortcut(Shortcut(keyEquivalent: press)!, pressId, .global, .down, index)
+        }
+        let previous = Shortcut(keyEquivalent: "⇧⇥")!
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("previousWindowShortcut", previous),
+                       .conflicts(["nextWindowShortcut2", "nextWindowShortcut3"]))
+        ControlsTab.shortcuts["nextWindowShortcut2"] = nil
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("previousWindowShortcut", previous),
+                       .conflicts(["nextWindowShortcut3"]))
+        ControlsTab.shortcuts["nextWindowShortcut3"] = nil
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("previousWindowShortcut", previous), .accepted)
+    }
+
+    func testChangingHoldCanMakeNextAndPreviousUseTheSameChord() {
+        let saved = ControlsTab.shortcuts
+        defer { ControlsTab.shortcuts = saved }
+        ControlsTab.shortcuts = [
+            "holdShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥")!, "holdShortcut", .global, .up, 0),
+            "nextWindowShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥⇥")!, "nextWindowShortcut", .global, .down),
+            "previousWindowShortcut": ATShortcut(Shortcut(keyEquivalent: "⇧⇥")!, "previousWindowShortcut", .local, .down),
+        ]
+        let hold = Shortcut(keyEquivalent: "⌃⇧")!
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", Shortcut(keyEquivalent: "⌃")!), .accepted)
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", hold), .conflicts(["previousWindowShortcut"]))
+        ControlsTab.shortcuts["holdShortcut2"] = ATShortcut(Shortcut(keyEquivalent: "⌃")!, "holdShortcut2", .global, .up, 1)
+        ControlsTab.shortcuts["nextWindowShortcut2"] = ATShortcut(Shortcut(keyEquivalent: "⌃⇧⇥")!, "nextWindowShortcut2", .global, .down)
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", hold),
+                       .conflicts(["nextWindowShortcut2", "previousWindowShortcut"]))
+        ControlsTab.shortcuts["previousWindowShortcut"] = nil
+        ControlsTab.shortcuts["nextWindowShortcut2"] = nil
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", hold), .accepted)
+    }
+
+    func testHoldConflictNamesBothActionsAndLeavesExistingPairAlone() {
+        let saved = ControlsTab.shortcuts
+        defer { ControlsTab.shortcuts = saved }
+        ControlsTab.shortcuts = [
+            "holdShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥")!, "holdShortcut", .global, .up, 0),
+            "nextWindowShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥⇥")!, "nextWindowShortcut", .global, .down),
+            "minDeminWindowShortcut": ATShortcut(Shortcut(keyEquivalent: "m")!, "minDeminWindowShortcut", .local, .down),
+            "hideShowAppShortcut": ATShortcut(Shortcut(keyEquivalent: "⇧m")!, "hideShowAppShortcut", .local, .down),
+        ]
+        let hold = Shortcut(keyEquivalent: "⌃⇧")!
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", hold),
+                       .blocked(conflicts: ["hideShowAppShortcut", "minDeminWindowShortcut"], reserved: []))
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", Shortcut(keyEquivalent: "⌃")!), .accepted)
+        ControlsTab.shortcuts["holdShortcut"] = ATShortcut(Shortcut(keyEquivalent: "⌥⇧")!, "holdShortcut", .global, .up, 0)
+        ControlsTab.shortcuts["nextWindowShortcut"] = ATShortcut(Shortcut(keyEquivalent: "⌥⇧⇥")!, "nextWindowShortcut", .global, .down)
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", hold), .accepted)
+    }
+
+    func testMixedConflictListsForceQuitAndReverseTogether() {
+        let saved = ControlsTab.shortcuts
+        defer { ControlsTab.shortcuts = saved }
+        ControlsTab.shortcuts = [
+            "holdShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥")!, "holdShortcut", .global, .up, 0),
+            "nextWindowShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥⇥")!, "nextWindowShortcut", .global, .down),
+            "previousWindowShortcut": ATShortcut(Shortcut(keyEquivalent: "⇧⇥")!, "previousWindowShortcut", .local, .down),
+            "cancelShortcut": ATShortcut(Shortcut(keyEquivalent: "⎋")!, "cancelShortcut", .local, .down),
+        ]
+        let hold = Shortcut(keyEquivalent: "⌘⌥⇧")!
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", hold),
+                       .blocked(conflicts: ["previousWindowShortcut"], reserved: ["cancelShortcut"]))
+        ControlsTab.shortcuts["cancelShortcut"] = nil
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", hold),
+                       .conflicts(["previousWindowShortcut"]))
+        ControlsTab.shortcuts["previousWindowShortcut"] = nil
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", hold), .accepted)
+    }
+
+    func testHoldEditCannotDiscardTwoReservedActions() {
+        let saved = ControlsTab.shortcuts
+        defer { ControlsTab.shortcuts = saved }
+        ControlsTab.shortcuts = [
+            "holdShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥")!, "holdShortcut", .global, .up, 0),
+            "cancelShortcut": ATShortcut(Shortcut(keyEquivalent: "⎋")!, "cancelShortcut", .local, .down),
+            "focusWindowShortcut": ATShortcut(Shortcut(keyEquivalent: "⇧⎋")!, "focusWindowShortcut", .local, .down),
+        ]
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", Shortcut(keyEquivalent: "⌘⌥")!),
+                       .blocked(conflicts: [], reserved: ["cancelShortcut", "focusWindowShortcut"]))
+    }
+
+    func testChangingHoldPreservesAnExistingConflictUnderThatHold() {
+        let saved = ControlsTab.shortcuts
+        defer { ControlsTab.shortcuts = saved }
+        ControlsTab.shortcuts = [
+            "holdShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥")!, "holdShortcut", .global, .up, 0),
+            "nextWindowShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥⎋")!, "nextWindowShortcut", .global, .down),
+            "cancelShortcut": ATShortcut(Shortcut(keyEquivalent: "⎋")!, "cancelShortcut", .local, .down),
+        ]
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", Shortcut(keyEquivalent: "⌘")!), .accepted)
     }
 
     /// Regression: S1 = ⌥+Tab, S2 = ⌘+Tab. Changing S2's *hold* from ⌘ to ⌥ makes it ⌥+Tab, which must
@@ -41,7 +193,7 @@ final class CustomRecorderControlTests: XCTestCase {
         ]
         defer { ControlsTab.shortcuts = ControlsTab.defaultShortcuts }
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut2", Shortcut(keyEquivalent: "⌥")!),
-            .conflictWithExistingShortcut(shortcutAlreadyAssigned: "nextWindowShortcut"))
+            .conflicts(["nextWindowShortcut"]))
         // The mirror case: changing the hold to something that does NOT collide stays accepted.
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut2", Shortcut(keyEquivalent: "⌃")!), .accepted)
     }
@@ -59,24 +211,21 @@ final class CustomRecorderControlTests: XCTestCase {
         defer { ControlsTab.shortcuts = ControlsTab.defaultShortcuts }
         // ⌥ hold: was already caught pre-fix, but only via holdShortcut2's identical ⌥ — pin it
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut", Shortcut(keyEquivalent: "→")!),
-            .conflictWithExistingShortcut(shortcutAlreadyAssigned: "→"))
+            .conflicts(["→"]))
         // ⌃ hold, shared with no other shortcut: the conflict must be found via S1's own hold
         ControlsTab.shortcuts["holdShortcut"] = ATShortcut(Shortcut(keyEquivalent: "⌃")!, "holdShortcut", .global, .up, 0)
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut", Shortcut(keyEquivalent: "→")!),
-            .conflictWithExistingShortcut(shortcutAlreadyAssigned: "→"))
+            .conflicts(["→"]))
         // same mechanism covers the static locals (Space = focus selected window)
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut", Shortcut(keyEquivalent: " ")!),
-            .conflictWithExistingShortcut(shortcutAlreadyAssigned: "focusWindowShortcut"))
+            .conflicts(["focusWindowShortcut"]))
         // a press that collides with nothing stays accepted
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut", Shortcut(keyEquivalent: "t")!), .accepted)
     }
 
     /// Issue #5455. The reporter's configuration (from their `defaults read`): S1 = hold ⌘ + press ⎋,
     /// S2 = hold ⌥ + press `. That already double-assigns ⌘⎋: Cancel is ⎋, and under S1's own ⌘ hold
-    /// that is S1's trigger. Nothing re-validates a saved configuration, so the pair sits there. Their
-    /// config predates a validation hole being plugged, but note the UI can still produce such a pair:
-    /// "Unassign existing shortcut and continue" unassigns the ONE conflict it named, then applies the
-    /// edit without re-checking, so a second conflict from that same edit lands silently.
+    /// that is S1's trigger. Nothing re-validates a saved configuration, so the pair sits there.
     ///
     /// Giving another shortcut a ⌘ hold, which is how you reach ⌘` from there, recomputes Cancel under
     /// ⌘, lands on that same ⌘⎋, and was rejected with "already assigned to Shortcut 1 - Trigger": a
@@ -93,7 +242,7 @@ final class CustomRecorderControlTests: XCTestCase {
         // a collision the edit DOES introduce is still reported: ⌥⎋ is free today, so giving S2 the
         // press ⎋ newly clashes with Cancel under S2's own ⌥ hold
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut2", Shortcut(keyEquivalent: "⎋")!),
-            .conflictWithExistingShortcut(shortcutAlreadyAssigned: "cancelShortcut"))
+            .conflicts(["cancelShortcut"]))
     }
 
     /// Same as above for the modifiers-only branch of `chordsCollide`, where the pre-existing pair
@@ -114,7 +263,7 @@ final class CustomRecorderControlTests: XCTestCase {
         ControlsTab.shortcuts["holdShortcut3"] = ATShortcut(Shortcut(keyEquivalent: "⌃")!, "holdShortcut3", .global, .up, 2)
         ControlsTab.shortcuts["nextWindowShortcut3"] = ATShortcut(Shortcut(keyEquivalent: "⌃⇧")!, "nextWindowShortcut3", .global, .down)
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut3", Shortcut(keyEquivalent: "⌥⌃")!),
-            .conflictWithExistingShortcut(shortcutAlreadyAssigned: "nextWindowShortcut"))
+            .conflicts(["nextWindowShortcut"]))
     }
 
     /// `chordsCollide` has to catch a modifiers-only pair whichever way the containment runs. The 2
@@ -132,7 +281,7 @@ final class CustomRecorderControlTests: XCTestCase {
         ControlsTab.shortcuts["nextWindowShortcut2"] = ATShortcut(Shortcut(keyEquivalent: "⌃⇧")!, "nextWindowShortcut2", .global, .down)
         defer { ControlsTab.shortcuts = ControlsTab.defaultShortcuts }
         XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut2", Shortcut(keyEquivalent: "⌘")!),
-            .conflictWithExistingShortcut(shortcutAlreadyAssigned: "nextWindowShortcut"))
+            .conflicts(["nextWindowShortcut"]))
     }
 
     func testIsShortcutAcceptable_reservedByMacos() {
@@ -148,13 +297,14 @@ final class CustomRecorderControlTests: XCTestCase {
         // alt + shift+tab / alt+shift + tab => pressing tab is ambiguous which one should trigger
         ControlsTab.shortcuts["previousWindowShortcut"] = ATShortcut(Shortcut(keyEquivalent: "p")!, "previousWindowShortcut", .local, .down)
         ControlsTab.shortcuts["nextWindowShortcut2"] = ATShortcut(Shortcut(keyEquivalent: "⇧⇥")!, "nextWindowShortcut2", .global, .down)
-        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", Shortcut(keyEquivalent: "⌥⇧")!), .conflictWithExistingShortcut(shortcutAlreadyAssigned: "nextWindowShortcut2"))
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", Shortcut(keyEquivalent: "⌥⇧")!), .conflicts(["nextWindowShortcut2"]))
         ControlsTab.shortcuts = ControlsTab.defaultShortcuts
 
-        // alt + shift / alt+command + shift => doesn't work if allowed
+        // Both the first trigger and the default previous-window action use Shift.
         ControlsTab.shortcuts["nextWindowShortcut"] = ATShortcut(Shortcut(keyEquivalent: "⇧")!, "nextWindowShortcut", .global, .down)
         ControlsTab.shortcuts["holdShortcut2"] = ATShortcut(Shortcut(keyEquivalent: "⌘⌥")!, "holdShortcut2", .global, .up)
-        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut2", Shortcut(keyEquivalent: "⇧")!), .conflictWithExistingShortcut(shortcutAlreadyAssigned: "nextWindowShortcut"))
+        XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("nextWindowShortcut2", Shortcut(keyEquivalent: "⇧")!),
+                       .conflicts(["nextWindowShortcut", "previousWindowShortcut"]))
         ControlsTab.shortcuts = ControlsTab.defaultShortcuts
 
         // Shortcut 1: alt + tab / Shortcut 2: alt + command+tab => works if allowed
