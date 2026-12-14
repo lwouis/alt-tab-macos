@@ -20,7 +20,7 @@ the resulting actions.
   summon/cycle/focus actions.
 - A modifier-only local action requires a fresh press of one of its own modifiers.
   When Shift is held to open the switcher, M and Command-M each minimize once.
-  Releasing Command and M in either order must leave the selection alone (QA G-37).
+  Releasing Command and M in either order must leave the selection alone (QA G-37 and G-39).
 - **Missing events**: when an expected event is dropped, the machine recovers where it safely can
   ("save the day") and otherwise degrades predictably ("can not save the day").
 - **Out-of-order events** are tolerated.
@@ -66,6 +66,7 @@ the resulting actions.
 - **testMostCommonSequence** — the canonical hold-modifier → next-window → release flow.
 - **testHoldingShiftDoesNotNavigateOnMinimizePressOrRelease** — Control-Shift-Tab followed by M minimizes once, without a previous-window action.
 - **testHoldingShiftDoesNotNavigateOnCommandReleaseAfterMinimize** — both release orders of Command-M keep the selection.
+- **testEveryModifierTransitionWhileChoosingAWindow** — all 64 single-key changes for each nonempty binding in a stay-open session. Duplicate flags, ordinary keys and their repeats cannot initiate navigation.
 - **testPreviousWindowRequiresAFreshModifierPress** — one step per Shift press, including after releasing another modifier or receiving duplicate flags.
 - **testCustomPreviousWindowOnlyMovesWhenCompletingItsModifiers** — either Control or Shift can complete a custom Control-Shift binding.
 - **testSecondMostCommonSequence** / **testSecondMostCommonSequenceVariation** — the next most common flows resolve correctly.

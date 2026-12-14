@@ -48,6 +48,8 @@ existing AltTab shortcut or a macOS-reserved one.
 Mirrors `CustomRecorderControlTests.swift` 1:1.
 
 ### isShortcutAcceptable
+- **testEditingEitherSideOfATriggerConflictGivesTheSameAnswer** — check the opening key and local action separately under Option for Tab, arrows, Vim and Space. Only modifiers outside the hold distinguish the actions.
+- **testHoldEditsCompareEveryPairOfLocalModifierSets** — two M commands become indistinguishable when the new hold supplies all their differing modifiers. Check all 3,840 combinations including already shared bindings. QA G-38 checks that a real conflict can be cleared without discarding compatible commands, including after relaunch.
 - **testIsShortcutAcceptable_accepted** — a valid key+modifier combo is accepted.
 - **testIsShortcutAcceptable_modifiersOnlyButContainsKeycode** — modifiers-only flags but with a real keycode → accepted.
 - **testIsShortcutAcceptable_conflictWithExistingShortcut** — collides with an existing shortcut → rejected.

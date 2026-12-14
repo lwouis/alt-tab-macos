@@ -579,6 +579,47 @@ final class KeyboardEventsUtilsTests: XCTestCase {
         XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, ["minDeminWindowShortcut"])
     }
 
+    func testEveryModifierTransitionWhileChoosingAWindow() {
+        let saved = ControlsTab.shortcuts
+        let flags = ModifierFlags.current
+        defer {
+            ControlsTab.shortcuts = saved
+            ModifierFlags.current = flags
+            resetState()
+        }
+        let id = "previousWindowShortcut"
+        let bits: [NSEvent.ModifierFlags] = [.control, .shift, .command, .option]
+        let states = bits.reduce([NSEvent.ModifierFlags()]) { sets, flag in sets + sets.map { $0.union(flag) } }
+        let hold = ATShortcut(Shortcut(keyEquivalent: "⌥")!, "holdShortcut", .global, .up, 0)
+        var transitions = 0
+        for binding in states where !binding.isEmpty {
+            let key = Shortcut(code: .none, modifierFlags: binding, characters: nil, charactersIgnoringModifiers: nil)
+            ControlsTab.shortcuts = [hold.id: hold, id: ATShortcut(key, id, .local, .down)]
+            for before in states {
+                for bit in bits {
+                    resetState()
+                    Preferences.shortcutStyle = .doNothingOnRelease
+                    SwitcherSession.current = SwitcherSession()
+                    changeModifiers(before, at: 100)
+                    ControlsTab.shortcutsActionsTriggered = []
+                    let after = before.symmetricDifference(bit)
+                    let pressed = !before.contains(bit) && binding.contains(bit)
+                    let complete = after == binding || after == binding.union(held)
+                    changeModifiers(after, at: 200)
+                    let expected = pressed && complete ? [id] : []
+                    XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, expected, "\(binding): \(before) → \(after)")
+                    changeModifiers(after, at: 300)
+                    handleKeyboardEvent(nil, nil, 46, after, false)
+                    handleKeyboardEvent(nil, nil, 46, after, true)
+                    handleKeyboardEvent(nil, nil, nil, after, false)
+                    XCTAssertEqual(ControlsTab.shortcutsActionsTriggered, expected, "repeated state \(after), binding \(binding)")
+                    transitions += 1
+                }
+            }
+        }
+        XCTAssertEqual(transitions, 15 * 64)
+    }
+
     func testPreviousWindowRequiresAFreshModifierPress() {
         let flags = ModifierFlags.current
         defer { ModifierFlags.current = flags }

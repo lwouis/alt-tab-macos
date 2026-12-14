@@ -80,6 +80,66 @@ final class CustomRecorderControlTests: XCTestCase {
         }
     }
 
+    func testEditingEitherSideOfATriggerConflictGivesTheSameAnswer() {
+        let saved = ControlsTab.shortcuts
+        defer { ControlsTab.shortcuts = saved }
+        let bits: [NSEvent.ModifierFlags] = [.control, .shift, .command, .option]
+        let sets = bits.reduce([NSEvent.ModifierFlags()]) { states, flag in states + states.map { $0.union(flag) } }
+        let press = "nextWindowShortcut"
+        let local = "previousWindowShortcut"
+        var checked = 0
+        for (base, id) in [("⇥", local), ("→", "→"), ("h", "vimCycleLeft"), (" ", "focusWindowShortcut")] {
+            let code = Shortcut(keyEquivalent: base)!.keyCode
+            let keys = sets.map { Shortcut(code: code, modifierFlags: $0, characters: nil, charactersIgnoringModifiers: nil) }
+            for (i, extra) in sets.enumerated() where !extra.contains(.option) {
+                let trigger = Shortcut(code: code, modifierFlags: extra.union(.option), characters: nil, charactersIgnoringModifiers: nil)
+                for (j, action) in sets.enumerated() {
+                    let hold = ATShortcut(Shortcut(keyEquivalent: "⌥")!, "holdShortcut", .global, .up, 0)
+                    ControlsTab.shortcuts = [hold.id: hold, id: ATShortcut(keys[j], id, .local, .down)]
+                    let conflict = extra == action.subtracting(.option)
+                    XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable(press, keys[i]),
+                                   conflict ? .conflicts([id]) : .accepted, "\(base), \(extra), \(action)")
+                    ControlsTab.shortcuts = [hold.id: hold, press: ATShortcut(trigger, press, .global, .down, 0)]
+                    XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable(id, keys[j]),
+                                   conflict ? .conflicts([press]) : .accepted, "\(base), \(extra), \(action)")
+                    checked += 2
+                }
+            }
+        }
+        XCTAssertEqual(checked, 4 * 8 * 16 * 2)
+    }
+
+    func testHoldEditsCompareEveryPairOfLocalModifierSets() {
+        let saved = ControlsTab.shortcuts
+        defer { ControlsTab.shortcuts = saved }
+        let bits: [NSEvent.ModifierFlags] = [.control, .shift, .command, .option]
+        let sets = bits.reduce([NSEvent.ModifierFlags()]) { states, flag in states + states.map { $0.union(flag) } }
+        let ids = ["hideShowAppShortcut", "minDeminWindowShortcut"]
+        let m = Shortcut(keyEquivalent: "m")!.keyCode
+        let keys = sets.map { Shortcut(code: m, modifierFlags: $0, characters: nil, charactersIgnoringModifiers: nil) }
+        ControlsTab.shortcuts = [
+            "holdShortcut": ATShortcut(Shortcut(keyEquivalent: "⌥")!, "holdShortcut", .global, .up, 0),
+            "holdShortcut2": ATShortcut(Shortcut(keyEquivalent: "⌘")!, "holdShortcut2", .global, .up, 1),
+        ]
+        var checked = 0
+        for hold in sets where !hold.isEmpty {
+            let candidate = Shortcut(code: .none, modifierFlags: hold, characters: nil, charactersIgnoringModifiers: nil)
+            for (i, first) in sets.enumerated() {
+                ControlsTab.shortcuts[ids[0]] = ATShortcut(keys[i], ids[0], .local, .down)
+                for (j, second) in sets.enumerated() {
+                    ControlsTab.shortcuts[ids[1]] = ATShortcut(keys[j], ids[1], .local, .down)
+                    let difference = first.symmetricDifference(second)
+                    let merged = !difference.isSubset(of: .option) && difference.isSubset(of: hold)
+                    let expected: ShortcutAcceptance = merged ? .blocked(conflicts: ids, reserved: []) : .accepted
+                    XCTAssertEqual(CustomRecorderControlTestable.isShortcutAcceptable("holdShortcut", candidate),
+                                   expected, "hold \(hold), M modifiers \(first) and \(second)")
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 15 * 16 * 16)
+    }
+
     func testShiftTabReportsEachConflictingTriggerOnceAcrossAllHolds() {
         let saved = ControlsTab.shortcuts
         defer { ControlsTab.shortcuts = saved }
