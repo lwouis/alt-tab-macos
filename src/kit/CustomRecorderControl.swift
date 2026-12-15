@@ -60,22 +60,6 @@ class CustomRecorderControl: RecorderControl {
         set(allowedModifierFlags: CustomRecorderControl.allowedModifiers.subtracting(restrictedModifiers), requiredModifierFlags: [], allowsEmptyModifierFlags: true)
     }
 
-    /// How to clear the conflicting shortcut when the user picks "Unassign and continue". Resolved
-    /// from the id alone — arrow/vim are toggled off via their checkboxes; everything else is cleared
-    /// through `Preferences` by id (so a shortcut that isn't on screen is handled correctly). The
-    /// human-readable label shown in the dialog comes separately from `ControlsTab.conflictLabel`.
-    private enum ShortcutConflict {
-        case arrow
-        case vim
-        case regular(id: String)
-
-        static func classify(_ id: String) -> ShortcutConflict {
-            if ["←", "→", "↑", "↓"].contains(id) { return .arrow }
-            if id.starts(with: "vimCycle") { return .vim }
-            return .regular(id: id)
-        }
-    }
-
     private func reservedMessage(_ labels: String) -> String {
         return String(format: NSLocalizedString("macOS reserves ⌘⌥⎋, ⌘⌥⇧⎋, and ⌘⌥⇧⌃⎋ for Force Quit and they cannot be unbound. AltTab cannot use them.\n\nYour change would assign one of these to: %@.", comment: ""), labels)
     }
@@ -105,32 +89,9 @@ class CustomRecorderControl: RecorderControl {
         guard labels.count == ids.count else { return false }
         let message = conflictMessage(labels)
         guard ControlsTab.confirmUnassigningConflict(message, in: window) else { return false }
-        ids.forEach { unassign(ShortcutConflict.classify($0)) }
+        ids.forEach(ControlsTab.unassignShortcut)
         updateShortcut(self, candidate, self, id)
         return true
-    }
-
-    private func unassign(_ conflict: ShortcutConflict) {
-        switch conflict {
-        case .arrow:
-            if let cb = ControlsTab.arrowKeysCheckbox {
-                cb.state = .off
-                ControlsTab.arrowKeysEnabledCallback(cb)
-                LabelAndControl.controlWasChanged(cb, nil)
-            } else {
-                Preferences.set("arrowKeysEnabled", "false")
-            }
-        case .vim:
-            if let cb = ControlsTab.vimKeysCheckbox {
-                cb.state = .off
-                ControlsTab.vimKeysEnabledCallback(cb)
-                LabelAndControl.controlWasChanged(cb, nil)
-            } else {
-                Preferences.set("vimKeysEnabled", "false")
-            }
-        case .regular(let conflictingId):
-            ControlsTab.unassignShortcut(conflictingId)
-        }
     }
 
     func updateShortcut(_ control: CustomRecorderControl, _ objectValue: Shortcut?, _ senderControl: NSControl, _ id: String) {

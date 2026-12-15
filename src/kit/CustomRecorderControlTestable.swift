@@ -2,6 +2,26 @@ import Cocoa
 import Carbon.HIToolbox.Events
 import ShortcutRecorder
 
+enum NavigationKeys: String, CaseIterable {
+    case arrows = "arrowKeysEnabled"
+    case vim = "vimKeysEnabled"
+
+    private static let arrowsById = ["←", "→", "↑", "↓"].map { ($0, $0) }
+    private static let vimById = [("vimCycleLeft", "h"), ("vimCycleRight", "l"), ("vimCycleUp", "k"), ("vimCycleDown", "j")]
+
+    var keys: [(id: String, symbol: String)] {
+        self == .arrows ? Self.arrowsById : Self.vimById
+    }
+
+    var bindings: [(id: String, shortcut: Shortcut)] {
+        keys.compactMap { id, symbol in Shortcut(keyEquivalent: symbol).map { (id, $0) } }
+    }
+
+    static func group(for id: String) -> NavigationKeys? {
+        allCases.first { $0.keys.contains { $0.id == id } }
+    }
+}
+
 class CustomRecorderControlTestable {
     /// A `holdShortcut`/`nextWindowShortcut` candidate id must resolve to an in-range shortcut index;
     /// every other id (the static "when active" shortcuts, arrow, vim) is well-formed by definition.
@@ -44,21 +64,44 @@ class CustomRecorderControlTestable {
         return .accepted
     }
 
+    /// Enabling a group and restoring it at launch both check the entire saved assignment.
+    /// Unlike an edit, neither can assume an existing collision was intentional.
+    static func navigationConflicts(_ group: NavigationKeys) -> [String] {
+        let keys = group.bindings
+        let candidates = ControlsTab.shortcuts.values.filter { action in
+            keys.contains { id, key in id != action.id && key.keyCode == action.shortcut.keyCode }
+        }
+        guard !candidates.isEmpty else { return [] }
+        let ids = Set(candidates.map(\.id))
+        let existing = combinations { !$0.hasPrefix("holdShortcut") && !ids.contains($0) }
+        let navigation = keys.flatMap { newCombinationsFromCandidate($0.id, $0.shortcut) }
+        return conflictingShortcuts(navigation, existing, []).sorted()
+    }
+
     /// Global triggers can fire in any session. Two local actions can only fire together
     /// under the same hold, even if different holds produce identical physical chords.
     private struct Combination {
         let id: String
         let chord: Shortcut
         let localHold: String?
+        let heldModifiers: NSEvent.ModifierFlags
 
         init(_ id: String, _ key: Shortcut, under holdId: String, _ hold: Shortcut, removing oldHold: NSEvent.ModifierFlags = []) {
             self.id = id
             localHold = id.hasPrefix("nextWindowShortcut") ? nil : holdId
-            chord = Shortcut(code: key.keyCode, modifierFlags: [hold.modifierFlags, key.modifierFlags.subtracting(oldHold)], characters: nil, charactersIgnoringModifiers: nil)
+            heldModifiers = hold.modifierFlags
+            chord = Shortcut(code: key.keyCode, modifierFlags: [heldModifiers, key.modifierFlags.subtracting(oldHold)], characters: nil, charactersIgnoringModifiers: nil)
         }
 
         func collides(with other: Combination) -> Bool {
             if let localHold, let otherHold = other.localHold, localHold != otherHold { return false }
+            guard chord.keyCode == other.chord.keyCode else { return false }
+            // In an open switcher a global trigger also matches with the current session's
+            // hold added, even if another shortcut opened it (ShortcutModifierResolver).
+            if chord.keyCode != .none, (localHold == nil) != (other.localHold == nil) {
+                let (trigger, action) = localHold == nil ? (self, other) : (other, self)
+                return trigger.chord.modifierFlags.union(action.heldModifiers) == action.chord.modifierFlags
+            }
             return CustomRecorderControlTestable.chordsCollide(chord, other.chord)
         }
     }
