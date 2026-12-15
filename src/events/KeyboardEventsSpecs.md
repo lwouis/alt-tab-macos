@@ -15,6 +15,9 @@ the resulting actions.
 - After Escape and a fresh shortcut press, earlier modifier changes delivered late only update
   the hold state. They cannot act on the new selection or stop a held Tab from repeating.
   The new hold release still commits exactly once (#6210, QA F-15, KeyRepeatGestureTests).
+- During Escape dismissal, the active HID tap must forward key releases through the same path as
+  presses. Only an Escape press can be absorbed. Three quick Tab presses after reopening must advance
+  three times and land on the selected window before the first frame (QA F-14).
 
 - The common flows (hold modifier → press next-window key → release) resolve to the expected
   summon/cycle/focus actions.

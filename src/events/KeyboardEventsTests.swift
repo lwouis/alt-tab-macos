@@ -2,6 +2,12 @@ import ShortcutRecorder
 import XCTest
 
 final class KeyboardEventsUtilsTests: XCTestCase {
+    func testEscapeTapKeepsBothEdgesOfARapidKeyPressOnTheSamePath() {
+        let mask = KeyboardEventsTestable.escapeTapMask
+        let routed = [CGEventType.keyDown, .keyUp, .flagsChanged, .mouseMoved].filter { mask & (1 << $0.rawValue) != 0 }
+        XCTAssertEqual(routed, [.keyDown, .keyUp])
+    }
+
     // alt-down > tab-down > tab-up > alt-up
     func testMostCommonSequence() throws {
         resetState()

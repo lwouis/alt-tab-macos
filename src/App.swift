@@ -125,7 +125,7 @@ class App: AppCenterApplication {
         // Two event-server round trips (`tapIsEnabled`, then `tapEnable`), measured at up to 8ms on
         // macOS 26.6.2. Behind the focus request rather than in front of it: the tap's callback passes Esc
         // through once `SwitcherSession.isActive` is false. The local monitor discards keys still sent here.
-        KeyboardEvents.updateEscapeAbsorptionTap() // session closed: stop tapping keyDown (#5766)
+        KeyboardEvents.updateEscapeAbsorptionTap()
         TilesView.endSearchSession()
         CursorEvents.toggle(false)
         Tooltips.hideAll()

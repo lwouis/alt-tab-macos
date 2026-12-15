@@ -2,6 +2,10 @@ import ShortcutRecorder
 import Carbon.HIToolbox.Events
 
 class KeyboardEventsTestable {
+    // macOS 27.3 can deliver a release past a press waiting at the HID tap (F-14).
+    // Route the pair together, passing releases straight through even for Escape.
+    static let escapeTapMask = [CGEventType.keyDown, .keyUp].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+
     static var globalShortcutsIds: [String: Int] {
         var ids = [String: Int]()
         (0..<Preferences.maxShortcutCount).forEach { ids[Preferences.indexToName("nextWindowShortcut", $0)] = $0 }

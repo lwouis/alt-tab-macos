@@ -23,9 +23,9 @@ class KeyboardEvents {
     /// Permanent passive tap on `cgSessionEventTap` + `.listenOnly`. Flags drive hold-shortcut triggering;
     /// key-downs preserve the order of registered hotkeys and held window commands during a main-thread stall.
     private static var eventTap: CFMachPort?
-    /// `.keyDown` tap on `cghidEventTap` + `.defaultTap`, used only to absorb Esc ahead of macOS 26
+    /// Key tap on `cghidEventTap` + `.defaultTap`, used only to absorb Esc presses ahead of macOS 26
     /// Game Overlay (#5585). Created DISABLED; enabled only while a switcher session is open and a
-    /// shortcut binds Esc (`updateEscapeAbsorptionTap`). Keeping this active HID keyDown tap out of
+    /// shortcut binds Esc (`updateEscapeAbsorptionTap`). Keeping this active HID tap out of
     /// normal typing is the #5766 fix (it was breaking third-party IMEs like Vietnamese EVKey).
     private static var escapeEventTap: CFMachPort?
     // periphery:ignore - holds the monitor token so the handler stays installed
@@ -201,7 +201,7 @@ class KeyboardEvents {
     }
 
     /// Enables `escapeEventTap` only while it can do something useful: a switcher session is open AND
-    /// a shortcut binds Esc. Outside that window it stays disabled, so the active HID `.keyDown` tap is
+    /// a shortcut binds Esc. Outside that window it stays disabled, so the active HID tap is
     /// never in the path during normal typing (#5766). Idempotent; safe from any thread; a no-op before
     /// the tap exists (e.g. unit tests that set `SwitcherSession.current` directly).
     static func updateEscapeAbsorptionTap() {
@@ -295,7 +295,7 @@ class KeyboardEvents {
         escapeEventTap = CGEvent.createInputTap(control: "escape",
             tap: .cghidEventTap,
             options: .defaultTap,
-            eventsOfInterest: CGEventMask(1 << CGEventType.keyDown.rawValue),
+            eventsOfInterest: KeyboardEventsTestable.escapeTapMask,
             callback: escapeEventHandler)
         guard let escapeEventTap else { StartupRecovery.failed("escape"); return }
         CGEvent.tapEnable(tap: escapeEventTap, enable: false)
