@@ -150,7 +150,7 @@ class CustomRecorderControl: RecorderControl {
         cancelButton.keyEquivalent = "\u{1b}"
         cancelButton.setAccessibilityFocused(true)
         let userChoice = alert.runAttached(to: window)
-        guard userChoice == .alertFirstButtonReturn, id != shortcutReservedByMacos else { return false }
+        guard userChoice == .alertFirstButtonReturn else { return false }
         ControlsTab.unassignShortcut(shortcutReservedByMacos)
         updateShortcut(self, candidateShortcut, self, id)
         return true

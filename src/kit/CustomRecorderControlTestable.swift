@@ -36,7 +36,7 @@ class CustomRecorderControlTestable {
         let reserved = reservedActions(newCombos)
         // Neither local action is the one being edited. Clearing either silently would
         // discard an unrelated binding. A mixed warning must not bypass Force Quit either.
-        if !localConflicts.isEmpty || reserved.count > 1 || (!reserved.isEmpty && !conflicts.isEmpty) {
+        if !localConflicts.isEmpty || reserved.contains(candidateId) || reserved.count > 1 || (!reserved.isEmpty && !conflicts.isEmpty) {
             return .blocked(conflicts: conflicts.union(localConflicts).sorted(), reserved: reserved)
         }
         if let action = reserved.first { return .reservedByMacos(shortcutUsingEscape: action) }
