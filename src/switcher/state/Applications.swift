@@ -469,8 +469,12 @@ class Applications {
         if !external.isEmpty { windowStateReads.request(external) }
     }
 
-    static func invalidateWindowStateReads(_ wids: Set<CGWindowID>) {
-        windowStateReads.invalidate(wids)
+    static func invalidateWindowStateReads(for input: ReducerInput) {
+        windowStateReads.invalidate(for: input)
+    }
+
+    static func cancelWindowStateRead(_ wid: CGWindowID) {
+        windowStateReads.cancel(wid)
     }
 
     private static func readWindowStatesViaWindowServer(_ wids: [CGWindowID], _ finish: @escaping () -> Void) {

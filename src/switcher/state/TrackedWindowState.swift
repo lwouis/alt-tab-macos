@@ -986,6 +986,18 @@ enum ReducerInput: Equatable {
     case standaloneTabCheck(wid: CGWindowID, siblingWid: CGWindowID, attempt: Int)
 }
 
+extension BatchCoalescer where Key == CGWindowID {
+    func invalidate(for input: ReducerInput) {
+        // Focus supersedes visibility but carries no fullscreen state. The Space's final read
+        // can be the last opportunity to learn it, even when the window is already visible.
+        if case .attentionCommitted = input {
+            invalidate(input.invalidatedWindowStateReads, retryInFlight: true)
+        } else {
+            invalidate(input.invalidatedWindowStateReads)
+        }
+    }
+}
+
 extension ReducerInput {
     /// Geometry requests may overlap without starving a read. Visibility, lifecycle, Space and committed
     /// attention edges supersede the old snapshot for their windows, even if the follow-up is still queued.

@@ -36,6 +36,9 @@ windows in the active state-read batch. A removed window is invalidated even whe
 the reducer (for example, app termination). Invalidated rows cannot update the physical inventory or the
 reducer; other rows still apply. The queued follow-up starts with a fresh eligible set, and completion clears
 that set so closed windows do not accumulate in the scheduler.
+When focus interrupts a state read, retry just the affected in-flight windows once in the next batch.
+Focus alone starts no work. Removing a window cancels its pending read too. This preserves the final
+fullscreen update when focus arrives as the Space settles, on entry and exit (QA U-06).
 Discovery batches the initial window query and follows bounded parent chains for those results.
 
 Tests cover 1,000 requests during a slow read, progress across successive saturated batches, empty

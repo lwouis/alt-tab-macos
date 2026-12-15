@@ -23,7 +23,7 @@ class TrackedWindowStateBridge {
     /// together, interleaved in the log with whatever else was happening. One line per event is what a
     /// capture is actually read as.
     static func dispatch(_ input: ReducerInput) {
-        Applications.invalidateWindowStateReads(input.invalidatedWindowStateReads)
+        Applications.invalidateWindowStateReads(for: input)
         var state = snapshot()
         var effects = WindowEventReducer.reduce(&state, input)
         // **The attention decision lands inside the SAME dispatch.** Deferring it to the next runloop turn
@@ -34,7 +34,7 @@ class TrackedWindowStateBridge {
         if let attention = attention.attention {
             let committed = ReducerInput.attentionCommitted(wid: attention.wid,
                 observed: attention.observed, at: state.now)
-            Applications.invalidateWindowStateReads(committed.invalidatedWindowStateReads)
+            Applications.invalidateWindowStateReads(for: committed)
             effects += WindowEventReducer.reduce(&state, committed)
         }
         apply(state)

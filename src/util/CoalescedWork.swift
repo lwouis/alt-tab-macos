@@ -112,9 +112,16 @@ final class BatchCoalescer<Key: Hashable> {
         scheduleIfNeeded()
     }
 
-    func invalidate(_ keys: Set<Key>) {
+    func invalidate(_ keys: Set<Key>, retryInFlight: Bool = false) {
         dispatchPrecondition(condition: .onQueue(.main))
+        if retryInFlight { pending.formUnion(current.intersection(keys)) }
         current.subtract(keys)
+    }
+
+    func cancel(_ key: Key) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        current.remove(key)
+        pending.remove(key)
     }
 
     /// Read before `finish`: a key is eligible only until a newer semantic event invalidates it.
@@ -127,6 +134,7 @@ final class BatchCoalescer<Key: Hashable> {
         guard !scheduledOrRunning, !pending.isEmpty else { return }
         scheduledOrRunning = true
         enqueue { [self] in
+            guard !pending.isEmpty else { scheduledOrRunning = false; return }
             let batch = pending
             pending.removeAll(keepingCapacity: true)
             current = batch

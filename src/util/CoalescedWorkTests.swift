@@ -236,6 +236,70 @@ final class CoalescedWorkTests: XCTestCase {
         }
     }
 
+    func testFocusDuringTheSettledSpaceReadPreservesTheFullscreenUpdate() {
+        for entering in [true, false] {
+            let queue = Queue()
+            var state = visibilityState(true)
+            state.windows[0].isFullscreen = !entering
+            var batches = [Set<CGWindowID>]()
+            var finishes = [() -> Void]()
+            let reads = BatchCoalescer<CGWindowID>(enqueue: { queue.enqueue(0, $0) }) { batch, finish in
+                batches.append(batch)
+                finishes.append(finish)
+            }
+            for effect in WindowEventReducer.reduce(&state, .spaceChangeSettled) {
+                if case .queryWindowServerState(let wids) = effect { reads.request(Set(wids)) }
+            }
+            guard !queue.jobs.isEmpty else { return XCTFail("Missing settled Space read") }
+            queue.runNext()
+            let focus = ReducerInput.attentionCommitted(wid: 1, observed: 1, at: 1)
+            reads.invalidate(for: focus)
+            _ = WindowEventReducer.reduce(&state, focus)
+            XCTAssertFalse(reads.accepts(1))
+            finishes.removeFirst()()
+            guard queue.jobs.count == 1 else { return XCTFail("Focus discarded the only fullscreen update") }
+            queue.runNext()
+            XCTAssertEqual(batches, [[1], [1]])
+            if reads.accepts(1) {
+                let snapshot = WsWindowSnapshot(wid: 1, position: .zero, size: CGSize(width: 800, height: 600),
+                    isFullscreen: entering, isVisible: true)
+                _ = WindowEventReducer.reduce(&state, .windowServerStateRead([snapshot]))
+            }
+            finishes.removeFirst()()
+            XCTAssertEqual(state.window(1)?.isFullscreen, entering)
+            reads.invalidate(for: focus)
+            XCTAssertTrue(queue.jobs.isEmpty)
+        }
+    }
+
+    func testFocusRetriesOnlyOutstandingRowsAndRemovalCancelsTheRetry() {
+        let queue = Queue()
+        var finishes = [() -> Void]()
+        var batches = [Set<CGWindowID>]()
+        let reads = BatchCoalescer<CGWindowID>(enqueue: { queue.enqueue(0, $0) }) { batch, finish in
+            batches.append(batch)
+            finishes.append(finish)
+        }
+        reads.request([1, 2, 3])
+        queue.runNext()
+        reads.request([2, 4])
+        reads.invalidate(for: .attentionCommitted(wid: 1, observed: 2, at: 1))
+        reads.invalidate(for: .attentionCommitted(wid: 1, observed: 5, at: 2))
+        XCTAssertFalse(reads.accepts(1))
+        XCTAssertFalse(reads.accepts(2))
+        XCTAssertTrue(reads.accepts(3))
+        reads.cancel(2)
+        finishes.removeFirst()()
+        queue.runNext()
+        XCTAssertEqual(batches, [[1, 2, 3], [1, 4]])
+        reads.invalidate(for: .attentionCommitted(wid: 1, observed: 1, at: 3))
+        finishes.removeFirst()()
+        reads.cancel(1)
+        queue.runNext()
+        XCTAssertEqual(batches.count, 2)
+        XCTAssertTrue(queue.jobs.isEmpty)
+    }
+
     func testLifecycleSpaceAndAttentionFenceReadsButGeometryDoesNot() {
         XCTAssertEqual(ReducerInput.windowDestroyed(wid: 1).invalidatedWindowStateReads, [1])
         XCTAssertEqual(ReducerInput.livenessConfirmedDead(wid: 1).invalidatedWindowStateReads, [1])
