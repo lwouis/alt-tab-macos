@@ -5,6 +5,20 @@
     <language>en</language>
 
     <item>
+      <title>Version 11.12.0</title>
+      <pubDate>Tue, 15 Dec 2026 08:36:47 +0000</pubDate>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://alt-tab.app/changelog-bare</sparkle:releaseNotesLink>
+      <enclosure
+        url="https://github.com/lwouis/alt-tab-macos/releases/download/v11.12.0/AltTab-11.12.0.zip"
+        sparkle:version="11.12.0"
+        sparkle:shortVersionString="11.12.0"
+        sparkle:edSignature="aEiCQKDJC9kCF3dVgE5MNrDvqXqAcpaY2Wf1le8t5dww4vjA/nezolu5ijHOfeu5ceCN6KUZM0uZLVbCxzW6AA==" length="5133301"
+        type="application/octet-stream"/>
+    </item>
+
+
+    <item>
       <title>Version 11.11.0</title>
       <pubDate>Thu, 03 Dec 2026 19:27:17 +0000</pubDate>
       <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
