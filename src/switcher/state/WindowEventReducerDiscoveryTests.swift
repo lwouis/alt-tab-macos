@@ -1,6 +1,39 @@
 import XCTest
 
 final class WindowEventReducerDiscoveryTests: XCTestCase {
+    func testWindowsJoiningDuringASpaceSwitchAreDiscoveredWithoutTakingFocus() {
+        var state = TrackedWindowState()
+        state.visibleSpaces = [1]
+        _ = WindowEventReducer.reduce(&state, .spaceTransitionStarted)
+        func change(_ wid: CGWindowID, _ space: UInt64 = 1, added: Bool = true) -> [ReducerEffect] {
+            WindowEventReducer.reduce(&state, .spaceMembershipChanged(wid: wid, spaceId: space, added: added,
+                now: 0.145, inSpaceTransition: true))
+        }
+        for wid: CGWindowID in [1173, 1174] {
+            let created = ReducerInput.windowCreated(wid: wid, now: 0.085, inSpaceTransition: true)
+            XCTAssertEqual(WindowEventReducer.reduce(&state, created), [])
+        }
+        for wid: CGWindowID in [1174, 1173, 1174, 1175, 1176, 1177, 1178] {
+            XCTAssertFalse(change(wid).contains(.discoverWindow(wid: wid)))
+        }
+        _ = WindowEventReducer.reduce(&state, .windowDestroyed(wid: 1175))
+        _ = change(1176, added: false)
+        _ = change(1177, 2)
+        state.windows = [TrackedWindow(id: "tracked", wid: 1178, pid: 1, lastFocusOrder: 0, creationOrder: 0)]
+        func discoveries() -> [CGWindowID] {
+            WindowEventReducer.reduce(&state, .spaceChangeSettled).compactMap {
+                if case .discoverWindow(let wid) = $0 { return wid }
+                return nil
+            }
+        }
+        XCTAssertEqual(discoveries().sorted(), [1173, 1174])
+        XCTAssertEqual(discoveries(), [])
+        XCTAssertTrue(change(1179).contains(.discoverWindow(wid: 1179)))
+        XCTAssertFalse(change(1180, 2).contains(.discoverWindow(wid: 1180)))
+        XCTAssertTrue(state.pendingFocusPromotion.isEmpty)
+        XCTAssertTrue(state.recentlyCreated.isEmpty)
+    }
+
     private func geometry(_ state: inout TrackedWindowState, _ now: TimeInterval, wid: CGWindowID = 7,
                           resized: Bool = false, transitioning: Bool = false) -> [ReducerEffect] {
         state.now = now

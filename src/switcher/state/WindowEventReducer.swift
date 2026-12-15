@@ -61,6 +61,7 @@ enum WindowEventReducer {
             // picked up by the next switcher-show full rescan.
             return [.discoverWindow(wid: wid)]
         case .windowDestroyed(let wid):
+            state.carried.deferredSpaceJoins?.remove(wid)
             state.carried.moveDiscoveryAt.removeValue(forKey: wid)
             state.carried.standaloneSpaceDepartures.removeValue(forKey: wid)
             state.carried.newTabBarObservedAt.removeValue(forKey: wid)
@@ -134,6 +135,7 @@ enum WindowEventReducer {
             return spaceMembershipChanged(&state, wid: wid, spaceId: spaceId, added: added, now: now,
                 inSpaceTransition: inSpaceTransition)
         case .spaceTransitionStarted:
+            state.carried.deferredSpaceJoins = []
             state.carried.moveDiscoveryAt.removeAll()
             state.carried.standaloneSpaceDepartures.removeAll()
             state.carried.newTabBarObservedAt.removeAll()
@@ -626,13 +628,14 @@ enum WindowEventReducer {
                 // Finder-style tab switch (a brand-new wid, no create event) — the outgoing tab's 1326
                 // lands a beat later and must be held through the discovery gap (rec24).
                 state.carried.untrackedJoinedSpace[wid] = spaceId
+                if inSpaceTransition { state.carried.deferredSpaceJoins?.insert(wid) }
                 state.carried.lastUntrackedSpaceJoinWid = wid
                 state.carried.lastUntrackedSpaceJoinAt = now
                 armInheritanceAfterJoin(&state, joiner: wid)
                 if state.visibleSpaces.contains(spaceId) {
                     state.carried.lastUntrackedVisibleSpaceJoinAt = now
                     state.carried.lastUntrackedVisibleSpaceJoinWid = wid
-                    // Discover it NOW, not at the next summon's full scan. A fullscreen tab switch to a
+                    // Discover it before the next summon's full scan. A fullscreen tab switch to a
                     // REUSED background wid emits ONLY this Space-join — no create (811), no focus (808) —
                     // so nothing else schedules its discovery, and until it's tracked the group keeps
                     // showing the HELD outgoing tab: the switcher shows the PREVIOUS tab on open and only
@@ -642,10 +645,10 @@ enum WindowEventReducer {
                     // discovers an untracked focused wid. A join onto a VISIBLE Space means the window is on
                     // the current Space, reachable by the current-Space acquisition. Idempotent (discovery
                     // no-ops if already tracked).
-                    // During a Space switch we ignore create events. A new window joining then looks
-                    // like a reused tab and would displace the app's focused window on later discovery.
-                    if !inSpaceTransition {
-                        state.pendingFocusPromotion[wid] = .asserted
+                    // For 500ms we ignore create events, so a new window looks like a reused tab.
+                    // After the 250ms reconciliation, late arrivals still need immediate discovery.
+                    if !inSpaceTransition { state.pendingFocusPromotion[wid] = .asserted }
+                    if !inSpaceTransition || state.carried.deferredSpaceJoins == nil {
                         effects.append(.discoverWindow(wid: wid))
                     }
                 }
@@ -921,10 +924,21 @@ enum WindowEventReducer {
     /// re-check shortcut disabling for the focused window, and reconcile any open switcher.
     private static func spaceChangeSettled(_ state: inout TrackedWindowState) -> [ReducerEffect] {
         let trackedWids = state.windows.filter { !$0.isWindowlessApp }.compactMap { $0.wid }
-        return [.refreshSpacesTopologyAndSync,
-                .queryWindowServerState(wids: trackedWids),
-                .checkShortcutsForFocusedWindow,
-                .refreshUi(wids: widsOnVisibleSpaces(state), onlyWhileSwitcherOpen: false)]
+        var effects: [ReducerEffect] = [.refreshSpacesTopologyAndSync,
+                                        .queryWindowServerState(wids: trackedWids),
+                                        .checkShortcutsForFocusedWindow,
+                                        .refreshUi(wids: widsOnVisibleSpaces(state), onlyWhileSwitcherOpen: false)]
+        // A newly launched app can open all its windows while create events are muted.
+        // A background window may never send another signal (WL-30).
+        guard var joins = state.carried.deferredSpaceJoins else { return effects }
+        state.carried.deferredSpaceJoins = nil
+        guard !joins.isEmpty else { return effects }
+        joins.subtract(trackedWids)
+        for wid in joins.sorted() {
+            guard let space = state.carried.untrackedJoinedSpace[wid], state.visibleSpaces.contains(space) else { continue }
+            effects.append(.discoverWindow(wid: wid))
+        }
+        return effects
     }
 
     /// The windows a Space switch gives a reason to recapture: the ones on a Space now on screen. Every

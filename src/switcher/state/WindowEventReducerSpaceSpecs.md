@@ -40,10 +40,16 @@ re-order under them. It looks free and it is not.
 - **testSpaceTransitionStartedEmitsTheTopologyReadAlone** — `.spaceTransitionStarted` emits exactly
   `[.refreshSpacesTopology]`: no repaint (the mid-churn trap above), and none of the settled branch's
   expensive work.
-- **testSpaceTransitionStartedTouchesNoWindowState** — the leading edge asks the shell to re-read the
-  topology and writes nothing on the model itself, so the state it returns is byte-for-byte the one it got.
+- **testSpaceTransitionStartedTouchesNoWindowState** — the leading edge starts collecting untracked joins
+  and asks the shell to re-read the topology. The tracked windows and current Space stay unchanged.
 
 ### B. The trailing edge keeps the expensive half
+
+- **testWindowsJoiningDuringASpaceSwitchAreDiscoveredWithoutTakingFocus** — a window opened during the
+  animation can join the desktop without another focus or geometry event. At reconciliation discover
+  each untracked joiner still on a visible desktop once. Drop destroyed or departed surfaces and those
+  already tracked. After reconciliation, discover visible arrivals immediately. Neither route promotes
+  a window on a join while creation events are muted.
 
 - **testSpaceChangeSettledKeepsMembershipAndTheStateRequery** — `.spaceChangeSettled` still emits the
   per-window Space sync, the WindowServer state re-query for every tracked window, the shortcut re-check and
