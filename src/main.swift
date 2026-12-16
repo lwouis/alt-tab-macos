@@ -11,6 +11,10 @@ if #available(macOS 27.3, *), CommandLine.arguments.dropFirst() == [Accessibilit
     exit(AccessibilityPermission.checkControlAccess().rawValue)
 }
 
+if #available(macOS 27, *), CommandLine.arguments.dropFirst() == [ScreenRecordingPermission.Access.checkArgument] {
+    exit(ScreenRecordingPermission.Access.preflight().rawValue)
+}
+
 if let command = CliClient.detectCommand() {
     CliClient.sendCommandAndProcessResponse(command)
 }

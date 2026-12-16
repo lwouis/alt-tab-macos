@@ -133,6 +133,23 @@ class SystemPermissions {
         return tccAccessPreflight.map { $0(service as CFString, nil) == 2 }
     }
 
+    // A fresh process avoids permission answers cached by frameworks in the running app.
+    static func checkInFreshProcess(_ argument: String) -> Int32? {
+        guard let executable = Bundle.main.executableURL else { return nil }
+        let check = Process()
+        check.executableURL = executable
+        check.arguments = [argument]
+        let completed = DispatchSemaphore(value: 0)
+        check.terminationHandler = { _ in completed.signal() }
+        do { try check.run() } catch { return nil }
+        guard completed.wait(timeout: .now() + 3) == .success else {
+            if check.isRunning { check.terminate() }
+            return nil
+        }
+        guard check.terminationReason == .exit else { return nil }
+        return check.terminationStatus
+    }
+
     private typealias TCCAccessPreflight = @convention(c) (CFString, CFDictionary?) -> Int32
 
     private static let tccAccessPreflight: TCCAccessPreflight? = {
@@ -151,19 +168,7 @@ class AccessibilityPermission {
         // After a scoped grant or removal, AX can keep the previous answer in the running app.
         // Query from a fresh instance of the same signed executable on permission changes.
         static func readFresh() -> Self? {
-            guard let executable = Bundle.main.executableURL else { return nil }
-            let check = Process()
-            check.executableURL = executable
-            check.arguments = [checkArgument]
-            let completed = DispatchSemaphore(value: 0)
-            check.terminationHandler = { _ in completed.signal() }
-            do { try check.run() } catch { return nil }
-            guard completed.wait(timeout: .now() + 3) == .success else {
-                if check.isRunning { check.terminate() }
-                return nil
-            }
-            guard check.terminationReason == .exit else { return nil }
-            return Self(rawValue: check.terminationStatus)
+            return SystemPermissions.checkInFreshProcess(checkArgument).flatMap(Self.init(rawValue:))
         }
     }
 
@@ -257,6 +262,16 @@ class AccessibilityPermission {
 }
 
 class ScreenRecordingPermission {
+    enum Access: Int32 {
+        case denied = 20, granted
+
+        static let checkArgument = "--check-screen-recording-access"
+
+        static func preflight() -> Self {
+            return CGPreflightScreenCaptureAccess() ? .granted : .denied
+        }
+    }
+
     static var status = PermissionStatus.notGranted
 
     @discardableResult
@@ -266,16 +281,20 @@ class ScreenRecordingPermission {
         return detected
     }
 
-    // `CGPreflightScreenCaptureAccess` and tccd's own checks keep answering "denied" after a mid-session grant, but
-    // WindowServer applies the change at once: other apps' window titles appear or vanish, and SCShareableContent works
-    // without a relaunch (measured on macOS 27). So titles are the cheap, silent read; SCShareableContent confirms when
-    // no other app has a titled window.
     private static func detect() -> PermissionStatus? {
         #if DEBUG
         if QaLifecycle.enabled {
             return QaLifecycle.permission(1) ? .granted : (Preferences.screenRecordingPermissionSkipped ? .skipped : .notGranted)
         }
         #endif
+        if #available(macOS 27, *) {
+            // Enumerating shareable content can trigger the system prompt even during a background check.
+            // Preflight may keep a stale result after a mid-session change, so run it in a fresh process.
+            guard let access = SystemPermissions.checkInFreshProcess(Access.checkArgument).flatMap(Access.init(rawValue:)) else { return nil }
+            if access == .granted { return .granted }
+            return Preferences.screenRecordingPermissionSkipped ? .skipped : .notGranted
+        }
+        // WindowServer applies permission changes to window titles before this process's preflight cache updates.
         if otherAppsWindowTitlesAreVisible() {
             return .granted
         }
