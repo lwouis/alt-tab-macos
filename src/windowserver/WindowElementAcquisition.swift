@@ -29,23 +29,23 @@ enum WindowElementAcquisition {
     /// and tags: a repeatedly-unresolved surface is triaged by what it IS, and those two fields separate
     /// desktop furniture from a window the sweep is failing to reach.
     static func elements(for rows: [WsRawWindow], pid: pid_t,
-                         route: WindowAcquisitionPolicy.Route) -> [CGWindowID: AXUIElement] {
+                         inventory: Set<CGWindowID>?) -> WindowAcquisitionPolicy.Published<AXUIElement> {
         let wids = Set(rows.map { $0.wid })
-        guard pid != AXUIElement.currentProcessPid, !wids.isEmpty else { return [:] }
+        guard pid != AXUIElement.currentProcessPid, !wids.isEmpty else { return .init() }
         let app = AXUIElementCreateApplication(pid)
         let published = (try? app.windowsIncludingKeyAndMain()) ?? []
-        var found = WindowAcquisitionPolicy.matchPublished(published, requested: wids) { try? $0.cgWindowId() }
-        guard found.count < wids.count else { return found }
-        guard route == .otherSpaceViaBruteForce else { return found }
-        let missing = wids.subtracting(Set(found.keys))
-        found.merge(AXUIElement.windowsByBruteForce(pid, missing)) { current, _ in current }
-        let unresolved = rows.filter { found[$0.wid] == nil }.sorted { $0.wid < $1.wid }
+        var result = WindowAcquisitionPolicy.matchPublished(published, requested: wids,
+            inventory: inventory) { try? $0.cgWindowId() }
+        guard result.requested.count < wids.count else { return result }
+        let missing = wids.subtracting(Set(result.requested.keys))
+        result.requested.merge(AXUIElement.windowsByBruteForce(pid, missing)) { current, _ in current }
+        let unresolved = rows.filter { result.requested[$0.wid] == nil }.sorted { $0.wid < $1.wid }
         if !unresolved.isEmpty {
             Logger.debug { "AX unavailable for physical surfaces (pid:\(pid) "
                 + unresolved.map { "wid:\($0.wid) level:\($0.level) tags:0x\(String($0.tags, radix: 16))" }
                     .joined(separator: " ") + ")" }
         }
-        return found
+        return result
     }
 
     static func element(for wid: CGWindowID, pid: pid_t, route: WindowAcquisitionPolicy.Route) -> AXUIElement? {

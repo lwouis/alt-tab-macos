@@ -280,7 +280,7 @@ class Applications {
                         attempts: previousAttempt?.attempts ?? 0, situation: situation) else { continue }
                     acquisitionRequests.append((raw, app, situation))
                 }
-                scheduleSurfaceAcquisitions(acquisitionRequests)
+                scheduleSurfaceAcquisitions(acquisitionRequests, inventory: allWids)
                 // Bound the failure table by the same enumeration that gates everything else here: a wid the
                 // WindowServer no longer lists can never be swept again, so its record is dead weight.
                 failedAcquisitions = failedAcquisitions.filter { allWids.contains($0.key) }
@@ -321,15 +321,22 @@ class Applications {
     /// sequence. The scheduler key also coalesces a newer inventory arriving while this process's traversal is
     /// in flight. Each unresolved wid keeps its own situation-keyed retry record; batching changes cost, not
     /// eligibility or the meaning of a failure.
-    private static func scheduleSurfaceAcquisitions(_ requests: [(raw: WsRawWindow, app: Application, situation: UInt64)]) {
+    private static func scheduleSurfaceAcquisitions(_ requests: [(raw: WsRawWindow, app: Application, situation: UInt64)],
+                                                    inventory: Set<CGWindowID>) {
         WindowSurfaceInventory.beginAcquisitions(requests.map { $0.raw.wid })
         for (pid, batch) in Dictionary(grouping: requests, by: { $0.raw.pid }) {
             guard let app = batch.first?.app else { continue }
             let rows = batch.map { $0.raw }
             AXCallScheduler.shared.schedule(key: "pid-\(pid)-surface-acquire", context: app.debugId, pid: pid, scan: true) {
-                let elements = WindowElementAcquisition.elements(for: rows, pid: pid,
-                    route: .otherSpaceViaBruteForce)
+                let checkTabs = rows.contains(where: WsWindowState.isMinimized)
+                let matches = WindowElementAcquisition.elements(for: rows, pid: pid, inventory: checkTabs ? inventory : nil)
+                let elements = matches.requested
                 DispatchQueue.main.async {
+                    if checkTabs {
+                        app.publishedTabCandidates = matches.unlisted.filter {
+                            Windows.byWindowId[$0.key] == nil && !widsConfirmedClosed.contains($0.key)
+                        }
+                    }
                     for request in batch {
                         guard elements[request.raw.wid] != nil else {
                             // Recorded against the situation the batch was ISSUED at, not the one current
@@ -367,7 +374,7 @@ class Applications {
     /// ambiguous — see below), and tab children.
     /// Used for genuinely-new windows only (discovery + discoverWindow). Uses the "generic" bucket so a real
     /// focus event (in the "focus" bucket) is never clobbered.
-    /// `adoptedAsInactiveTab`: this window was found by the inactive-tab brute-force (`discoverInactiveTabs`)
+    /// `adoptedAsInactiveTab`: the inactive-tab scan already verified this sibling
     /// — we already KNOW it's a background tab, so the per-window Space query must not be trusted for it: it
     /// returns the STALE old Space for a backgrounded tab (the same lie behind the #5830 burst fix), which
     /// made a cold-start adoption flood arrive as visible "on-screen" windows that the tab matcher was then
@@ -988,6 +995,7 @@ class Applications {
         let tabGroup = window.tabGroupObservation.token
         let batchMatches = app.inactiveTabScans.isFinder
         let tracked = app.inactiveTabScans.trackedIncludingStaged(Set(Windows.byWindowId.keys))
+        let published = window.isMinimized ? app.publishedTabCandidates : [:]
         let cached = WindowSurfaceInventory.visibleSurfaces(pid: pid).map { rows in
             tabFrames(rows, pid, requesterWid, WindowSurfaceInventory.raw(requesterWid))
         }
@@ -1000,13 +1008,14 @@ class Applications {
             }()
             Logger.debug { "inactive-tab scan pid:\(pid) from=\(start) requester=#\(requesterWid)@\(String(describing: frames.requester?.origin)) others=\(frames.others.map { "#\($0.wid)@\($0.frame.origin)" })" }
             var matches = [(AXUIElement, WsRawWindow)]()
-            let result = AXUIElement.discoverInactiveTabs(pid, excluding: tracked, titles: situation.titles, from: start,
+            let result = AXUIElement.discoverInactiveTabs(pid, published: published, excluding: tracked, titles: situation.titles, from: start,
                                                           preferred: slice.preferred, budgetMs: budgetMs - timer.elapsedMilliseconds) { raw, element, title in
                 let wid = raw.wid
                 guard raw.pid == pid, !WsWindowState.isVisible(raw),
                       BruteForceWindowMatch.isPlausibleInactiveTab(candidateWid: wid, candidate: raw.bounds,
                           requester: frames.requester, otherWindowsOfApp: frames.others) else { return false }
-                Logger.debug { "discovered inactive tab via brute-force: wid:\(wid) '\(title)' at \(raw.bounds.origin) for #\(requesterWid)" }
+                let source = published[wid] == nil ? "brute-force" : "AXWindows"
+                Logger.debug { "discovered inactive tab via \(source): wid:\(wid) '\(title)' at \(raw.bounds.origin) for #\(requesterWid)" }
                 matches.append((element, raw))
                 return true
             }
@@ -1019,9 +1028,13 @@ class Applications {
                 Logger.debug { "inactive-tab scan for #\(requesterWid) found nothing in ids \(start)..<\(result.nextId) in \(Int(elapsed))ms" }
             }
             let staged = batchMatches ? matches : []
+            let consumed = published.isEmpty ? [] : matches.map { $0.1.wid }
             DispatchQueue.main.async { [weak app] in
                 guard let app else { return }
                 app.inactiveTabScans.spent(elapsed)
+                for wid in consumed where app.publishedTabCandidates[wid] == published[wid] {
+                    app.publishedTabCandidates[wid] = nil
+                }
                 for (element, raw) in staged {
                     app.inactiveTabScans.stage(raw.wid) { [weak app] in
                         if let app { addDiscoveredWindow(element, raw, app, adoptedAsInactiveTab: true) }

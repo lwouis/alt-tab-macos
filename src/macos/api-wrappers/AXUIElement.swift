@@ -296,9 +296,10 @@ extension AXUIElement {
         windowsByBruteForce(pid, [wid])[wid]
     }
 
-    /// Inactive OS tabs are absent from every CGS list. Their standard window elements are still reachable
-    /// by remote token. A title identifies a candidate; the caller checks its physical window before it counts.
-    static func discoverInactiveTabs(_ pid: pid_t, excluding: Set<CGWindowID>, titles: [String], from startId: AXUIElementID,
+    /// Try siblings published with a minimized group first. Only the remaining titles need a token scan.
+    /// The caller checks ownership and geometry before each candidate consumes a title.
+    static func discoverInactiveTabs(_ pid: pid_t, published: [CGWindowID: AXUIElement],
+                                     excluding: Set<CGWindowID>, titles: [String], from startId: AXUIElementID,
                                      preferred: [AXUIElementID], budgetMs: Double, adopt: (WsRawWindow, AXUIElement, String) -> Bool)
                                      -> (adopted: Int, nextId: AXUIElementID) {
         let timer = LightweightTimer()
@@ -312,10 +313,25 @@ extension AXUIElement {
             seen.insert(wid)
             return (wid, element, title)
         }
+        func canRead() -> Bool { timer.elapsedMilliseconds < budgetMs }
+        if !published.isEmpty && canRead() {
+            let ids = published.keys.filter { !excluding.contains($0) }
+            for raw in WindowServerQuery.query(ids) {
+                guard canRead() else { return (missing.adopted, startId) }
+                guard let element = published[raw.wid],
+                      InactiveTabScanPolicy.read(canRead, { try element.cgWindowId() }) == raw.wid,
+                      let a = InactiveTabScanPolicy.read(canRead, { try element.attributes([kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute]) }),
+                      let title = a.title, missing.needs(title), canRead(),
+                      WindowAcquisitionPolicy.isMinimizedTab(raw, pid: pid, role: a.role, subrole: a.subrole,
+                          spaces: CGSCallScheduler.windowSpaces(raw.wid)) else { continue }
+                seen.insert(raw.wid)
+                if missing.consider(title, adopt: { adopt(raw, element, title) }) { return (missing.adopted, startId) }
+            }
+        }
         if !preferred.isEmpty {
             var hints = [(CGWindowID, AXUIElement, String)]()
             var requested = missing
-            _ = bruteForceElements(pid, from: .max, preferred: preferred, budgetMs: budgetMs) { element, mayStartIpc in
+            _ = bruteForceElements(pid, from: .max, preferred: preferred, budgetMs: budgetMs - timer.elapsedMilliseconds) { element, mayStartIpc in
                 guard let hint = candidate(element, mayStartIpc) else { return false }
                 hints.append(hint)
                 return requested.consider(hint.2) { true }

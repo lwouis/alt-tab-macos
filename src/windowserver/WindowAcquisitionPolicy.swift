@@ -12,15 +12,34 @@ enum WindowAcquisitionPolicy {
         case otherSpaceViaBruteForce            // _AXUIElementCreateWithRemoteToken enumeration, targeted + cached
     }
 
-    /// The app's window list precedes its key and main elements. Keep its first answer per ID.
+    struct Published<Element> {
+        var requested = [CGWindowID: Element]()
+        var unlisted = [CGWindowID: Element]()
+    }
+
+    /// Finder can publish every minimized tab through AX while only its selected window appears
+    /// in a Space. Keep the extra candidates separate so they cannot mask a missing requested ID.
     static func matchPublished<Element>(_ elements: [Element], requested: Set<CGWindowID>,
-                                        readID: (Element) -> CGWindowID?) -> [CGWindowID: Element] {
-        var found = [CGWindowID: Element]()
+                                        inventory: Set<CGWindowID>? = nil,
+                                        readID: (Element) -> CGWindowID?) -> Published<Element> {
+        var result = Published<Element>()
         for element in elements {
-            guard found.count < requested.count else { break }
-            guard let id = readID(element), requested.contains(id), found[id] == nil else { continue }
-            found[id] = element
+            guard inventory != nil || result.requested.count < requested.count else { break }
+            guard let id = readID(element), id != 0 else { continue }
+            if requested.contains(id) {
+                if result.requested[id] == nil { result.requested[id] = element }
+            } else if let inventory, !inventory.contains(id), result.unlisted[id] == nil {
+                result.unlisted[id] = element
+            }
         }
-        return found
+        return result
+    }
+
+    /// Finder on macOS 27.3 publishes its minimized inactive tabs as AXDialog. Only accept that
+    /// subrole from the app's own list for a missing tab title, with independent Space evidence.
+    static func isMinimizedTab(_ row: WsRawWindow, pid: pid_t, role: String?, subrole: String?, spaces: [UInt64]?) -> Bool {
+        row.pid == pid && row.parentWid == 0 && role == kAXWindowRole &&
+            (subrole == kAXDialogSubrole || subrole == kAXStandardWindowSubrole) &&
+            WsWindowState.isMinimized(row) && !WsWindowState.isVisible(row) && spaces?.isEmpty == true
     }
 }

@@ -13,6 +13,9 @@ class Application: NSObject {
     var runningApplication: NSRunningApplication
     var axUiElement: AXUIElement?
     var inactiveTabScans: InactiveTabScanQueue
+    /// The selected tab must land first so background siblings cannot win the initial focus ranking.
+    /// Keep candidates from the latest minimized batch until a tab bar asks for its missing titles.
+    var publishedTabCandidates = [CGWindowID: AXUIElement]()
     var bundleURL: URL?
     var executableURL: URL?
     var icon: CGImage?
