@@ -103,8 +103,8 @@ class CliServer {
             )
         }
         #if DEBUG
-        if rawValue == "--qa-state" {
-            return qaState()
+        if rawValue == "--qa-state" || rawValue == "--qa-model" {
+            return qaState(includeApps: rawValue == "--qa-state")
         }
         if rawValue == "--qa-repeat-selection" {
             let selected = SwitcherSession.current.flatMap { $0.gridIsPresented ? $0.selectedIndex : nil }
@@ -232,7 +232,7 @@ class CliServer {
     /// automated runs: a live assertion oracle that costs one IPC round-trip instead of
     /// parsing debug logs or screenshotting tiles. Mutates nothing — `shown` is computed into a local, not
     /// written to `Window.shouldShowTheUser`, and the list is not sorted.
-    private static func qaState() -> Codable {
+    private static func qaState(includeApps: Bool) -> Codable {
         let filters = WindowFilters.snapshot()
         let frontmostPid = Applications.frontmostPid
         let visibleSpaceIds = Spaces.visibleSpaces
@@ -308,9 +308,10 @@ class CliServer {
             windowControlsWid: windowControlsWid(),
             heldWids: Array(Windows.windowsHeldVisibleForTab),
             recentlyCreatedWids: Array(Windows.recentlyCreatedWindows),
-            apps: Applications.list.map {
+            // Looking up every running app name dominates the snapshot. Only the full request needs the roster.
+            apps: includeApps ? Applications.list.map {
                 QaApp(pid: $0.pid, name: $0.runningApplication.localizedName, bundleId: $0.bundleIdentifier, hidden: $0.isHidden)
-            },
+            } : nil,
             groups: groups,
             windows: windows,
             tiles: renderedTiles(),
@@ -409,6 +410,7 @@ class CliServer {
     }
 
     private struct QaState: Codable {
+        var supportsQaModel = true
         var at: TimeInterval
         var frontmostPid: pid_t?
         var frontmostApp: String?
@@ -440,7 +442,7 @@ class CliServer {
         var windowControlsWid: CGWindowID?
         var heldWids: [CGWindowID]
         var recentlyCreatedWids: [CGWindowID]
-        var apps: [QaApp]
+        var apps: [QaApp]?
         var groups: [QaGroup]
         var windows: [QaWindow]
         /// empty while the switcher is closed — there is nothing drawn to report

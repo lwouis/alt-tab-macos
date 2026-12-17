@@ -357,6 +357,12 @@ enum QaSurfaces {
         }
     }
 
+    /// NSAlert creates its own sheet. Disabling animation at close time misses the presentation.
+    static func prepareAlert(_ alert: NSAlert) {
+        guard currentId?.hasPrefix("alert.") == true, Preferences.qaPristine else { return }
+        QaSheetAnimation.disable(on: alert.window)
+    }
+
     /// Alerts are opened on the next turn of the main loop: some run a modal loop of their own. The launch-time
     /// ones are app-modal, and the harness finds their window among the ones that appeared. The others are sheets
     /// on the Settings section they belong to, or on Feedback. `closeAll` aborts any loop and ends the sheets, and

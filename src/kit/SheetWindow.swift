@@ -78,6 +78,9 @@ extension NSAlert {
     /// the alert is app-modal.
     func present(attachedTo window: NSWindow?, _ completion: @escaping (NSApplication.ModalResponse) -> Void) {
         guard let parent = Self.sheetParent(window) else { return completion(runModal()) }
+        #if DEBUG
+        QaSurfaces.prepareAlert(self)
+        #endif
         beginSheetModal(for: parent, completionHandler: completion)
     }
 
@@ -85,6 +88,9 @@ extension NSAlert {
     /// An aborted loop (`NSApp.abortModal`) answers `.abort`, which no caller treats as a button.
     func runAttached(to window: NSWindow?) -> NSApplication.ModalResponse {
         guard let parent = Self.sheetParent(window) else { return runModal() }
+        #if DEBUG
+        QaSurfaces.prepareAlert(self)
+        #endif
         beginSheetModal(for: parent) { [weak self] response in
             guard NSApp.modalWindow === self?.window else { return }
             NSApp.stopModal(withCode: response)
