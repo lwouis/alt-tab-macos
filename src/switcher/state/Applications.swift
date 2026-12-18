@@ -323,7 +323,7 @@ class Applications {
     /// eligibility or the meaning of a failure.
     private static func scheduleSurfaceAcquisitions(_ requests: [(raw: WsRawWindow, app: Application, situation: UInt64)],
                                                     inventory: Set<CGWindowID>) {
-        WindowSurfaceInventory.beginAcquisitions(requests.map { $0.raw.wid })
+        let acquisition = WindowSurfaceInventory.beginAcquisitions(requests.map { $0.raw.wid })
         for (pid, batch) in Dictionary(grouping: requests, by: { $0.raw.pid }) {
             guard let app = batch.first?.app else { continue }
             let rows = batch.map { $0.raw }
@@ -332,20 +332,37 @@ class Applications {
                 let matches = WindowElementAcquisition.elements(for: rows, pid: pid, inventory: checkTabs ? inventory : nil)
                 let elements = matches.requested
                 DispatchQueue.main.async {
+                    guard !app.isTerminated, !ScreenLockEvents.isScreenLocked else {
+                        for row in rows { WindowSurfaceInventory.finishAcquisition(row.wid, acquisition) }
+                        return
+                    }
+                    let current = batch.filter {
+                        WindowSurfaceInventory.acceptsLookup($0.raw.wid, pid: pid, batch: acquisition,
+                                                             found: elements[$0.raw.wid] != nil)
+                    }
+                    guard !current.isEmpty else { return }
                     if checkTabs {
                         app.publishedTabCandidates = matches.unlisted.filter {
                             Windows.byWindowId[$0.key] == nil && !widsConfirmedClosed.contains($0.key)
                         }
                     }
-                    for request in batch {
-                        guard elements[request.raw.wid] != nil else {
-                            // Recorded against the situation the batch was ISSUED at, not the one current
-                            // when its shared 250ms traversal finished.
-                            noteAcquisitionFailed(request.raw.wid, pid, request.situation)
-                            WindowSurfaceInventory.finishAcquisition(request.raw.wid)
+                    var requestedDescription = false
+                    for request in current {
+                        let wid = request.raw.wid
+                        guard !widsConfirmedClosed.contains(wid), Windows.byWindowId[wid]?.semanticSurface == nil else {
+                            WindowSurfaceInventory.finishAcquisition(wid, acquisition)
                             continue
                         }
-                        failedAcquisitions[request.raw.wid] = nil
+                        guard let element = elements[wid] else {
+                            // Recorded against the situation the batch was ISSUED at, not the one current
+                            // when its shared 250ms traversal finished.
+                            noteAcquisitionFailed(wid, pid, request.situation)
+                            WindowSurfaceInventory.finishAcquisition(wid, acquisition)
+                            continue
+                        }
+                        failedAcquisitions[wid] = nil
+                        requestedDescription = true
+                        addDiscoveredWindow(element, request.raw, request.app)
                     }
                     // The sweep skipped this app's icon placeholder while the batch was in flight, on the
                     // grounds that a surface being acquired is not a windowless app. When the batch resolves
@@ -356,13 +373,9 @@ class Applications {
                     // resolved element becomes a `Window` a few main-thread turns later, so testing the app
                     // for windows here instead would put a placeholder up in that gap.
                     // Not in the dark: an empty batch there is the locked screen answering, not the app.
-                    if elements.isEmpty && !ScreenLockEvents.isScreenLocked {
+                    if !requestedDescription && !ScreenLockEvents.isScreenLocked {
                         _ = app.addWindowlessWindowIfNeeded()
                     }
-                }
-                for request in batch {
-                    guard let element = elements[request.raw.wid] else { continue }
-                    addDiscoveredWindow(element, request.raw, request.app)
                 }
             }
         }
@@ -380,14 +393,19 @@ class Applications {
     /// made a cold-start adoption flood arrive as visible "on-screen" windows that the tab matcher was then
     /// forbidden to claim — a switcher full of ghost tiles that only the NEXT show's re-query healed (rec15).
     /// Forced Space-less, it arrives hidden like any unclaimed background tab, and the group converges below.
-    static func addDiscoveredWindow(_ element: AXUIElement, _ discoveredRaw: WsRawWindow, _ app: Application,
+    private static func addDiscoveredWindow(_ element: AXUIElement, _ discoveredRaw: WsRawWindow, _ app: Application,
                                     adoptedAsInactiveTab: Bool = false) {
         let wid = discoveredRaw.wid
-        guard app.pid != getpid() else { return }
+        guard app.pid != getpid(), !app.isTerminated, discoveredRaw.pid == app.pid else { return }
+        let description = WindowSurfaceInventory.beginDescription(wid)
         AXCallScheduler.shared.schedule(key: "wid-\(wid)-generic", context: app.debugId, pid: app.pid, scan: true) { [weak app] in
             // Enqueued after the successful model write below, or immediately when this attempt fails.
             // A retrying app must not retain the startup gate until its full retry budget expires.
-            defer { DispatchQueue.main.async { WindowSurfaceInventory.finishAcquisition(wid) } }
+            defer {
+                if let description {
+                    DispatchQueue.main.async { WindowSurfaceInventory.finishAcquisition(wid, description) }
+                }
+            }
             guard let app else { return }
             guard wid != 0 else { return }
             // The WS minimized tag is distinct from the ordered-out bit, which is also cleared for closing,
@@ -413,7 +431,11 @@ class Applications {
             let spaceMembership: SpaceMembershipObservation = adoptedAsInactiveTab ? .known([])
                 : CGSCallScheduler.windowSpaces(wid).map { .known($0) } ?? .unavailable
             DispatchQueue.main.async { [weak app] in
-                guard let app else { return }
+                guard let app, !app.isTerminated, raw.pid == app.pid else { return }
+                // Inactive tabs can legitimately be missing from the all-Spaces inventory.
+                if description != nil && !adoptedAsInactiveTab {
+                    guard WindowSurfaceInventory.raw(wid)?.pid == app.pid, !widsConfirmedClosed.contains(wid) else { return }
+                }
                 // discovery always reads tabs, so it teaches `TabReadPolicy` as much as the
                 // review pass does — and it is what settles a brand-new app's capability on its first window
                 if case .group = tabObservation {
@@ -916,8 +938,11 @@ class Applications {
         AXCallScheduler.shared.schedule(key: "wid-\(raw.wid)-acquire", context: app.debugId, pid: raw.pid, scan: true) {
             guard let element = WindowElementAcquisition.element(for: raw.wid, pid: raw.pid,
                 route: .currentSpaceViaApplicationWindows) else { return DispatchQueue.main.async { retryAcquisition(raw.wid) } }
-            DispatchQueue.main.async { acquisitionRetries[raw.wid] = nil }
-            addDiscoveredWindow(element, raw, app)
+            DispatchQueue.main.async {
+                guard WindowSurfaceInventory.raw(raw.wid)?.pid == raw.pid else { return }
+                acquisitionRetries[raw.wid] = nil
+                addDiscoveredWindow(element, raw, app)
+            }
         }
     }
 
@@ -1020,17 +1045,16 @@ class Applications {
                 return true
             }
             let elapsed = timer.elapsedMilliseconds
-            // Acquiring attributes and reading the tab bar compete with ongoing probes in Finder.
-            if !batchMatches {
-                for (element, raw) in matches { addDiscoveredWindow(element, raw, app, adoptedAsInactiveTab: true) }
-            }
             if result.adopted == 0 {
                 Logger.debug { "inactive-tab scan for #\(requesterWid) found nothing in ids \(start)..<\(result.nextId) in \(Int(elapsed))ms" }
             }
+            // Acquiring attributes and reading the tab bar compete with ongoing probes in Finder.
+            let immediate = batchMatches ? [] : matches
             let staged = batchMatches ? matches : []
             let consumed = published.isEmpty ? [] : matches.map { $0.1.wid }
             DispatchQueue.main.async { [weak app] in
                 guard let app else { return }
+                for (element, raw) in immediate { addDiscoveredWindow(element, raw, app, adoptedAsInactiveTab: true) }
                 app.inactiveTabScans.spent(elapsed)
                 for wid in consumed where app.publishedTabCandidates[wid] == published[wid] {
                     app.publishedTabCandidates[wid] = nil
@@ -1250,9 +1274,7 @@ class Applications {
             WindowSurfaceInventory.remove(pid: pid)
             AxObserverRegistry.shared.processExited(pid, generation: AttentionEngine.generation(of: pid))
             AttentionEngine.processExited(pid)
-            AXCallScheduler.shared.removeEntry(key: "pid-\(pid)")
-            AXCallScheduler.shared.removeEntries(withPrefix: "pid-\(pid)-")
-            AXCallScheduler.shared.removeUnresponsivePid(pid)
+            AXCallScheduler.shared.processExited(pid)
             appSawTabGroup[pid] = nil
             Windows.forgetAppWindowSetVersion(pid)
             refusedByDiscovery[pid] = nil

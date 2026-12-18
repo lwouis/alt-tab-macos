@@ -97,18 +97,51 @@ enum WindowSurfaceInventory {
     /// `others` waves every candidate through). After the first `replace` it is a SUPERSET of the on-screen
     /// list: every app-level surface on every Space, not just the current one.
     private(set) static var hasFullSnapshot = false
-    private static var pendingAcquisitions = Set<CGWindowID>()
+
+    final class Acquisition {
+        fileprivate let describing: Bool
+        fileprivate init(describing: Bool) { self.describing = describing }
+    }
+    private static var pendingAcquisitions = [CGWindowID: Acquisition]()
 
     /// A first window arriving does not mean the other windows in the same inventory are ready.
     /// Keep the launch grace until the requested descriptions land or fail, not until the list is nonempty.
     static var isDiscoveryPending: Bool { !hasFullSnapshot || !pendingAcquisitions.isEmpty }
 
-    static func beginAcquisitions(_ wids: [CGWindowID]) {
-        pendingAcquisitions.formUnion(wids)
+    // Only the latest complete inventory owns the launch gate. The scheduler may replace
+    // an entire queued batch, including a window no longer eligible in the next inventory.
+    static func beginAcquisitions(_ wids: [CGWindowID]) -> Acquisition {
+        let batch = Acquisition(describing: false)
+        pendingAcquisitions.removeAll(keepingCapacity: true)
+        for wid in wids { pendingAcquisitions[wid] = batch }
+        return batch
     }
 
-    static func finishAcquisition(_ wid: CGWindowID) {
-        pendingAcquisitions.remove(wid)
+    static func isCurrent(_ wid: CGWindowID, _ request: Acquisition) -> Bool {
+        pendingAcquisitions[wid] === request
+    }
+
+    // A slow app may always be one inventory behind. Accept a useful answer while the
+    // same window is still wanted, but never let an earlier miss spend a newer attempt.
+    static func acceptsLookup(_ wid: CGWindowID, pid: pid_t, batch: Acquisition, found: Bool) -> Bool {
+        guard byWindowId[wid]?.pid == pid, let current = pendingAcquisitions[wid] else { return false }
+        return !current.describing && (current === batch || found)
+    }
+
+    // A description can also arrive from a window event while a batch is still looking up the ID.
+    static func beginDescription(_ wid: CGWindowID) -> Acquisition? {
+        guard pendingAcquisitions[wid] != nil else { return nil }
+        let description = Acquisition(describing: true)
+        pendingAcquisitions[wid] = description
+        return description
+    }
+
+    static func finishAcquisition(_ wid: CGWindowID, _ request: Acquisition) {
+        if isCurrent(wid, request) { cancelAcquisition(wid) }
+    }
+
+    static func cancelAcquisition(_ wid: CGWindowID) {
+        pendingAcquisitions[wid] = nil
     }
 
     /// Stamp a full snapshot when it is issued, before its WindowServer call leaves main. A targeted upsert
@@ -128,6 +161,7 @@ enum WindowSurfaceInventory {
         let answer = Dictionary(uniqueKeysWithValues: rows.map { ($0.wid, $0) })
         for (wid, row) in answer where (lastMutation[wid] ?? 0) <= issuedAt
             && (lastProcessRemoval[row.pid] ?? 0) <= issuedAt {
+            if let previous = byWindowId[wid], previous.pid != row.pid { cancelAcquisition(wid) }
             byWindowId[wid] = row
             lastMutation[wid] = issuedAt
         }
@@ -135,7 +169,7 @@ enum WindowSurfaceInventory {
             byWindowId.removeValue(forKey: wid)
             lastMutation[wid] = issuedAt
         }
-        pendingAcquisitions.formIntersection(byWindowId.keys)
+        for wid in pendingAcquisitions.keys where byWindowId[wid] == nil { cancelAcquisition(wid) }
         hasFullSnapshot = true
     }
 
@@ -149,6 +183,7 @@ enum WindowSurfaceInventory {
     static func upsert(_ rows: [WsRawWindow]) {
         mutationSequence += 1
         for row in rows {
+            if let previous = byWindowId[row.wid], previous.pid != row.pid { cancelAcquisition(row.wid) }
             byWindowId[row.wid] = row
             lastMutation[row.wid] = mutationSequence
         }
@@ -159,7 +194,7 @@ enum WindowSurfaceInventory {
         lastProcessRemoval[pid] = mutationSequence
         for wid in byWindowId.values.filter({ $0.pid == pid }).map({ $0.wid }) {
             byWindowId.removeValue(forKey: wid)
-            pendingAcquisitions.remove(wid)
+            cancelAcquisition(wid)
             lastMutation[wid] = mutationSequence
         }
     }
@@ -167,7 +202,7 @@ enum WindowSurfaceInventory {
     static func remove(_ wid: CGWindowID) {
         mutationSequence += 1
         byWindowId.removeValue(forKey: wid)
-        pendingAcquisitions.remove(wid)
+        cancelAcquisition(wid)
         lastMutation[wid] = mutationSequence
     }
 

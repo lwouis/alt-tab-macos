@@ -860,6 +860,7 @@ class Windows {
         for w in windows {
             bumpAppWindowSetVersion(w.application.pid)
             if let wid = w.cgWindowId {
+                WindowSurfaceInventory.cancelAcquisition(wid)
                 AXCallScheduler.shared.removeEntries(withPrefix: "wid-\(wid)-")
                 Applications.titleThrottler.removeEntry(withKey: "\(wid)-title")
                 // likewise both capture resolutions: the full-res Preview fetch keys on `preview-`

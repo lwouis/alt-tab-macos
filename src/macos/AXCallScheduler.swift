@@ -50,6 +50,7 @@ class AXCallScheduler {
 
     private struct KeyState {
         let generation: UInt64
+        var pid: pid_t?
         var phase: Phase = .executing
         var retryCount = 0
         var pendingBlock: Call?
@@ -87,7 +88,7 @@ class AXCallScheduler {
         lock.lock()
         guard var state = keyStates[key] else {
             nextGeneration += 1
-            let state = KeyState(generation: nextGeneration)
+            let state = KeyState(generation: nextGeneration, pid: pid)
             keyStates[key] = state
             lock.unlock()
             submitToQueue(key: key, generation: state.generation, pid: pid, scan: scan, file: file, function: function, line: line, context: context, block: call)
@@ -110,12 +111,6 @@ class AXCallScheduler {
         return keyStates.values.filter { $0.phase == .executing }.count
     }
 
-    func removeEntry(key: String) {
-        lock.lock()
-        keyStates[key] = nil
-        lock.unlock()
-    }
-
     func removeEntries(withPrefix prefix: String) {
         lock.lock()
         for key in keyStates.keys where key.hasPrefix(prefix) {
@@ -124,11 +119,16 @@ class AXCallScheduler {
         lock.unlock()
     }
 
-    func removeUnresponsivePid(_ pid: pid_t) {
+    func processExited(_ pid: pid_t) {
         lock.lock()
+        // A parked read for a window we have not discovered yet has no Window to cancel it.
+        // Dropping its submission alone leaves the key permanently busy.
+        for (key, state) in keyStates where state.pid == pid {
+            keyStates[key] = nil
+        }
         unresponsivePids.remove(pid)
-        inFlightByPid[pid] = nil
         waitingByPid[pid] = nil
+        // Submitted calls still own their slots until releaseSlot, even if the PID is reused.
         lock.unlock()
     }
 
@@ -271,6 +271,7 @@ class AXCallScheduler {
             return
         }
         let pid = state.pendingPid
+        state.pid = pid
         let context = state.pendingContext ?? ""
         let scan = state.pendingScan
         state.pendingBlock = nil
