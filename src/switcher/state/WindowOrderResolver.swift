@@ -10,8 +10,6 @@ import Foundation
 /// keep because `OrderWindow`s are precomputed once per window and read repeatedly during sort.
 /// The other config knobs are plain labeled params with defaults.
 
-enum OrderSortType: Equatable { case recentlyFocused, recentlyCreated, alphabetical, space }
-
 /// A window's data + its app's data + its (query-dependent) search rank, for ordering.
 struct OrderWindow: Equatable {
     let state: WindowState
@@ -56,7 +54,7 @@ enum WindowOrderResolver {
                                 windowlessAtEnd: Bool = false,   // showWindowlessApps == .showAtTheEnd
                                 hiddenAtEnd: Bool = false,       // showHiddenWindows == .showAtTheEnd
                                 minimizedAtEnd: Bool = false,    // showMinimizedWindows == .showAtTheEnd
-                                sortType: OrderSortType = .recentlyFocused) -> Bool {
+                                sortType: WindowOrderPreference = .recentlyFocused) -> Bool {
         if searchActive {
             if a.searchMatches != b.searchMatches { return a.searchMatches }
             if a.searchRelevance != b.searchRelevance { return a.searchRelevance > b.searchRelevance }

@@ -1,67 +1,51 @@
 import Foundation
 
-/// Decides whether a single window is shown to the user in the switcher, given the per-shortcut
-/// filter preferences and the surrounding context. Pure kernel: takes the window's `WindowState`,
-/// the app's `ApplicationState`, the dropdown booleans (defaulted to `false` so tests only spell out
-/// what they exercise), the runtime context (frontmost pid, visible spaces, exceptions), and a
-/// **lazy** `isOnPreferredScreen` — the one fact that's irreducibly OS-coupled (`Window.isOnScreen`
-/// touches `Spaces.screenSpacesMap` + multi-screen quartz math) — and a **lazy** `isUnderCursor` (the
-/// window's frame against the cursor, which `WindowState` doesn't carry). Everything else is a pure
-/// expression over the inputs, evaluated inline so `&&` short-circuits exactly like the original.
-enum WindowFilterResolver {
-    /// True iff the window passes every active filter. Mirrors the original predicate term-for-term;
-    /// `isOnPreferredScreen` is an `@autoclosure` so the (relatively expensive) OS call only fires
-    /// when the short-circuit reaches it — phantom / hidden / windowless windows never trigger it.
-    static func shouldShow(_ s: WindowState, _ app: ApplicationState,
-                           onlyFrontmostApp: Bool = false,       // appsToShow == .active
-                           excludeFrontmostApp: Bool = false,    // appsToShow == .nonActive
-                           onlyUnderCursor: Bool = false,        // appsToShow == .underCursor
-                           onlyAppUnderCursor: Bool = false,     // appsToShow == .appUnderCursor
-                           hideHidden: Bool = false,             // showHiddenWindows == .hide
-                           hideWindowless: Bool = false,         // showWindowlessApps == .hide
-                           hideFullscreen: Bool = false,         // showFullscreenWindows == .hide
-                           hideMinimized: Bool = false,          // showMinimizedWindows == .hide
-                           onlyVisibleSpaces: Bool = false,      // spacesToShow == .visible
-                           onlyNonVisibleSpaces: Bool = false,   // spacesToShow == .nonVisible
-                           onlyPreferredScreen: Bool = false,    // screensToShow == .showingAltTab
-                           separateTabs: Bool = false,           // groupTabs == .separateWindows
-                           frontmostPid: pid_t? = nil,
-                           pidUnderCursor: pid_t? = nil,         // nil: nothing is under the cursor
-                           visibleSpaceIds: [UInt64] = [],       // CGSSpaceID === UInt64
-                           exceptions: [ExceptionEntry] = [],
-                           isOnPreferredScreen: @autoclosure () -> Bool,
-                           isUnderCursor: @autoclosure () -> Bool = false) -> Bool {
-        !s.isPhantom &&
-            // Pointing at an app is as explicit as focusing it, so it also overrides the Exceptions list (#5810).
-            !ExceptionMatcher.hidesWindow(s, app, exceptions: exceptions,
-                activeAppOverride: (onlyFrontmostApp && frontmostPid == app.pid) || (onlyAppUnderCursor && pidUnderCursor == app.pid)) &&
-            !(onlyFrontmostApp && !(frontmostPid == app.pid)) &&
-            !(onlyAppUnderCursor && !(pidUnderCursor == app.pid)) &&
-            !(excludeFrontmostApp && frontmostPid == app.pid) &&
-            !(hideHidden && app.isHidden) &&
-            ((!hideWindowless && !onlyUnderCursor && s.isWindowlessApp) ||
-                !s.isWindowlessApp &&
-                !(hideFullscreen && s.isFullscreen) &&
-                !(hideMinimized && s.isMinimized) &&
-                // A held tab (kept visible through the new-tab discovery gap) just backgrounded on the
-                // CURRENT visible Space, so it is Space-less yet belongs on-screen. `isPhantom` already
-                // exempts it, but these Space/screen gates are SEPARATE and would still hide it — the exact
-                // vanish that defeated the hold on the FIRST tab of a window, where no group exists yet to
-                // borrow it a Space (live capture 2026-07-24: `(h)…sp[]` dumped with a `-` prefix). Treat
-                // it as "on the visible Space and preferred screen": shows under `.visible`, hidden under
-                // `.nonVisible`, and never dropped by the preferred-screen gate. See `isSpacelessHold`.
-                !(onlyVisibleSpaces && !isSpacelessHold(s) && !inAnyVisibleSpace(s, visibleSpaceIds)) &&
-                !(onlyNonVisibleSpaces && (isSpacelessHold(s) || inAnyVisibleSpace(s, visibleSpaceIds))) &&
-                !(onlyPreferredScreen && !isSpacelessHold(s) && !isOnPreferredScreen()) &&
-                (separateTabs || !s.isTabbed) &&
-                !(onlyUnderCursor && (!canBeUnderCursor(s, app, visibleSpaceIds) || !isUnderCursor())))
+/// One snapshot per refresh. Geometry stays lazy so rejected windows need no screen or cursor lookup.
+struct WindowFilterResolver {
+    var appsToShow = AppsToShowPreference.all
+    var showHiddenWindows = ShowHowPreference.show
+    var showWindowlessApps = ShowHowPreference.show
+    var showFullscreenWindows = ShowHowPreference.show
+    var showMinimizedWindows = ShowHowPreference.show
+    var spacesToShow = SpacesToShowPreference.all
+    var screensToShow = ScreensToShowPreference.all
+    var groupTabs = GroupTabsPreference.singleWindow
+    var frontmostPid: pid_t?
+    var cursor: CGPoint?
+    var pidUnderCursor: pid_t?
+    var visibleSpaceIds = [UInt64]()
+    var exceptions = [ExceptionEntry]()
+
+    func shouldShow(_ s: WindowState, _ app: ApplicationState,
+                    isOnPreferredScreen: @autoclosure () -> Bool,
+                    isUnderCursor: @autoclosure () -> Bool = false) -> Bool {
+        guard !s.isPhantom, includesApp(app.pid) else { return false }
+        // Explicitly targeting an app overrides blanket exceptions, but not title rules (#5810).
+        let explicitApp = appsToShow == .active || appsToShow == .appUnderCursor
+        guard !ExceptionMatcher.hidesWindow(s, app, exceptions: exceptions, activeAppOverride: explicitApp),
+              showHiddenWindows != .hide || !app.isHidden else { return false }
+        if s.isWindowlessApp { return showWindowlessApps != .hide && appsToShow != .underCursor }
+        guard showFullscreenWindows != .hide || !s.isFullscreen,
+              showMinimizedWindows != .hide || !s.isMinimized else { return false }
+        // During a tab swap the old tab can briefly lack a Space. A fullscreen transition can also
+        // hold a window, but its actual Space and screen take precedence as soon as it joins (#6087).
+        let held = s.isHeldVisibleForTab && s.spaceIds.isEmpty
+        lazy var visible = held || visibleSpaceIds.contains { s.spaceIds.contains($0) }
+        guard spacesToShow != .visible || visible,
+              spacesToShow != .nonVisible || !visible,
+              screensToShow != .showingAltTab || held || isOnPreferredScreen(),
+              groupTabs == .separateWindows || !s.isTabbed else { return false }
+        guard appsToShow == .underCursor else { return true }
+        return !s.isMinimized && !app.isHidden && visible && isUnderCursor()
     }
 
-    /// Whether the window's frame is drawn on screen, so it can be what the user points at. A minimized
-    /// window, a hidden app's window, or a window on another Space still has a stored frame that may contain
-    /// the cursor, but nothing is drawn there. A windowless placeholder has no frame at all.
-    private static func canBeUnderCursor(_ s: WindowState, _ app: ApplicationState, _ visibleSpaceIds: [UInt64]) -> Bool {
-        !s.isPhantom && !s.isWindowlessApp && !s.isMinimized && !app.isHidden && isOnVisibleSpace(s, visibleSpaceIds)
+    private func includesApp(_ pid: pid_t) -> Bool {
+        switch appsToShow {
+        case .active: return frontmostPid == pid
+        case .nonActive: return frontmostPid != pid
+        case .appUnderCursor: return pidUnderCursor == pid
+        case .all, .underCursor: return true
+        }
     }
 
     /// The app owning the frontmost window drawn at `point`, given the WindowServer's on-screen windows front
@@ -69,23 +53,6 @@ enum WindowFilterResolver {
     /// overlays all sit above it, and a fully transparent window draws nothing the user could point at.
     static func pidUnderCursor(_ point: CGPoint, _ frontToBack: [OnScreenWindow]) -> pid_t? {
         frontToBack.first { $0.layer == 0 && $0.alpha > 0 && $0.bounds.contains(point) }?.pid
-    }
-
-    /// A Space-less held tab counts as on the visible Space (see the Space gates above).
-    private static func isOnVisibleSpace(_ s: WindowState, _ visibleSpaceIds: [UInt64]) -> Bool {
-        isSpacelessHold(s) || inAnyVisibleSpace(s, visibleSpaceIds)
-    }
-
-    /// The hold stands in for a Space only while the window has none. A window entering fullscreen can be
-    /// held too (it leaves its Space before joining the new one, while the transition creates windows), and
-    /// that hold can run to its 20s cap; it holds a real Space by then, on whichever screen it went
-    /// fullscreen, so the gates must judge it by that Space (#6087).
-    private static func isSpacelessHold(_ s: WindowState) -> Bool {
-        s.isHeldVisibleForTab && s.spaceIds.isEmpty
-    }
-
-    private static func inAnyVisibleSpace(_ s: WindowState, _ visibleSpaceIds: [UInt64]) -> Bool {
-        visibleSpaceIds.contains { visibleSpace in s.spaceIds.contains { $0 == visibleSpace } }
     }
 }
 

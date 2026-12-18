@@ -340,15 +340,6 @@ extension NSWindow {
     }
 }
 
-extension CaseIterable where Self: Equatable {
-    var index: Int {
-        return Self.allCases.distance(from: Self.allCases.startIndex, to: Self.allCases.firstIndex(of: self)!)
-    }
-    var indexAsString: String {
-        return String(describing: self.index)
-    }
-}
-
 class ModifierFlags {
     static var current: NSEvent.ModifierFlags {
         return NSEvent.modifierFlags

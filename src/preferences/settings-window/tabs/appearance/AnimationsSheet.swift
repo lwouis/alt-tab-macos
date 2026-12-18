@@ -11,12 +11,10 @@ class AnimationsSheet: SheetWindow {
 
     override func makeContentView() -> NSView {
         let table = TableGroupView(title: Self.title, width: SheetWindow.width)
-        let slider = LabelAndControl.makeLabelWithSlider("", "windowDisplayDelay", 0, 900, 19, true, "ms", width: 180)
-        let rule = slider[1]
-        let indicator = slider[2] as! NSTextField
+        let (slider, indicator) = LabelAndControl.makeSlider("windowDisplayDelay", 0, 900, ticks: 19, unit: "ms", width: 180)
         indicator.alignment = .right
         indicator.fit(56, indicator.fittingSize.height)
-        table.addRow(leftText: Self.labelDelay, rightViews: [rule, indicator])
+        table.addRow(leftText: Self.labelDelay, rightViews: [slider, indicator])
         table.addRow(leftText: Self.labelFadeOut, rightViews: LabelAndControl.makeSwitch("fadeOutAnimation"))
         table.addRow(leftText: Self.labelFadeIn, rightViews: LabelAndControl.makeSwitch("previewFadeInAnimation"))
         return table

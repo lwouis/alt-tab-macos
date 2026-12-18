@@ -141,11 +141,7 @@ enum ShortcutStylePreference: CaseIterable, SfSymbolMacroPreference {
     }
 }
 
-enum ShowHowPreference: CaseIterable, MacroPreference {
-    case show
-    case hide
-    case showAtTheEnd
-
+extension ShowHowPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .show: return NSLocalizedString("Show", comment: "")
@@ -155,12 +151,7 @@ enum ShowHowPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum WindowOrderPreference: CaseIterable, MacroPreference {
-    case recentlyFocused
-    case recentlyCreated
-    case alphabetical
-    case space
-
+extension WindowOrderPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .recentlyFocused: return NSLocalizedString("Recently Focused First", comment: "")
@@ -171,13 +162,7 @@ enum WindowOrderPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum AppsToShowPreference: CaseIterable, MacroPreference {
-    case all
-    case active
-    case nonActive
-    case underCursor
-    case appUnderCursor
-
+extension AppsToShowPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .all: return NSLocalizedString("All apps", comment: "")
@@ -189,11 +174,7 @@ enum AppsToShowPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum SpacesToShowPreference: CaseIterable, MacroPreference {
-    case all
-    case visible
-    case nonVisible
-
+extension SpacesToShowPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .all: return NSLocalizedString("All Spaces", comment: "")
@@ -203,10 +184,7 @@ enum SpacesToShowPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum ScreensToShowPreference: CaseIterable, MacroPreference {
-    case all
-    case showingAltTab
-
+extension ScreensToShowPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .all: return NSLocalizedString("All screens", comment: "")
@@ -243,10 +221,7 @@ enum TitleTruncationPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum GroupAppsPreference: CaseIterable, MacroPreference {
-    case mainWindow
-    case allWindows
-
+extension GroupAppsPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .mainWindow: return NSLocalizedString("Show one window per app", comment: "")
@@ -255,14 +230,7 @@ enum GroupAppsPreference: CaseIterable, MacroPreference {
     }
 }
 
-/// Mirrors `showTabsAsWindows` as a 2-case enum so the per-shortcut UI renders a dropdown rather
-/// than a switch. Persistence is by index (`"0"` / `"1"`), so `singleWindow` MUST stay at index 0
-/// and `separateWindows` at index 1 — the migration that converts the old `"true"`/`"false"` Bool
-/// strings relies on that mapping (true → separateWindows = "1", false → singleWindow = "0").
-enum GroupTabsPreference: CaseIterable, MacroPreference {
-    case singleWindow
-    case separateWindows
-
+extension GroupTabsPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .singleWindow: return NSLocalizedString("Show single window for all tabs", comment: "")

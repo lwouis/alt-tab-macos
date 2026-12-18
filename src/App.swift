@@ -498,7 +498,7 @@ class App: AppCenterApplication {
     }
 
     private static func showAfterActivation(_ session: SwitcherSession, delayed: Bool) {
-        guard let deadline = WindowServerEvents.displayDeadline(Preferences.appsToShow[session.shortcutIndex]) else {
+        guard let deadline = WindowServerEvents.displayDeadline(Preferences.appsToShow(session.shortcutIndex)) else {
             buildUiAndShowPanel(delayed)
             return
         }

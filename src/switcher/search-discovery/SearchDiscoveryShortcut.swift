@@ -2,11 +2,10 @@ import Cocoa
 import ShortcutRecorder
 
 enum SearchDiscoveryShortcut {
-    static func combinedLabel(hold: Shortcut?, next: Shortcut?) -> String? {
-        guard let next, next.keyCode != .none else { return nil }
-        return label(Shortcut(code: next.keyCode,
-            modifierFlags: next.modifierFlags.union(hold?.modifierFlags ?? []),
-            characters: nil, charactersIgnoringModifiers: nil))
+    static func keyToPress(_ next: Shortcut) -> Shortcut? {
+        guard next.keyCode != .none else { return nil }
+        let key = Shortcut(code: next.keyCode, modifierFlags: [], characters: nil, charactersIgnoringModifiers: nil)
+        return label(key) == nil ? nil : key
     }
 
     static func label(_ shortcut: Shortcut) -> String? {

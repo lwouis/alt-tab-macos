@@ -258,7 +258,7 @@ final class SearchDiscoveryHint {
     }
 
     private func extraShortcutCandidate() -> ExtraShortcutHint? {
-        guard SwitcherSession.activeShortcutIndex == 0, Preferences.appsToShow[0] == .all,
+        guard SwitcherSession.activeShortcutIndex == 0, Preferences.appsToShow(0) == .all,
               let pid = Applications.frontmostPid,
               let app = Applications.list.first(where: { $0.pid == pid }), let name = app.localizedName,
               let hold = ControlsTab.shortcuts["holdShortcut"]?.shortcut,
@@ -278,7 +278,7 @@ final class SearchDiscoveryHint {
             "showTabsAsWindows",
         ]
         for index in 1 ..< Preferences.shortcutCount {
-            guard Preferences.appsToShow[index] == .active, Preferences.groupApps(index) == .allWindows,
+            guard Preferences.appsToShow(index) == .active, Preferences.groupApps(index) == .allWindows,
                   matchingFilters.allSatisfy({
                       UserDefaults.standard.string(forKey: $0) == UserDefaults.standard.string(
                           forKey: Preferences.indexToName(
@@ -295,14 +295,8 @@ final class SearchDiscoveryHint {
                       "nextWindowShortcut",
                       index
                   )]?.shortcut,
-                  next.keyCode != .none,
                   next.carbonModifierFlags.cleaned() == hold.carbonModifierFlags.cleaned(),
-                  let _ = SearchDiscoveryShortcut.label(Shortcut(
-                      code: next.keyCode,
-                      modifierFlags: [],
-                      characters: nil,
-                      charactersIgnoringModifiers: nil
-                  )) else { continue }
+                  let key = SearchDiscoveryShortcut.keyToPress(next) else { continue }
             let conflicts = ControlsTab.shortcuts.contains { id, entry in
                 id != Preferences.indexToName("nextWindowShortcut", index) && !id.hasPrefix("holdShortcut")
                     && (entry.scope == .local || id.hasPrefix("nextWindowShortcut"))
@@ -317,8 +311,7 @@ final class SearchDiscoveryHint {
                 name
             )
             return ExtraShortcutHint(
-                shortcut: Shortcut(code: next.keyCode, modifierFlags: [], characters: nil,
-                                   charactersIgnoringModifiers: nil),
+                shortcut: key,
                 title: title,
                 instruction: NSLocalizedString("Keep holding %@ then press %@", comment: ""),
                 holdLabel: holdLabel,

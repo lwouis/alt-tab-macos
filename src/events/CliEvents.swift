@@ -233,9 +233,7 @@ class CliServer {
     /// parsing debug logs or screenshotting tiles. Mutates nothing — `shown` is computed into a local, not
     /// written to `Window.shouldShowTheUser`, and the list is not sorted.
     private static func qaState(includeApps: Bool) -> Codable {
-        let filters = WindowFilters.snapshot()
-        let frontmostPid = Applications.frontmostPid
-        let visibleSpaceIds = Spaces.visibleSpaces
+        let filters = WindowFilterResolver.snapshot()
         let windows = Windows.list.enumerated().map { (i, w) -> QaWindow in
             let wid = w.cgWindowId
             let shown = Windows.shouldShowTheUser(w, filters)
@@ -262,7 +260,7 @@ class CliServer {
                 minimized: w.isMinimized,
                 appHidden: w.isHidden,
                 windowless: w.isWindowlessApp,
-                focused: w.application.pid == frontmostPid && w.application.focusedWindow === w,
+                focused: w.application.pid == filters.frontmostPid && w.application.focusedWindow === w,
                 isMainWindow: w.state.isMainWindow,
                 spaceIds: w.spaceIds,
                 spaceIndexes: w.spaceIndexes,
@@ -289,12 +287,12 @@ class CliServer {
         #endif
         return QaState(
             at: Date().timeIntervalSince1970,
-            frontmostPid: frontmostPid,
+            frontmostPid: filters.frontmostPid,
             frontmostApp: NSWorkspace.shared.frontmostApplication?.localizedName,
             pidUnderCursor: filters.pidUnderCursor,
             currentSpaceId: Spaces.currentSpaceId,
             currentSpaceIndex: Spaces.currentSpaceIndex,
-            visibleSpaceIds: visibleSpaceIds,
+            visibleSpaceIds: filters.visibleSpaceIds,
             allSpaces: Spaces.idsAndIndexes.map { QaSpace(id: $0.0, index: $0.1) },
             screens: qaScreens(),
             missionControl: MissionControl.state().rawValue,

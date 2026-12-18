@@ -1,11 +1,6 @@
 import Cocoa
 import ShortcutRecorder
 
-enum LabelPosition {
-    case leftWithSeparator
-    case right
-}
-
 typealias EventClosure = (NSEvent, NSView) -> Void
 
 class MouseHoverView: NSView {
@@ -104,22 +99,6 @@ class LabelAndControl: NSObject {
             $0.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
         return view
-    }
-
-    static func makeLabelWithRecorder(_ labelText: String, _ rawName: String, _ shortcut: Shortcut?, _ clearable: Bool = true, labelPosition: LabelPosition = .leftWithSeparator) -> [NSView] {
-        let input = CustomRecorderControl(shortcut, clearable, rawName)
-        let views = makeLabelWithProvidedControl(labelText, rawName, input, labelPosition: labelPosition, extraAction: { _ in ControlsTab.shortcutChangedCallback(input) })
-        ControlsTab.shortcutChangedCallback(input)
-        ControlsTab.shortcutControls[rawName] = (input, labelText)
-        return views
-    }
-
-    static func makeLabelWithCheckbox(_ labelText: String, _ rawName: String, extraAction: ActionClosure? = nil, labelPosition: LabelPosition = .leftWithSeparator) -> [NSView] {
-        let checkbox = NSButton(checkboxWithTitle: labelPosition == .right ? labelText : " ", target: nil, action: nil)
-        checkbox.translatesAutoresizingMaskIntoConstraints = false
-        checkbox.state = CachedUserDefaults.bool(rawName) ? .on : .off
-        let views = makeLabelWithProvidedControl(labelText, rawName, checkbox, labelPosition: labelPosition, extraAction: extraAction)
-        return views
     }
 
     static func makeSwitch(_ rawName: String, extraAction: ActionClosure? = nil) -> Switch {
@@ -262,45 +241,23 @@ class LabelAndControl: NSObject {
         return (label as NSString).size(withAttributes: [.font: control.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)]).width
     }
 
-    static func makeLabelWithSlider(_ labelText: String, _ rawName: String, _ minValue: Double, _ maxValue: Double,
-                                    _ numberOfTickMarks: Int = 0, _ allowsTickMarkValuesOnly: Bool = false,
-                                    _ unitText: String = "", width: CGFloat = 200, extraAction: ActionClosure? = nil) -> [NSView] {
+    static func makeSlider(_ rawName: String, _ minValue: Double, _ maxValue: Double, ticks: Int,
+                           unit: String, width: CGFloat) -> (NSSlider, NSTextField) {
         let value = CachedUserDefaults.int(rawName)
         let formatter = MeasurementFormatter()
         formatter.numberFormatter = NumberFormatter()
-        let suffixText = formatter.string(from: Measurement(value: Double(value), unit: Unit(symbol: unitText)))
+        let suffixText = formatter.string(from: Measurement(value: Double(value), unit: Unit(symbol: unit)))
         let slider = NSSlider()
         slider.minValue = minValue
         slider.maxValue = maxValue
         slider.stringValue = String(value)
         slider.isContinuous = true
-        if numberOfTickMarks > 0 {
-            slider.numberOfTickMarks = numberOfTickMarks
-        }
-        slider.allowsTickMarkValuesOnly = allowsTickMarkValuesOnly
+        slider.numberOfTickMarks = ticks
+        slider.allowsTickMarkValuesOnly = true
         slider.translatesAutoresizingMaskIntoConstraints = false
         slider.addOrUpdateConstraint(slider.widthAnchor, width)
-        return makeLabelWithProvidedControl(labelText, rawName, slider, suffixText, extraAction: extraAction)
-    }
-
-    static func makeLabelWithProvidedControl(_ labelText: String, _ rawName: String, _ control: NSControl,
-                                             _ suffixText: String? = nil, labelPosition: LabelPosition = .leftWithSeparator,
-                                             extraAction: ActionClosure? = nil) -> [NSView] {
-        _ = setupControl(control, rawName, extraAction: extraAction)
-        if labelPosition == .right && control is NSButton {
-            return [control]
-        }
-        let label = makeLabel(labelText)
-        if labelPosition == .right {
-            if let suffixText {
-                return [control, label, makeSuffix(rawName, suffixText)]
-            }
-            return [control, label]
-        }
-        if let suffixText {
-            return [label, control, makeSuffix(rawName, suffixText)]
-        }
-        return [label, control]
+        _ = setupControl(slider, rawName)
+        return (slider, makeSuffix(rawName, suffixText))
     }
 
     static func setupControl(_ control: NSControl, _ rawName: String, _ controlId: String? = nil, extraAction: ActionClosure? = nil) -> NSControl {

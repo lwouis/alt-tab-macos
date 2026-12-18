@@ -100,10 +100,7 @@ class Windows {
         if WindowServerEvents.inSpaceTransition {
             Spaces.refresh()
         }
-        // Per-shortcut prefs and `exceptions` don't change for the duration of one show, but each
-        // computed-property access rebuilds the underlying array via N×`CachedUserDefaults.macroPref`
-        // calls. Snapshot them once and pass into the per-window helper.
-        let filters = WindowFilters.snapshot()
+        let filters = WindowFilterResolver.snapshot()
         // Tab grouping (incl. fullscreen siblings) and active→inactive state mirroring are reconciled
         // reactively on WindowServer events (TabGroup.reconcile), so the model is already grouped here —
         // doing it in this synchronous show path would reorder tiles mid-render (UI jump).
@@ -150,29 +147,9 @@ class Windows {
         return WindowFilterResolver.pidUnderCursor(point, windows)
     }
 
-    static func shouldShowTheUser(_ window: Window, _ f: WindowFilters) -> Bool {
+    static func shouldShowTheUser(_ window: Window, _ f: WindowFilterResolver) -> Bool {
         guard !window.tracked.isClosingOffScreen(appHidden: window.application.isHidden) else { return false }
-        // `isOnPreferredScreen` is the one irreducibly OS-coupled fact (touches `Spaces.screenSpacesMap` +
-        // multi-screen quartz math); passed as `@autoclosure` so it's only evaluated if the cheaper
-        // filters above don't already exclude the window.
-        return WindowFilterResolver.shouldShow(
-            window.state, window.application.state,
-            onlyFrontmostApp: f.appsToShow == .active,
-            excludeFrontmostApp: f.appsToShow == .nonActive,
-            onlyUnderCursor: f.appsToShow == .underCursor,
-            onlyAppUnderCursor: f.appsToShow == .appUnderCursor,
-            hideHidden: f.showHiddenWindows == .hide,
-            hideWindowless: f.showWindowlessApps == .hide,
-            hideFullscreen: f.showFullscreenWindows == .hide,
-            hideMinimized: f.showMinimizedWindows == .hide,
-            onlyVisibleSpaces: f.spacesToShow == .visible,
-            onlyNonVisibleSpaces: f.spacesToShow == .nonVisible,
-            onlyPreferredScreen: f.screensToShow == .showingAltTab,
-            separateTabs: f.groupTabs == .separateWindows,
-            frontmostPid: Applications.frontmostPid,
-            pidUnderCursor: f.pidUnderCursor,
-            visibleSpaceIds: Spaces.visibleSpaces,
-            exceptions: f.exceptions,
+        return f.shouldShow(window.state, window.application.state,
             isOnPreferredScreen: window.isOnScreen(NSScreen.preferred),
             isUnderCursor: f.cursor.map { window.contains($0) } ?? false)
     }
@@ -274,7 +251,7 @@ class Windows {
             selectedIndex: session.selectedIndex,
             selectedTarget: session.selectedTarget,
             useLastFocusedRule: Applications.frontmostPid != nil
-                && Preferences.windowOrder[session.shortcutIndex] != .recentlyFocused,
+                && Preferences.windowOrder(session.shortcutIndex) != .recentlyFocused,
             visibleCountAtSummon: visibleCountAtSummon,
             userPickedSelection: session.userPickedSelection,
             restoreDefaultOnSearchClear: shouldRestoreDefaultSelectionOnSearchClear,
@@ -511,7 +488,7 @@ class Windows {
         let windowlessAtEnd = Preferences.showWindowlessApps(shortcutIndex) == .showAtTheEnd
         let hiddenAtEnd = Preferences.showHiddenWindows(shortcutIndex) == .showAtTheEnd
         let minimizedAtEnd = Preferences.showMinimizedWindows(shortcutIndex) == .showAtTheEnd
-        let sortType = orderSortType(Preferences.windowOrder(shortcutIndex))
+        let sortType = Preferences.windowOrder(shortcutIndex)
         // Precompute each window's ordering facts once (O(n) Search calls), then sort on the snapshots.
         let facts = Dictionary(uniqueKeysWithValues: list.map { (ObjectIdentifier($0), orderWindow($0, query)) })
         list.sort {
@@ -532,15 +509,6 @@ class Windows {
             app: window.application.state,
             searchMatches: relevance > 0,
             searchRelevance: relevance)
-    }
-
-    private static func orderSortType(_ p: WindowOrderPreference) -> OrderSortType {
-        switch p {
-            case .recentlyFocused: return .recentlyFocused
-            case .recentlyCreated: return .recentlyCreated
-            case .alphabetical: return .alphabetical
-            case .space: return .space
-        }
     }
 
     static func findOrCreate(_ windowAxUiElement: AXUIElement, _ raw: WsRawWindow, _ app: Application,
@@ -881,41 +849,25 @@ class Windows {
     }
 }
 
-
-/// Snapshot of per-shortcut preferences used by `Windows.shouldShowTheUser`. The
-/// `Preferences.<arrayPref>` getters each rebuild a `[MacroPreference]` array via N×`macroPref`
-/// calls — cheap once, dominant when read inside a per-window loop. Snapshotting once at the
-/// start of `updatesBeforeShowing` collapses N_windows × M_prefs accesses into M_prefs.
-struct WindowFilters {
-    let exceptions: [ExceptionEntry]
-    let appsToShow: AppsToShowPreference
-    let showHiddenWindows: ShowHowPreference
-    let showWindowlessApps: ShowHowPreference
-    let showFullscreenWindows: ShowHowPreference
-    let showMinimizedWindows: ShowHowPreference
-    let spacesToShow: SpacesToShowPreference
-    let screensToShow: ScreensToShowPreference
-    let groupTabs: GroupTabsPreference
-    /// Only read for the two cursor scopes; `nil` otherwise.
-    let cursor: CGPoint?
-    let pidUnderCursor: pid_t?
-
-    static func snapshot() -> WindowFilters {
+extension WindowFilterResolver {
+    static func snapshot() -> WindowFilterResolver {
         let i = SwitcherSession.current?.shortcutIndex ?? 0
-        let appsToShow = Preferences.appsToShow[i]
+        let appsToShow = Preferences.appsToShow(i)
         let cursor = appsToShow == .underCursor || appsToShow == .appUnderCursor ? cursorAtSummon() : nil
-        return WindowFilters(
-            exceptions: Preferences.exceptions,
+        return WindowFilterResolver(
             appsToShow: appsToShow,
-            showHiddenWindows: Preferences.showHiddenWindows[i],
-            showWindowlessApps: Preferences.showWindowlessApps[i],
-            showFullscreenWindows: Preferences.showFullscreenWindows[i],
-            showMinimizedWindows: Preferences.showMinimizedWindows[i],
-            spacesToShow: Preferences.spacesToShow[i],
-            screensToShow: Preferences.screensToShow[i],
+            showHiddenWindows: Preferences.showHiddenWindows(i),
+            showWindowlessApps: Preferences.showWindowlessApps(i),
+            showFullscreenWindows: Preferences.showFullscreenWindows(i),
+            showMinimizedWindows: Preferences.showMinimizedWindows(i),
+            spacesToShow: Preferences.spacesToShow(i),
+            screensToShow: Preferences.screensToShow(i),
             groupTabs: Preferences.groupTabs(i),
+            frontmostPid: Applications.frontmostPid,
             cursor: cursor,
-            pidUnderCursor: appsToShow == .appUnderCursor ? cursor.flatMap { pidUnderCursorAtSummon($0) } : nil)
+            pidUnderCursor: appsToShow == .appUnderCursor ? cursor.flatMap { pidUnderCursorAtSummon($0) } : nil,
+            visibleSpaceIds: Spaces.visibleSpaces,
+            exceptions: Preferences.exceptions)
     }
 
     /// Outside a session (the QA snapshot of a closed switcher) there is no press to refer to, so the pointer

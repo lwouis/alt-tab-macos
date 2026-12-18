@@ -29,7 +29,7 @@ struct SelectionInputs: Equatable {
     let list: [SelectionWindow]
     let selectedIndex: Int
     let selectedTarget: String?
-    /// True iff `Preferences.windowOrder[shortcutIndex] != .recentlyFocused`
+    /// True iff `Preferences.windowOrder(shortcutIndex) != .recentlyFocused`
     /// AND `Applications.frontmostPid != nil`. Gates the alpha/space-ordering initial-pick path.
     let useLastFocusedRule: Bool
     /// How many windows were VISIBLE when the shortcut was pressed. Compared against the visible count now,

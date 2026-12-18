@@ -19,8 +19,8 @@ class ControlsTab {
     static var shortcuts = [String: ATShortcut]()
 
     /// UI lookup: for any recorder currently displayed in Settings, its (control, label string).
-    /// Populated by `TriggerBinding.bind` and by `LabelAndControl.makeLabelWithRecorder` (used in
-    /// the always-displayed sheets). With the recycled editor we only keep entries for the
+    /// Populated by `TriggerBinding.bind` and by `ShortcutsWhenActiveSheet`.
+    /// With the recycled editor we only keep entries for the
     /// currently-bound shortcut; operations on other shortcuts go through `Preferences` directly.
     static var shortcutControls = [String: (CustomRecorderControl, String)]()
 
@@ -45,10 +45,6 @@ class ControlsTab {
     private static var shortcutEditorWidth: CGFloat { SettingsWindow.contentWidth - shortcutSidebarWidth - 1 }
     static var shortcutEditorContentWidth: CGFloat { shortcutEditorWidth - shortcutEditorRightPadding }
     private static let gestureSelectionIndex = -1
-    private static let staticManagedShortcutPreferences = [
-        "focusWindowShortcut", "previousWindowShortcut", "cancelShortcut", "searchShortcut",
-        "closeWindowShortcut", "minDeminWindowShortcut", "toggleFullscreenWindowShortcut", "quitAppShortcut", "hideShowAppShortcut",
-    ]
     /// Canonical id → localized label for the always-active ("when active") shortcuts. Single source
     /// of truth: `ShortcutsWhenActiveSheet` reads its row titles from here, and `conflictLabel(_:)`
     /// uses it to name a conflicting shortcut without needing its (possibly-unbuilt) sheet control.
@@ -98,7 +94,7 @@ class ControlsTab {
 
     static func initializePreferencesDependentState() {
         applyActiveShortcutPreferences()
-        staticManagedShortcutPreferences.forEach { applyShortcutPreference($0) }
+        Preferences.staticShortcutKeys.forEach { applyShortcutPreference($0) }
         NavigationKeys.allCases.forEach(applyNavigationPreference)
     }
 
@@ -178,7 +174,7 @@ class ControlsTab {
                 removeShortcutIfExists(k)
             }
             refreshShortcutRows()
-        case let k where staticManagedShortcutPreferences.contains(k):
+        case let k where Preferences.staticShortcutKeys.contains(k):
             applyShortcutPreference(k)
         case let k where Preferences.overrideToGlobalKey.values.contains(k):
             // A global appearance setting changed; resnap non-overridden controls in the editor
