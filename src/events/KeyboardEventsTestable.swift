@@ -210,6 +210,15 @@ private func shouldAbsorbSearchEditingKeyDown(_ event: NSEvent?) -> Bool {
     return true
 }
 
+private func preferredTrigger(_ candidate: ATShortcut, over other: ATShortcut?, modifiers: NSEvent.ModifierFlags) -> ATShortcut {
+    guard let other else { return candidate }
+    let flags = cocoaToCarbonFlags(modifiers).cleaned()
+    let exact = candidate.shortcut.carbonModifierFlags.cleaned() == flags
+    let otherExact = other.shortcut.carbonModifierFlags.cleaned() == flags
+    if exact != otherExact { return exact ? candidate : other }
+    return Preferences.nameToIndex(candidate.id) < Preferences.nameToIndex(other.id) ? candidate : other
+}
+
 private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: ShortcutState?, _ keyCode: UInt32?,
                                       _ modifiers: NSEvent.ModifierFlags?, _ isARepeat: Bool,
                                       _ recordedHoldRelease: Bool, _ delivery: ModifierReleaseLog.LocalDelivery, _ timestamp: UInt64?,
@@ -218,6 +227,24 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
     if case .command = delivery { owner = SwitcherSession.current } else { owner = nil }
     let beforeOpening = (modifier?.timestamp ?? .max) < (SwitcherSession.current?.openingPress?.uptimeNanoseconds ?? 0)
     var someShortcutTriggered = false
+    var trigger: ATShortcut?
+    func execute(_ shortcut: ATShortcut) {
+        let previous = SwitcherSession.current?.selectedTarget
+        if case let .command(target, _) = delivery, let action = WindowCommandAction(rawValue: shortcut.id) {
+            if let target { ShortcutActions.executeWindowCommand(action, target: target, isARepeat: isARepeat) }
+        } else {
+            let opening = !SwitcherSession.isActive
+            shortcut.executeAction(isARepeat, pressedAt)
+            if opening { SwitcherSession.current?.openingPress = pressedAt }
+        }
+        if case .ordinary = delivery, let session = SwitcherSession.current, session.selectedTarget != previous {
+            ModifierReleaseLog.didNavigate(to: session.selectedTarget, at: timestamp, modifier: modifier)
+        }
+        // we want to pass-through alt-up to the active app, since it saw alt-down previously
+        if !shortcut.id.starts(with: "holdShortcut") {
+            someShortcutTriggered = true
+        }
+    }
     for shortcut in ControlsTab.shortcuts.values {
         if let owner, SwitcherSession.current !== owner { return someShortcutTriggered }
         // Only the hold needs earlier transitions to recognize its next release. Matching a
@@ -231,24 +258,17 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
             canTrigger = modifier.pressed & shortcut.shortcut.carbonModifierFlags != 0
         }
         if shortcut.matches(globalId, shortcutState, keyCode, modifiers) && canTrigger && shortcut.shouldTrigger() {
-            let previous = SwitcherSession.current?.selectedTarget
-            if case let .command(target, _) = delivery, let action = WindowCommandAction(rawValue: shortcut.id) {
-                if let target { ShortcutActions.executeWindowCommand(action, target: target, isARepeat: isARepeat) }
+            // A trigger changes the session's hold. Match the entire key press against the original
+            // hold before running one winner, even for conflicting settings saved by older versions.
+            if keyCode != nil, shortcut.id.hasPrefix("nextWindowShortcut"), let modifiers {
+                trigger = preferredTrigger(shortcut, over: trigger, modifiers: modifiers)
             } else {
-                let opening = !SwitcherSession.isActive
-                shortcut.executeAction(isARepeat, pressedAt)
-                if opening { SwitcherSession.current?.openingPress = pressedAt }
-            }
-            if case .ordinary = delivery, let session = SwitcherSession.current, session.selectedTarget != previous {
-                ModifierReleaseLog.didNavigate(to: session.selectedTarget, at: timestamp, modifier: modifier)
-            }
-            // we want to pass-through alt-up to the active app, since it saw alt-down previously
-            if !shortcut.id.starts(with: "holdShortcut") {
-                someShortcutTriggered = true
+                execute(shortcut)
             }
         }
         shortcut.stopRepeatIfUp()
     }
+    if let trigger, !someShortcutTriggered { execute(trigger) }
     if owner == nil || SwitcherSession.current === owner { settleLostHoldRelease(recordedHoldRelease) }
     if shortcutState == .up, let session = SwitcherSession.current, globalId == session.shortcutIndex {
         recheckHoldAfterKeyUp(session)

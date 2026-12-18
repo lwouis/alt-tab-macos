@@ -45,19 +45,29 @@ class CustomRecorderControlTestable {
         }
         let newCombos = newCombinationsFromCandidate(candidateId, candidateShortcut)
         let oldCombos = oldCombinationsExcludingTargetOfCandidate(candidateId)
-        var conflicts = conflictingShortcuts(newCombos, oldCombos, currentCombinations())
-        var localConflicts = Set<String>()
+        let current = currentCombinations()
+        var conflicts = conflictingShortcuts(newCombos, oldCombos, current)
+        var blocked = Set<String>()
+        if candidateId.hasPrefix("holdShortcut") || candidateId.hasPrefix("nextWindowShortcut") {
+            let trigger = Preferences.indexToName("nextWindowShortcut", Preferences.nameToIndex(candidateId))
+            for pair in triggerPairs(oldCombos + newCombos).subtracting(triggerPairs(current)) {
+                if pair.contains(trigger) {
+                    conflicts.formUnion(pair.subtracting([trigger]))
+                } else {
+                    blocked.formUnion(pair)
+                }
+            }
+        }
         if candidateId.hasPrefix("holdShortcut") {
             let previous = ControlsTab.shortcuts[candidateId].map { newCombinationsFromCandidate(candidateId, $0.shortcut) } ?? []
             conflicts.formUnion(triggerConflicts(newCombos).subtracting(triggerConflicts(previous)))
             let added = localPairs(newCombos).subtracting(localPairs(previous))
-            localConflicts = Set(added.flatMap { $0 })
+            blocked.formUnion(added.flatMap { $0 })
         }
         let reserved = reservedActions(newCombos)
-        // Neither local action is the one being edited. Clearing either silently would
-        // discard an unrelated binding. A mixed warning must not bypass Force Quit either.
-        if !localConflicts.isEmpty || reserved.contains(candidateId) || reserved.count > 1 || (!reserved.isEmpty && !conflicts.isEmpty) {
-            return .blocked(conflicts: conflicts.union(localConflicts).sorted(), reserved: reserved)
+        // A conflict between two untouched actions cannot be resolved by choosing one to discard.
+        if !blocked.isEmpty || reserved.contains(candidateId) || reserved.count > 1 || (!reserved.isEmpty && !conflicts.isEmpty) {
+            return .blocked(conflicts: conflicts.union(blocked).sorted(), reserved: reserved)
         }
         if let action = reserved.first { return .reservedByMacos(shortcutUsingEscape: action) }
         if !conflicts.isEmpty { return .conflicts(conflicts.sorted()) }
@@ -181,6 +191,26 @@ class CustomRecorderControlTestable {
         return Set(combos.compactMap { combo in
             reserved.contains { chordsCollide(combo.chord, $0) } ? combo.id : nil
         }).sorted()
+    }
+
+    /// Two triggers can need the same extra hold. An exact binding still wins over an
+    /// expanded one, so Option-Tab and Control-Option-Tab remain independently usable.
+    private static func triggerPairs(_ combos: [Combination]) -> Set<Set<String>> {
+        let triggers = combos.filter { $0.localHold == nil && $0.chord.keyCode != .none }
+        var pairs = Set<Set<String>>()
+        for (index, first) in triggers.enumerated() {
+            for second in triggers.dropFirst(index + 1) where first.chord.keyCode == second.chord.keyCode {
+                let a = first.chord.modifierFlags
+                let b = second.chord.modifierFlags
+                if triggers.contains(where: {
+                    let combined = a.union($0.heldModifiers)
+                    return combined != a && combined != b && combined == b.union($0.heldModifiers)
+                }) {
+                    pairs.insert([first.id, second.id])
+                }
+            }
+        }
+        return pairs
     }
 
     private static func localPairs(_ combos: [Combination]) -> Set<Set<String>> {
