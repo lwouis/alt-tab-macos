@@ -35,7 +35,7 @@ class AXCallScheduler {
     private var nextGeneration: UInt64 = 0
     private var unresponsivePids = Set<pid_t>()
     private var inFlightByPid = [pid_t: Int]()
-    private var waitingByPid = [pid_t: [() -> Void]]()
+    private var waitingByPid = [pid_t: AxBacklog<() -> Void>]()
 
     private enum Phase {
         case executing
@@ -44,6 +44,7 @@ class AXCallScheduler {
 
     private struct Call {
         let run: () throws -> Void
+        let focus: Bool
         let retryIfBusy: Bool
         let onGiveUp: (() -> Void)?
     }
@@ -57,7 +58,6 @@ class AXCallScheduler {
         var pendingPid: pid_t?
         var pendingContext: String?
         var pendingScan = false
-        var cancelRetries = false
     }
 
     /// **The three lanes are separated by QoS, not only by width.** An AX call is a synchronous Mach send,
@@ -83,8 +83,8 @@ class AXCallScheduler {
     /// Run an outgoing AX call, retrying with backoff if the app is unresponsive. `scan: true` routes the
     /// first attempt to the isolated scan pool so a bulk re-scan can't starve event-driven reads. No
     /// throttling — coalesce at the call site if the input self-floods.
-    func schedule(key: String, file: String = #file, function: String = #function, line: Int = #line, context: String = "", pid: pid_t? = nil, scan: Bool = false, retryIfBusy: Bool = true, onGiveUp: (() -> Void)? = nil, block: @escaping () throws -> Void) {
-        let call = Call(run: block, retryIfBusy: retryIfBusy, onGiveUp: onGiveUp)
+    func schedule(key: String, file: String = #file, function: String = #function, line: Int = #line, context: String = "", pid: pid_t? = nil, scan: Bool = false, focus: Bool = false, retryIfBusy: Bool = true, onGiveUp: (() -> Void)? = nil, block: @escaping () throws -> Void) {
+        let call = Call(run: block, focus: focus, retryIfBusy: retryIfBusy, onGiveUp: onGiveUp)
         lock.lock()
         guard var state = keyStates[key] else {
             nextGeneration += 1
@@ -98,7 +98,6 @@ class AXCallScheduler {
         state.pendingPid = pid
         state.pendingContext = context
         state.pendingScan = scan
-        if state.phase == .retrying { state.cancelRetries = true }
         keyStates[key] = state
         lock.unlock()
     }
@@ -149,12 +148,12 @@ class AXCallScheduler {
     /// Parking here rather than inside the operation is the whole point: a queued closure costs nothing,
     /// whereas an operation that blocks waiting for a slot would be occupying the worker it is waiting for.
     /// A call with no pid is unattributable and is never capped.
-    private func acquireSlot(_ pid: pid_t?, _ submit: @escaping () -> Void) {
+    private func acquireSlot(_ pid: pid_t?, focus: Bool = false, _ submit: @escaping () -> Void) {
         guard let pid else { return submit() }
         lock.lock()
         let inFlight = inFlightByPid[pid] ?? 0
         guard inFlight < Self.maxInFlightPerPid else {
-            waitingByPid[pid, default: []].append(submit)
+            waitingByPid[pid, default: AxBacklog()].append(submit, focus: focus)
             lock.unlock()
             return
         }
@@ -170,20 +169,18 @@ class AXCallScheduler {
     private func releaseSlot(_ pid: pid_t?) {
         guard let pid else { return }
         lock.lock()
-        let remaining = (inFlightByPid[pid] ?? 1) - 1
-        inFlightByPid[pid] = remaining > 0 ? remaining : nil
-        var next: (() -> Void)?
-        if var waiting = waitingByPid[pid], !waiting.isEmpty {
-            next = waiting.removeFirst()
-            waitingByPid[pid] = waiting.isEmpty ? nil : waiting
-            inFlightByPid[pid] = (inFlightByPid[pid] ?? 0) + 1
+        let next = waitingByPid[pid]?.next()
+        if waitingByPid[pid]?.isEmpty == true { waitingByPid[pid] = nil }
+        if next == nil {
+            let remaining = (inFlightByPid[pid] ?? 1) - 1
+            inFlightByPid[pid] = remaining > 0 ? remaining : nil
         }
         lock.unlock()
         next?()
     }
 
     private func submitToQueue(key: String, generation: UInt64, pid: pid_t?, scan: Bool, file: String, function: String, line: Int, context: String, block: Call) {
-        acquireSlot(pid) { [self] in
+        acquireSlot(pid, focus: block.focus) { [self] in
             queueForPid(pid, scan: scan).addOperation { [self] in
                 attemptBlock(key: key, generation: generation, pid: pid, file: file, function: function, line: line, context: context, retryStartTime: DispatchTime.now().uptimeNanoseconds, block: block)
             }
@@ -197,7 +194,8 @@ class AXCallScheduler {
             releaseSlot(pid)
             return
         }
-        if initialState.cancelRetries {
+        // A newer request may have arrived during the failed call itself, before backoff began.
+        if initialState.phase == .retrying && initialState.pendingBlock != nil {
             lock.unlock()
             releaseSlot(pid)
             onComplete(key: key, generation: generation, file: file, function: function, line: line, resetRetryCount: false)
@@ -278,7 +276,6 @@ class AXCallScheduler {
         state.pendingPid = nil
         state.pendingContext = nil
         state.pendingScan = false
-        state.cancelRetries = false
         if resetRetryCount { state.retryCount = 0 }
         state.phase = .executing
         keyStates[key] = state

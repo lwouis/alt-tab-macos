@@ -25,7 +25,7 @@ class App: AppCenterApplication {
     static var supportProjectAction: Selector { #selector(App.supportProject) }
     static var upgradeToProAction: Selector { #selector(App.upgradeToPro) }
     static var openAccountAction: Selector { #selector(App.openAccount) }
-    static var isTerminating = false
+    static var isTerminating: Bool { ActiveWindowCaptures.isTerminating }
     private static var isVeryFirstSummon = true
     /// How long the panel waits for the launch inventory when the very first summon arrives before it
     /// (`showUiOrCycleSelection`). One inventory lands ~280ms after it is asked for, measured.

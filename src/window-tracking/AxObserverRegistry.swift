@@ -592,7 +592,7 @@ class AxObserverRegistry {
         // swallow the main-window one, and with it the tab-group read that only the latter performs. The
         // coalescing that key was for is still there, now within each capability.
         AXCallScheduler.shared.schedule(key: "axobs-wid-\(process.pid)-\(capability.telemetryName)",
-                                        context: "axSemantics", pid: process.pid) {
+                                        context: "axSemantics", pid: process.pid, focus: true) {
             let wid = try element.cgWindowId(pid: process.pid)
             Self.offerElement(process, wid, element, source: capability.telemetryName)
             // **The tab switch, carrying its group.** `AXMainWindowChanged` is what the OS emits when the

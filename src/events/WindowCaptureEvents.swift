@@ -388,6 +388,7 @@ class ActiveWindowCaptures {
     private static let watchdogSeconds = 5.0
 
     private static let lock = NSLock()
+    private static let drained = DispatchGroup()
     private static var terminating = false
     private static var inFlight = 0
     private static var waiting = [(@escaping () -> Void) -> Void]()
@@ -398,12 +399,16 @@ class ActiveWindowCaptures {
         return terminating
     }
 
-    static func beginTermination() {
+    /// Normal quit and the signal queue can race. Both wait on the same last release.
+    static func terminateAndWait(until deadline: DispatchTime) -> DispatchTimeoutResult {
         lock.lock()
-        defer { lock.unlock() }
-        terminating = true
-        App.isTerminating = true
-        waiting.removeAll()
+        if !terminating {
+            terminating = true
+            if inFlight > 0 { drained.enter() }
+            waiting.removeAll()
+        }
+        lock.unlock()
+        return drained.wait(timeout: deadline)
     }
 
     /// Run `capture` once a slot is free. `capture` receives a `finish` closure it MUST call when the OS
@@ -469,19 +474,13 @@ class ActiveWindowCaptures {
         // Nothing queued may still be started once we are shutting down: the whole reason quit drains this
         // counter is that macOS pops permission dialogs for a capture outstanding when the process dies.
         if terminating {
-            waiting.removeAll()
+            if inFlight == 0 { drained.leave() }
         } else if !waiting.isEmpty {
             next = waiting.removeFirst()
             inFlight += 1
         }
         lock.unlock()
         if let next { start(next) }
-    }
-
-    static func value() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return inFlight
     }
 
     private class FinishOnce {

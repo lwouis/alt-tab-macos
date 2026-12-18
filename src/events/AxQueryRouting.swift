@@ -28,3 +28,46 @@ enum AxError: Error {
     /// for it quarantines a process that is answering fine.
     case noAnswer
 }
+
+/// One backlog per saturated process. Alternate when both classes have work so a stream
+/// of focus notifications cannot starve window discovery. FIFO within each class.
+struct AxBacklog<Job> {
+    // Draining a large burst must not shift the remaining closures on every release
+    // while holding the lock shared by all processes.
+    private struct FIFO {
+        private var incoming = [Job]()
+        private var outgoing = [Job]()
+
+        var isEmpty: Bool { incoming.isEmpty && outgoing.isEmpty }
+
+        mutating func append(_ job: Job) { incoming.append(job) }
+
+        mutating func pop() -> Job? {
+            if outgoing.isEmpty {
+                swap(&incoming, &outgoing)
+                outgoing.reverse()
+            }
+            return outgoing.popLast()
+        }
+    }
+
+    private var focus = FIFO()
+    private var ordinary = FIFO()
+    private var preferFocus = true
+
+    var isEmpty: Bool { focus.isEmpty && ordinary.isEmpty }
+
+    mutating func append(_ job: Job, focus urgent: Bool) {
+        if urgent { focus.append(job) } else { ordinary.append(job) }
+    }
+
+    mutating func next() -> Job? {
+        guard !isEmpty else { return nil }
+        if ordinary.isEmpty || (preferFocus && !focus.isEmpty) {
+            preferFocus = false
+            return focus.pop()
+        }
+        preferFocus = true
+        return ordinary.pop()
+    }
+}

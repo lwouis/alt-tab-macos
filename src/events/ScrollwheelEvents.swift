@@ -6,7 +6,7 @@ class ScrollwheelEvents {
         if let eventTap { CFMachPortInvalidate(eventTap) }
     }
 
-    static var shouldBeEnabled: Bool!
+    @LockedSnapshot private static var shouldBeEnabled: Bool? = nil
     private static var eventTap: CFMachPort!
 
     static func observe() {
@@ -28,7 +28,7 @@ class ScrollwheelEvents {
     }
 
     static func reEnableTapIfNeeded() {
-        if CGEvent.reEnableTapIfNeeded(eventTap, wanted: shouldBeEnabled) {
+        if CGEvent.reEnableTapIfNeeded(eventTap, wanted: shouldBeEnabled == true) {
             Logger.warning { "" }
         }
     }
@@ -38,7 +38,7 @@ class ScrollwheelEvents {
            cgEvent.getIntegerValueField(.scrollWheelEventIsContinuous) != 0 {
             // block continuous (trackpad) scrolling; let discrete (mouse) scrolling through
             return nil
-        } else if (type == .tapDisabledByUserInput || type == .tapDisabledByTimeout) && shouldBeEnabled {
+        } else if (type == .tapDisabledByUserInput || type == .tapDisabledByTimeout) && shouldBeEnabled == true {
             CGEvent.tapEnable(tap: eventTap!, enable: true)
         }
         return Unmanaged.passUnretained(cgEvent) // focused app will receive the event

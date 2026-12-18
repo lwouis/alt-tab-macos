@@ -17,6 +17,8 @@ class BackgroundWork {
     static var permissionsCheckQueue: LabeledOperationQueue!
     static var permissionsSystemCallsQueue: LabeledOperationQueue!
 
+    // Lazy schedulers can initialize on different threads.
+    private static let budgetLock = NSLock()
     private static var totalPotentialThreadCount = 0
 
     static func preStart() {
@@ -53,6 +55,8 @@ class BackgroundWork {
     }
 
     static func addPotentialThreadCount(_ additionalCount: Int) {
+        budgetLock.lock()
+        defer { budgetLock.unlock() }
         totalPotentialThreadCount += additionalCount
         // a macos process has a soft limit of 64 threads. We need to be careful to don't spawn too many threads through DispatchQueues.
         // budget: BackgroundWork (~21) + AXCallScheduler (20: 8+6+6) + CGSCallScheduler (4) + ProcessCallScheduler (2) + crashReports (1) = 48

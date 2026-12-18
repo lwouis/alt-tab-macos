@@ -23,13 +23,9 @@ class TrackpadEvents {
     /// single event that fires the trigger), so being absent from the stream changes no behaviour.
     private static var absorbTap: CFMachPort!
     private static var absorbTapEnabled = false
-    /// Whether the detection pass wants the current gesture swallowed. Written by `touchEventHandler` and
-    /// read by `absorbTap`'s callback — both on the tap thread — and also cleared from main when the
-    /// session ends (`reset`). That last one is a cross-thread write of a Bool whose only failure mode is
-    /// one extra or one missing swallowed event at a session boundary, the same latitude the pre-existing
-    /// `shouldBeEnabled` takes; a lock here would sit in the input hot path to buy nothing.
+    /// Detection and absorption callbacks share the input thread.
     private static var absorbGestures = false
-    private static var shouldBeEnabled: Bool!
+    @LockedSnapshot private static var shouldBeEnabled: Bool? = nil
     /// All of the trigger's state. Owned here, mutated only from the tap thread and from `reset`'s hop
     /// onto that thread.
     static let triggerKernel = GestureTriggerKernel()
@@ -49,11 +45,15 @@ class TrackpadEvents {
         }
         // The absorbing tap follows the gesture, not the preference: with gestures off nothing can ever ask
         // for absorption, so leaving it out of the stream is both correct and one less active tap.
-        if !enabled { setAbsorbTapEnabled(false) }
+        if !enabled {
+            BackgroundWork.keyboardAndMouseAndTrackpadEventsThread?.async {
+                if shouldBeEnabled == false { setAbsorbTapEnabled(false) }
+            }
+        }
     }
 
     static func reEnableTapIfNeeded() {
-        if CGEvent.reEnableTapIfNeeded(detectTap, wanted: shouldBeEnabled) {
+        if CGEvent.reEnableTapIfNeeded(detectTap, wanted: shouldBeEnabled == true) {
             Logger.warning { "" }
         }
     }
@@ -134,7 +134,7 @@ class TrackpadEvents {
             // This is the tap that detects gestures at all: if it stays down, gestures are simply gone
             // and the only cure is relaunching AltTab. Say so in the log (#5137).
             Logger.info { "detect tap disabled \(type == .tapDisabledByTimeout ? "byTimeout" : "byUserInput") wanted:\(shouldBeEnabled == true)" }
-            if shouldBeEnabled { CGEvent.tapEnable(tap: detectTap!, enable: true) }
+            if shouldBeEnabled == true { CGEvent.tapEnable(tap: detectTap!, enable: true) }
         }
         return Unmanaged.passUnretained(cgEvent)
     }
@@ -159,7 +159,8 @@ class TrackpadEvents {
         // down AND `minSwipeDistance` travelled after that, so arming on the finger count lands many
         // events before the one that has to be swallowed. One- and two-finger use — pointing, scrolling,
         // the whole of #5911 — never puts an active tap in the HID stream.
-        setAbsorbTapEnabled(SwitcherSession.isActive || fingersDown >= requiredFingers)
+        let sessionId = SwitcherSession.activeId
+        setAbsorbTapEnabled(sessionId != nil || fingersDown >= requiredFingers)
         let touchesDownIds = Set(touchesDown.map { identity($0) })
         // isResting seems to always return false. It's not doing its job to detect resting thumb/palm/finger
         // on macOS, the finger contact surface is not exposed in NSTouch, so we can't detect big contact == palm, for example
@@ -168,11 +169,11 @@ class TrackpadEvents {
         // Skipped for a lone finger with the switcher closed: that is pointer mode, where the kernel only
         // needs to hear the gesture is over, and reading positions would put an exception-guarded
         // `normalizedPosition` read per touch per event into the plain-pointing hot path (#5911).
-        let activeTouches = SwitcherSession.isActive || fingersDown > 1
+        let activeTouches = sessionId != nil || fingersDown > 1
             ? touches.filter { !$0.isResting && ($0.phase == .began || $0.phase == .moved) }.map { gestureTouch($0) }
             : []
-        if SwitcherSession.isActive {
-            handleEventIfAppIsBeingUsed(fingersDown, activeTouches, touchesDownIds, requiredFingers)
+        if let sessionId {
+            handleEventIfAppIsBeingUsed(sessionId, fingersDown, activeTouches, touchesDownIds, requiredFingers)
             return true // absorb the touch event
         }
         let frame = GestureTriggerKernel.Frame(
@@ -249,26 +250,23 @@ class TrackpadEvents {
         return position
     }
 
-    private static func handleEventIfAppIsBeingUsed(_ fingersDown: Int, _ activeTouches: [GestureTouch], _ touchesDownIds: Set<String>, _ requiredFingers: Int) {
+    private static func handleEventIfAppIsBeingUsed(_ sessionId: UUID, _ fingersDown: Int, _ activeTouches: [GestureTouch], _ touchesDownIds: Set<String>, _ requiredFingers: Int) {
         if fingersDown <= triggerKernel.maxFingersDownDuringTrigger - requiredFingers {
-            if let session = SwitcherSession.current,
-               session.shortcutIndex == Preferences.gestureIndex,
-               !session.forceDoNothingOnRelease,
-               Preferences.effectiveShortcutStyle(session.shortcutIndex) == .focusOnRelease {
-                DispatchQueue.main.async {
-                    App.focusTarget()
-                }
+            DispatchQueue.main.async {
+                guard SwitcherSession.activeId == sessionId, let session = SwitcherSession.current,
+                      session.shortcutIndex == Preferences.gestureIndex, !session.forceDoNothingOnRelease,
+                      Preferences.effectiveShortcutStyle(session.shortcutIndex) == .focusOnRelease else { return }
+                App.focusTarget()
             }
             return
         }
         if activeTouches.count > 1 {
             ScrollwheelEvents.toggle(true)
-            let session = SwitcherSession.current
-            DispatchQueue.main.async { [weak session] in
-                guard let session, SwitcherSession.current === session else { return }
+            DispatchQueue.main.async {
+                guard SwitcherSession.activeId == sessionId else { return }
                 CursorEvents.resetDeadzone()
             }
-            NavigationSwipeDetector.hasDetected(activeTouches, touchesDownIds)
+            NavigationSwipeDetector.hasDetected(activeTouches, touchesDownIds, sessionId)
         }
         // if activeTouches.count == 1, ignore (finger is in pointer-mode)
     }
@@ -282,7 +280,7 @@ class NavigationSwipeDetector {
 
     private static var gestureTracker = GestureTracker()
 
-    static func hasDetected(_ activeTouches: [GestureTouch], _ touchesDownIds: Set<String>) {
+    static func hasDetected(_ activeTouches: [GestureTouch], _ touchesDownIds: Set<String>, _ sessionId: UUID) {
         gestureTracker.prune(toTouchesDown: touchesDownIds)
         guard !gestureTracker.isNewGesture(activeTouches) else { return }
         let averageDistance = gestureTracker.averageDistance(activeTouches)
@@ -292,6 +290,7 @@ class NavigationSwipeDetector {
         gestureTracker.rebase(activeTouches, horizontally: maxIsX)
         let direction: Direction = maxIsX ? (averageDistance.x < 0 ? .left : .right) : (averageDistance.y < 0 ? .down : .up)
         DispatchQueue.main.async {
+            guard SwitcherSession.activeId == sessionId else { return }
             performHapticFeedback()
             App.cycleSelection(direction, allowWrap: false)
         }

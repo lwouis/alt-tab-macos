@@ -7,8 +7,15 @@ import Cocoa
 /// user. Lifetime is owned by `App.showUiOrCycleSelection` (creates) and
 /// `App.hideUi` (destroys).
 final class SwitcherSession {
+    /// Only main may access the session object. Input taps and capture workers read this
+    /// identity without retaining the session or racing its destruction.
+    @LockedSnapshot private(set) static var activeId: UUID? = nil
     static var current: SwitcherSession? {
-        didSet { if current !== oldValue { ModifierReleaseLog.trackWindowCommands(in: current) } }
+        didSet {
+            guard current !== oldValue else { return }
+            activeId = current?.previewCaptureId
+            ModifierReleaseLog.trackWindowCommands(in: current)
+        }
     }
     /// The tap timestamp of the opening shortcut. Carbon can start a new session before
     /// main receives the previous session’s queued modifier changes (#6210).
@@ -16,7 +23,7 @@ final class SwitcherSession {
     /// The physical press whose input or hotkey callback must catch up before release can commit.
     var pendingReleaseKeyDown: UInt64?
     var holdReleaseRecheck: DispatchWorkItem?
-    static var isActive: Bool { current != nil }
+    static var isActive: Bool { activeId != nil }
     /// The shortcut index of the currently-active session, or 0 when no session is active.
     /// Used by every per-shortcut effective preference read in `Appearance`, `TileView`, etc.
     static var activeShortcutIndex: Int { current?.shortcutIndex ?? 0 }
@@ -166,7 +173,7 @@ final class SwitcherSession {
     /// least-recently-used-evicted so a long session arrow-keying through many windows stays bounded.
     private static let maxPreviewFrames = 10
     /// A preview capture can outlive dismissal. Its identifier does not retain the old session or its images.
-    lazy var previewCaptureId = UUID()
+    let previewCaptureId = UUID()
     /// Only this selection can open a missing preview when its image or keyboard focus arrives.
     var pendingPreviewId: CGWindowID?
     /// each frame with the area its capture covered (`Window.capturedArea`)

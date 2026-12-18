@@ -344,7 +344,7 @@ class WindowServerEvents {
         }
         func finish(_ wid: CGWindowID?) { DispatchQueue.main.async { deliver(wid) } }
         var retrying = false
-        AXCallScheduler.shared.schedule(key: "pid-\(pid)-activation-focus", pid: pid, retryIfBusy: retryWhile != nil, onGiveUp: { finish(nil) }) {
+        AXCallScheduler.shared.schedule(key: "pid-\(pid)-activation-focus", pid: pid, focus: true, retryIfBusy: retryWhile != nil, onGiveUp: { finish(nil) }) {
             // Only a first observation can retry. Check the visit again after backoff, before asking the app.
             if retrying, let retryWhile, !DispatchQueue.main.sync(execute: retryWhile) {
                 finish(nil)
@@ -379,7 +379,7 @@ class WindowServerEvents {
             return
         }
         let previousFront = Applications.frontmostPid
-        AXCallScheduler.shared.schedule(key: "pid-\(pid)-post-focus", pid: pid) {
+        AXCallScheduler.shared.schedule(key: "pid-\(pid)-post-focus", pid: pid, focus: true) {
             let focused = try FocusIntentPolicy.focusedWindowAnswer { try focusedWindowElement(pid) }
             let wid = focused.flatMap { try? $0.cgWindowId(pid: pid) }
             let becameFront = wid != nil && previousFront != pid && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid

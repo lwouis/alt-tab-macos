@@ -29,6 +29,7 @@ enum ThrottleDecision: Equatable {
 struct ThrottleSlot<Work> {
     private(set) var lastFireNs: UInt64?
     private var pending: Work?
+    private var dueNs: UInt64 = 0
 
     var tailScheduled: Bool { pending != nil }
 
@@ -43,14 +44,18 @@ struct ThrottleSlot<Work> {
             case .runNow:
                 lastFireNs = nowNs
                 pending = nil
-            case .scheduleTail, .coalesce: pending = work
+            case .scheduleTail(let remaining):
+                dueNs = nowNs &+ remaining
+                pending = work
+            case .coalesce: pending = work
         }
         return decision
     }
 
     /// The tail fired: hand back the latest work offered, and restart the window from now.
     mutating func takeTail(nowNs: UInt64) -> Work? {
-        guard let work = pending else { return nil }
+        // A timer left on a busy queue can wake after reset or a new leading edge.
+        guard nowNs >= dueNs, let work = pending else { return nil }
         pending = nil
         lastFireNs = nowNs
         return work
@@ -479,5 +484,27 @@ enum AxTraversalPolicy {
             if stop { return id + 1 }
         }
         return UInt64.max
+    }
+}
+
+/// For independently published values. A read followed by a write is not an atomic update.
+@propertyWrapper
+final class LockedSnapshot<Value: Sendable> {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(wrappedValue: Value) { value = wrappedValue }
+
+    var wrappedValue: Value {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+        set {
+            lock.lock()
+            value = newValue
+            lock.unlock()
+        }
     }
 }

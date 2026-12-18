@@ -1,10 +1,7 @@
 import Cocoa
 
 class ScreenLockEvents {
-    // Written on main (notifications + startup). Read on main by WindowThumbnails.refreshAsync,
-    // and cross-thread from the concurrent screenshotsQueue by the final capture guards — a benign
-    // Bool read, same as App.isTerminating / SwitcherSession.isActive in those closures.
-    static var isScreenLocked = false
+    @LockedSnapshot private(set) static var isScreenLocked = false
 
     static func observe() {
         let dnc = DistributedNotificationCenter.default()

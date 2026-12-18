@@ -35,7 +35,7 @@ class KeyboardEvents {
     /// our `escapeEventTap` absorbs Esc keyDowns and routes them through the matcher. Issue #5585:
     /// this is the only path that beats macOS 26 Game Overlay's hook on `⌘⎋`. Also gates whether
     /// `escapeEventTap` is enabled at all (see `updateEscapeAbsorptionTap`).
-    static var anyShortcutUsesEscape = false
+    @LockedSnapshot static var anyShortcutUsesEscape = false
     #if DEBUG
     // F-15 reproduces Carbon overtaking the modifier callbacks queued during Escape dismissal.
     // Only main-thread delivery waits. The passive tap still records the physical input order.
