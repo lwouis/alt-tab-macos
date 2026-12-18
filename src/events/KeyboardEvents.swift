@@ -68,6 +68,10 @@ class KeyboardEvents {
         case .flagsChanged:
             let modifiers = NSEvent.ModifierFlags(rawValue: UInt(cgEvent.flags.rawValue))
             let change = ModifierReleaseLog.record(modifiers, timestamp: cgEvent.timestamp)
+            if change.pressed != 0 {
+                let pid = pid_t(truncatingIfNeeded: cgEvent.getIntegerValueField(.eventTargetUnixProcessID))
+                FocusIntents.shared.modifierPressed(pid: pid, timestamp: change.timestamp)
+            }
             DispatchQueue.main.async {
                 #if DEBUG
                 if deferredModifiersForQA != nil {

@@ -63,12 +63,16 @@ struct FocusIntentPolicy {
 
     struct Intent: Equatable {
         let generation: FocusGeneration
-        let wid: CGWindowID
-        let pid: pid_t
+        let target: WindowIdentity
         let at: TimeInterval
         let origin: WindowIdentity?
+        let unrankedDeparture: WindowIdentity?
+
+        var wid: CGWindowID { target.wid }
+        var pid: pid_t { target.process.pid }
     }
 
+    private var modifier: (pid: pid_t, at: TimeInterval)?
     private var nextGeneration = UInt64(1)
     private(set) var current: Intent?
     /// **The switch AltTab has asked for and not yet heard about.** Once an operation has run, it reads the
@@ -86,18 +90,49 @@ struct FocusIntentPolicy {
     private var repairedAt: TimeInterval?
 
     /// A focus was asked for. It supersedes whatever was pending.
-    mutating func request(wid: CGWindowID, pid: pid_t, now: TimeInterval, origin: WindowIdentity? = nil) -> FocusGeneration {
+    mutating func request(target: WindowIdentity, now: TimeInterval, firstRanked: WindowIdentity?, frontPid: pid_t?) -> FocusGeneration {
         let generation = FocusGeneration(rawValue: nextGeneration)
         nextGeneration += 1
-        current = Intent(generation: generation, wid: wid, pid: pid, at: now, origin: origin)
+        let front = observedFront(frontPid, now: now)
+        modifier = nil
+        let origin = firstRanked?.process.pid == front ? firstRanked : nil
+        var unrankedDeparture: WindowIdentity?
+        if let current, current.pid == front, current.pid != target.process.pid, current.origin == target,
+           firstRanked == target, now - current.at <= Self.repairHorizon {
+            unrankedDeparture = current.target
+        }
+        current = Intent(generation: generation, target: target, at: now, origin: origin, unrankedDeparture: unrankedDeparture)
         awaited = current
         repairedAt = nil
         return generation
     }
 
+    /// The app receiving the next modifier press can already have the keyboard before
+    /// Workspace announces activation. Use this evidence only for the pending pair (SP-09).
+    mutating func modifierPressed(pid: pid_t, at: TimeInterval) {
+        guard let current, at >= current.at, at - current.at <= Self.repairHorizon else { return }
+        modifier = pid > 0 ? (pid, at) : nil
+    }
+
+    private func observedFront(_ frontPid: pid_t?, now: TimeInterval, pressedAt: TimeInterval? = nil) -> pid_t? {
+        guard let current, now - current.at <= Self.repairHorizon, let modifier, modifier.at <= (pressedAt ?? now),
+              let previous = current.origin ?? current.unrankedDeparture,
+              frontPid == previous.process.pid || frontPid == current.pid else { return frontPid }
+        return modifier.pid
+    }
+
+    /// The app took focus, but its window never reached the head of the list before we switched back.
+    /// Only that exact round trip may bypass a sibling that still ranks ahead of the chosen window.
+    func rapidReturn(frontPid: pid_t?, first: WindowIdentity?, now: TimeInterval, pressedAt: TimeInterval? = nil) -> WindowIdentity? {
+        guard let current, current.pid == observedFront(frontPid, now: now, pressedAt: pressedAt), current.target == first,
+              now - current.at <= Self.repairHorizon else { return nil }
+        return current.unrankedDeparture
+    }
+
     func returnWindow(frontPid: pid_t?, now: TimeInterval, pressedAt: TimeInterval? = nil) -> WindowIdentity? {
         guard let current, now - current.at <= Self.repairHorizon,
               let origin = current.origin, origin.process.pid != current.pid else { return nil }
+        let frontPid = observedFront(frontPid, now: now, pressedAt: pressedAt)
         // A second press already queued before we asked for focus cannot be a retry after a refusal.
         if current.pid != frontPid {
             guard origin.process.pid == frontPid, awaited == current,
@@ -155,6 +190,7 @@ struct FocusIntentPolicy {
     /// stop, so they are superseded with nothing to repair to.
     mutating func supersede() {
         current = nil
+        modifier = nil
         awaited = nil
         repairedAt = nil
     }
@@ -198,13 +234,19 @@ class FocusIntents {
         return body(&policy)
     }
 
-    func request(wid: CGWindowID, pid: pid_t, origin: WindowIdentity?) -> FocusGeneration {
-        withPolicy { $0.request(wid: wid, pid: pid, now: ProcessInfo.processInfo.systemUptime, origin: origin) }
+    func request(target: WindowIdentity, firstRanked: WindowIdentity?, frontPid: pid_t?) -> FocusGeneration {
+        withPolicy { $0.request(target: target, now: ProcessInfo.processInfo.systemUptime, firstRanked: firstRanked, frontPid: frontPid) }
     }
 
-    func returnWindow(frontPid: pid_t?, pressedAt: DispatchTime?) -> WindowIdentity? {
+    func modifierPressed(pid: pid_t, timestamp: UInt64) {
+        withPolicy { $0.modifierPressed(pid: pid, at: Double(timestamp) / 1_000_000_000) }
+    }
+
+    func returnTargets(frontPid: pid_t?, first: WindowIdentity?, pressedAt: DispatchTime?) -> (rapid: WindowIdentity?, origin: WindowIdentity?) {
         let press = pressedAt.map { Double($0.uptimeNanoseconds) / 1_000_000_000 }
-        return withPolicy { $0.returnWindow(frontPid: frontPid, now: ProcessInfo.processInfo.systemUptime, pressedAt: press) }
+        let now = ProcessInfo.processInfo.systemUptime
+        return withPolicy { ($0.rapidReturn(frontPid: frontPid, first: first, now: now, pressedAt: press),
+                             $0.returnWindow(frontPid: frontPid, now: now, pressedAt: press)) }
     }
 
     func supersede() {

@@ -397,7 +397,9 @@ class Window {
             // as cross-Space ran SLSSpaceSetFrontPSN on the CURRENT Space, re-fronting the previous app and
             // undoing the raise while the window stayed key (#5586, the Slack-after-sleep variant).
             // The window order is NOT moved here. It moves when the OS reports the focus (#6055).
-            let generation = FocusIntents.shared.request(wid: cgWindowId!, pid: application.pid, origin: Windows.switchOrigin)
+            let process = ProcessGeneration(pid: application.pid, generation: AttentionEngine.generation(of: application.pid))
+            let identity = WindowIdentity(process: process, wid: cgWindowId!)
+            let generation = FocusIntents.shared.request(target: identity, firstRanked: Windows.firstRankedWindow, frontPid: Applications.frontmostPid)
             Windows.promoteAttentionEvidence(cgWindowId!)
             let targetMaybeCrossSpace = !self.spaceIds.isEmpty && !self.spaceIds.contains(originSpaceId)
             let originFrontPid = targetMaybeCrossSpace
