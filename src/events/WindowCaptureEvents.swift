@@ -3,14 +3,33 @@ import ScreenCaptureKit
 
 @available(macOS 14.0, *)
 class WindowCaptureScreenshots {
-    // SCShareableContent.getExcludingDesktopWindows is expensive for the OS; we cache as much as possible.
-    // Wrapped in ConcurrentArray because reads and writes happen from different operations on
-    // BackgroundWork.screenshotsQueue, which is concurrent (maxConcurrentOperationCount = 8).
-    static let cachedSCWindows = ConcurrentArray<SCWindow>()
+    private static let cachedSCWindows = ConcurrentMap<CGWindowID, SCWindow>()
     private static let shareableContentLock = NSLock()
     private static let maxPendingShareableCaptures = 256
     private static var shareableCaptures = CaptureDiscovery<PendingCapture>(capacity: maxPendingShareableCaptures)
     private static let discoveryTimeoutSeconds = 5.0
+
+    static func cacheWindows(_ windows: [SCWindow]) {
+        let indexed = indexWindows(windows)
+        cachedSCWindows.withLock { $0 = indexed }
+    }
+
+    private static func indexWindows(_ windows: [SCWindow]) -> [CGWindowID: SCWindow] {
+        var indexed = [CGWindowID: SCWindow]()
+        indexed.reserveCapacity(windows.count)
+        for window in windows { indexed[window.windowID] = window }
+        return indexed
+    }
+
+    static func forgetWindows(_ ids: [CGWindowID]) {
+        guard !ids.isEmpty else { return }
+        BackgroundWork.screenshotsQueue.addOperation {
+            cachedSCWindows.withLock { cache in
+                for id in ids { cache[id] = nil }
+            }
+        }
+    }
+
     #if DEBUG
     private static var dropNextDiscovery = false
 
@@ -23,7 +42,7 @@ class WindowCaptureScreenshots {
     #endif
 
     struct CaptureRequest {
-        let window: Window
+        weak var window: Window?
         let size: CGSize
         let scaleFactor: CGFloat
         let isFullscreen: Bool
@@ -153,14 +172,14 @@ class WindowCaptureScreenshots {
                                               _ error: Error?) -> Bool {
         var windowsById = [CGWindowID: SCWindow]()
         if let content, error == nil {
-            for window in content.windows { windowsById[window.windowID] = window }
+            windowsById = indexWindows(content.windows)
         }
         shareableContentLock.lock()
         guard let pending = shareableCaptures.finish(generation: generation, contains: { windowsById[$0.wid] != nil }) else {
             shareableContentLock.unlock()
             return false
         }
-        if let content, error == nil { cachedSCWindows.withLock { $0 = content.windows } }
+        if content != nil, error == nil { cachedSCWindows.withLock { $0 = windowsById } }
         let next = shareableCaptures.begin()
         shareableContentLock.unlock()
         if let next { refreshShareableContent(next) }
@@ -196,7 +215,7 @@ class WindowCaptureScreenshots {
             var cachedWindows = [SCWindow]()
             var notCachedWindows = [CGWindowID]()
             for window in windows {
-                if let cachedWindow = (cache.first { $0.windowID == window }) {
+                if let cachedWindow = cache[window] {
                     cachedWindows.append(cachedWindow)
                 } else {
                     notCachedWindows.append(window)
@@ -211,16 +230,15 @@ class WindowCaptureScreenshots {
         // distinct key per resolution: a preview fetch must not be coalesced away by the thumbnail
         // capture of the same window submitted milliseconds earlier at show time
         let keyPrefix = request.fullRes ? "preview" : "capture"
-        // [weak window] avoids keeping a closed Window alive while the capture is queued or in-flight with the OS
-        Applications.screenshotThrottler.throttleOrProceed(key: "\(keyPrefix)-wid-\(scWindow.windowID)", queue: BackgroundWork.screenshotsQueue, priority: isPrioritized ? .high : .normal) { [weak window = request.window] in
-            guard !ActiveWindowCaptures.isTerminating, !ScreenLockEvents.isScreenLocked, let window else { return }
+        Applications.screenshotThrottler.throttleOrProceed(key: "\(keyPrefix)-wid-\(scWindow.windowID)", queue: BackgroundWork.screenshotsQueue, priority: isPrioritized ? .high : .normal) {
+            guard !ActiveWindowCaptures.isTerminating, !ScreenLockEvents.isScreenLocked, request.window != nil else { return }
             let area = captureArea(request, scWindow.windowID)
             let config = SCStreamConfiguration.forWindow(area?.size ?? request.size, scaleFactor, request.fullRes)
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
             // These APIs return before the OS answers, so `screenshotsQueue` cannot bound their concurrency.
             // The gate limits bursts that can wedge replayd machine-wide (#5861).
             ActiveWindowCaptures.run { finish in
-                guard !ActiveWindowCaptures.isTerminating, !ScreenLockEvents.isScreenLocked else {
+                guard !ActiveWindowCaptures.isTerminating, !ScreenLockEvents.isScreenLocked, let window = request.window else {
                     finish()
                     return
                 }

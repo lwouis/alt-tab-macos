@@ -814,16 +814,8 @@ class Windows {
             w.lastFocusOrder -= howManyToShift
             return false
         }
-        // Drop the cached `SCWindow` for any window we're removing. Otherwise the array
-        // grows over time as new shareable-content refreshes leave stale entries behind
-        // (see leak #5).
         if #available(macOS 14.0, *) {
-            let removedWids = Set(windows.compactMap { $0.cgWindowId })
-            if !removedWids.isEmpty {
-                BackgroundWork.screenshotsQueue.addOperation {
-                    WindowCaptureScreenshots.cachedSCWindows.withLock { $0.removeAll { removedWids.contains($0.windowID) } }
-                }
-            }
+            WindowCaptureScreenshots.forgetWindows(windows.compactMap { $0.cgWindowId })
         }
         for w in windows {
             bumpAppWindowSetVersion(w.application.pid)
@@ -831,9 +823,7 @@ class Windows {
                 WindowSurfaceInventory.cancelAcquisition(wid)
                 AXCallScheduler.shared.removeEntries(withPrefix: "wid-\(wid)-")
                 Applications.titleThrottler.removeEntry(withKey: "\(wid)-title")
-                // likewise both capture resolutions: the full-res Preview fetch keys on `preview-`
-                Applications.screenshotThrottler.removeEntry(withKey: "capture-wid-\(wid)")
-                Applications.screenshotThrottler.removeEntry(withKey: "preview-wid-\(wid)")
+                WindowThumbnails.forget(wid)
                 Applications.forgetTabRead(wid)
                 Applications.forgetAcquisitionFailure(wid)
             }
@@ -845,7 +835,7 @@ class Windows {
         if addWindowlessWindowIfNeeded {
             windows.forEach { $0.application.addWindowlessWindowIfNeeded(replacing: removed) }
         }
-        App.refreshOpenUiAfterExternalEvent([], windowRemoved: true)
+        App.refreshOpenUiAfterExternalEvent([])
     }
 }
 

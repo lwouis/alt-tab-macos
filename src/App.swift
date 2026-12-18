@@ -360,9 +360,8 @@ class App: AppCenterApplication {
         CGWarpMouseCursorPosition(point)
     }
 
-    static func refreshOpenUiAfterExternalEvent(_ windowsToScreenshot: [Window], windowRemoved: Bool = false,
-                                              immediately: Bool = false) {
-        WindowThumbnails.refreshAsync(windowsToScreenshot, .refreshUiAfterExternalEvent, windowRemoved: windowRemoved)
+    static func refreshOpenUiAfterExternalEvent(_ windowsToScreenshot: [Window], immediately: Bool = false) {
+        WindowThumbnails.refreshAsync(windowsToScreenshot, .refreshUiAfterExternalEvent)
         guard let session = SwitcherSession.current else { return }
         session.catalogueNeedsRefresh = !immediately
         if immediately {

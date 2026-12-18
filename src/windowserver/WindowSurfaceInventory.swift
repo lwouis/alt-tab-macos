@@ -9,6 +9,8 @@ struct WindowQueryGuard {
         self.requested = Set(requested)
     }
 
+    var count: Int { requested.count }
+
     var canReadAnotherRow: Bool { rowsRead < requested.count }
 
     mutating func beginRow() -> Bool {
@@ -86,10 +88,11 @@ enum CaptureArea {
 /// switch destination and must not prevent inactive-tab AX adoption from looking for it.
 enum WindowSurfaceInventory {
     private(set) static var byWindowId = [CGWindowID: WsRawWindow]()
-    private static var mutationSequence: UInt64 = 0
-    private static var lastMutation = [CGWindowID: UInt64]()
-    private static var lastProcessRemoval = [pid_t: UInt64]()
-    private static var latestAppliedSnapshot: UInt64 = 0
+    final class Snapshot {
+        fileprivate var changed = Set<CGWindowID>()
+        fileprivate var exited = Set<pid_t>()
+    }
+    private static var pendingSnapshot: Snapshot?
 
     /// Whether a whole-machine sweep has ever landed here. Until it has, this holds only the handful of rows
     /// single-window discoveries happened to upsert, so it cannot answer "what else does this app have on
@@ -144,33 +147,32 @@ enum WindowSurfaceInventory {
         pendingAcquisitions[wid] = nil
     }
 
-    /// Stamp a full snapshot when it is issued, before its WindowServer call leaves main. A targeted upsert
-    /// or removal that happens after this token must survive even when the older full answer lands later.
-    static func beginSnapshot() -> UInt64 {
-        mutationSequence += 1
-        return mutationSequence
+    /// Only changes made while the latest all-Space query is outstanding can conflict
+    /// with its answer. Window numbers otherwise accumulate for the entire login session.
+    static func beginSnapshot() -> Snapshot {
+        let snapshot = Snapshot()
+        pendingSnapshot = snapshot
+        return snapshot
     }
 
-    /// `issuedAt` defaults to a token taken right now, which is only right when the rows were fetched
-    /// synchronously. The asynchronous caller must stamp its own with `beginSnapshot()` BEFORE its query
-    /// leaves main, or a targeted mutation made while that query was in flight loses to the stale answer.
-    static func replace(_ rows: [WsRawWindow], issuedAt: UInt64? = nil) {
-        let issuedAt = issuedAt ?? beginSnapshot()
-        guard issuedAt >= latestAppliedSnapshot else { return }
-        latestAppliedSnapshot = issuedAt
-        let answer = Dictionary(uniqueKeysWithValues: rows.map { ($0.wid, $0) })
-        for (wid, row) in answer where (lastMutation[wid] ?? 0) <= issuedAt
-            && (lastProcessRemoval[row.pid] ?? 0) <= issuedAt {
-            if let previous = byWindowId[wid], previous.pid != row.pid { cancelAcquisition(wid) }
-            byWindowId[wid] = row
-            lastMutation[wid] = issuedAt
+    @discardableResult
+    static func replace(_ rows: [WsRawWindow], issuedAt snapshot: Snapshot) -> Bool {
+        guard pendingSnapshot === snapshot else { return false }
+        pendingSnapshot = nil
+        var present = Set<CGWindowID>()
+        present.reserveCapacity(rows.count)
+        for row in rows {
+            present.insert(row.wid)
+            guard !snapshot.changed.contains(row.wid), !snapshot.exited.contains(row.pid) else { continue }
+            if let previous = byWindowId[row.wid], previous.pid != row.pid { cancelAcquisition(row.wid) }
+            byWindowId[row.wid] = row
         }
-        for wid in byWindowId.keys where answer[wid] == nil && (lastMutation[wid] ?? 0) <= issuedAt {
+        for wid in byWindowId.keys where !present.contains(wid) && !snapshot.changed.contains(wid) {
             byWindowId.removeValue(forKey: wid)
-            lastMutation[wid] = issuedAt
         }
         for wid in pendingAcquisitions.keys where byWindowId[wid] == nil { cancelAcquisition(wid) }
         hasFullSnapshot = true
+        return true
     }
 
     /// The visible surfaces of one process, for the callers that need to reason about an app's own window
@@ -181,29 +183,26 @@ enum WindowSurfaceInventory {
     }
 
     static func upsert(_ rows: [WsRawWindow]) {
-        mutationSequence += 1
         for row in rows {
             if let previous = byWindowId[row.wid], previous.pid != row.pid { cancelAcquisition(row.wid) }
             byWindowId[row.wid] = row
-            lastMutation[row.wid] = mutationSequence
+            pendingSnapshot?.changed.insert(row.wid)
         }
     }
 
     static func remove(pid: pid_t) {
-        mutationSequence += 1
-        lastProcessRemoval[pid] = mutationSequence
+        pendingSnapshot?.exited.insert(pid)
         for wid in byWindowId.values.filter({ $0.pid == pid }).map({ $0.wid }) {
             byWindowId.removeValue(forKey: wid)
             cancelAcquisition(wid)
-            lastMutation[wid] = mutationSequence
+            pendingSnapshot?.changed.insert(wid)
         }
     }
 
     static func remove(_ wid: CGWindowID) {
-        mutationSequence += 1
         byWindowId.removeValue(forKey: wid)
         cancelAcquisition(wid)
-        lastMutation[wid] = mutationSequence
+        pendingSnapshot?.changed.insert(wid)
     }
 
     static func raw(_ wid: CGWindowID) -> WsRawWindow? {

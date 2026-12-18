@@ -66,7 +66,6 @@ class Applications {
     /// still match) and says why each is load-bearing. Dropped in `removeRunningApplications` alongside the
     /// other per-pid caches.
     static var refusedByDiscovery = [pid_t: RefusedApplication]()
-    private static var latestWindowServerScan: UInt64 = 0
 
     static func noteAcquisitionFailed(_ wid: CGWindowID, _ pid: pid_t, _ situation: UInt64) {
         // The sweep already refuses to ask in the dark (`refreshWindowsViaWindowServer`); this is the same
@@ -208,9 +207,7 @@ class Applications {
         // owns the per-window membership map; here we only need the wid set.
         let allSpaceIds = Spaces.idsAndIndexes.map { $0.0 }
         guard !allSpaceIds.isEmpty else { return }
-        latestWindowServerScan += 1
-        let scanSequence = latestWindowServerScan
-        let inventorySequence = WindowSurfaceInventory.beginSnapshot()
+        let inventory = WindowSurfaceInventory.beginSnapshot()
         let queriedWids = Set(Windows.list.compactMap { $0.cgWindowId })
         CGSCallScheduler.run {
             let allSpaceWids = CGSCallScheduler.windowsInSpaces(allSpaceIds, true)
@@ -220,11 +217,10 @@ class Applications {
             let allWids = Set(allSpaceWids)
             let rawWindows = WindowServerQuery.query(allSpaceWids)
             DispatchQueue.main.async {
-                guard scanSequence == latestWindowServerScan else {
-                    Logger.debug { "windowScan drop stale issue=\(scanSequence) latest=\(latestWindowServerScan)" }
+                guard WindowSurfaceInventory.replace(rawWindows, issuedAt: inventory) else {
+                    Logger.debug { "windowScan drop stale inventory" }
                     return
                 }
-                WindowSurfaceInventory.replace(rawWindows, issuedAt: inventorySequence)
                 // Consume the inventory's accepted version of each row. A targeted query may have updated
                 // one after this snapshot was issued; feeding the original answer onward would bypass the
                 // very ordering fence `replace` just applied.
@@ -887,7 +883,12 @@ class Applications {
             }
             DispatchQueue.main.async {
                 defer { finish() }
-                for (wid, chain) in chains { applyDiscoveredChain(wid, chain) }
+                var requests = [pid_t: [CGWindowID: WsRawWindow]]()
+                for (wid, chain) in chains {
+                    guard let row = applyDiscoveredChain(wid, chain) else { continue }
+                    requests[row.pid, default: [:]][row.wid] = row
+                }
+                for (pid, rows) in requests { acquireDiscoveredWindows(pid, rows) }
             }
         }
     }
@@ -897,20 +898,20 @@ class Applications {
         discoveryReads.request([wid])
     }
 
-    private static func applyDiscoveredChain(_ wid: CGWindowID, _ chain: WindowParentChain.Resolution) {
-        guard let raw = chain.rows.last else { return }
+    private static func applyDiscoveredChain(_ wid: CGWindowID, _ chain: WindowParentChain.Resolution) -> WsRawWindow? {
+        guard let raw = chain.rows.last else { return nil }
         WindowSurfaceInventory.upsert(chain.rows)
-        guard !chain.rows.contains(where: LocalWindowTracking.isAuxiliary) else { return }
+        guard !chain.rows.contains(where: LocalWindowTracking.isAuxiliary) else { return nil }
         if raw.pid == getpid() {
             NativeAppWindows.synchronize(raw.wid)
-            return
+            return nil
         }
         for parent in chain.rows.dropFirst() { WindowServerEvents.subscribe(parent.wid) }
         if chain.stop != .root {
             Logger.warning { "stopped WindowServer parent chain for #\(wid) at #\(raw.wid): \(chain.stop)" }
         }
         guard WindowAdmissionResolver.shouldAcquireSemantics(PhysicalSurface(raw)) ||
-                Windows.byWindowId[raw.wid]?.admissionEvidence == .attention else { return }
+                Windows.byWindowId[raw.wid]?.admissionEvidence == .attention else { return nil }
         // Opt in HERE, not on the raw 811: the physical acquisition verdict is only known once the
         // query above answers, and subscribing before it put every menu, tooltip and Dock indicator
         // on our per-window stream.
@@ -933,15 +934,30 @@ class Applications {
         // unshown for good. Proceed until AX has described it, not merely until it has an element: an
         // element adopted from a notification (`applyObservedElement`) only had its role read, and skipping
         // here then kept a surface admission rejects on its subrole, e.g. Little Arc's `AXSystemDialog` (#6092).
-        guard Windows.byWindowId[raw.wid]?.semanticSurface == nil,
-              let app = findOrCreate(raw.pid) else { return }
-        AXCallScheduler.shared.schedule(key: "wid-\(raw.wid)-acquire", context: app.debugId, pid: raw.pid, scan: true) {
-            guard let element = WindowElementAcquisition.element(for: raw.wid, pid: raw.pid,
-                route: .currentSpaceViaApplicationWindows) else { return DispatchQueue.main.async { retryAcquisition(raw.wid) } }
+        return Windows.byWindowId[raw.wid]?.semanticSurface == nil ? raw : nil
+    }
+
+    /// The physical batch can contain several roots of the same app, including a root reached
+    /// through multiple children. Read the app's published list once. A missing root keeps its
+    /// own retry budget and never triggers the inventory's other-Space scan.
+    private static func acquireDiscoveredWindows(_ pid: pid_t, _ rows: [CGWindowID: WsRawWindow]) {
+        guard let app = findOrCreate(pid) else { return }
+        let requested = Set(rows.keys)
+        let key = WindowAcquisitionPolicy.discoveryKey(pid, requested)
+        AXCallScheduler.shared.schedule(key: key, context: app.debugId, pid: pid, scan: true) {
+            let elements = WindowElementAcquisition.published(requested, pid: pid).requested
             DispatchQueue.main.async {
-                guard WindowSurfaceInventory.raw(raw.wid)?.pid == raw.pid else { return }
-                acquisitionRetries[raw.wid] = nil
-                addDiscoveredWindow(element, raw, app)
+                guard !app.isTerminated else { return }
+                for (wid, raw) in rows {
+                    guard WindowSurfaceInventory.raw(wid)?.pid == pid,
+                          Windows.byWindowId[wid]?.semanticSurface == nil else { continue }
+                    guard let element = elements[wid] else {
+                        retryAcquisition(wid)
+                        continue
+                    }
+                    acquisitionRetries[wid] = nil
+                    addDiscoveredWindow(element, raw, app)
+                }
             }
         }
     }

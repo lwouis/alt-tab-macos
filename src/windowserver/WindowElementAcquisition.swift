@@ -4,8 +4,8 @@ import Cocoa
 /// There is no wid->element API (RE-confirmed: the AX↔wid bridge is one-directional), so this enumerates the
 /// owning app's window elements and matches by wid — one batched attribute read
 /// (`windowsIncludingKeyAndMain`) covers the current Space plus the app's key/main window whatever Space that
-/// is on, and the remote-token brute-force covers the rest. The inventory batches all requested wids of one
-/// process through both reads; event paths can still ask for one. Mach IPC; call off the main thread. No
+/// is on, and the remote-token brute-force covers the rest. Physical events share the published list within each
+/// process. Only the full inventory shares both reads. Mach IPC; call off the main thread. No
 /// Specs/Tests triad (impure — verified at runtime). See README.md.
 enum WindowElementAcquisition {
     /// **"Not found" and "could not ask" are different answers**, and one caller condemns a window on the
@@ -21,6 +21,15 @@ enum WindowElementAcquisition {
         case noAnswer
     }
 
+    static func published(_ wids: Set<CGWindowID>, pid: pid_t,
+                          inventory: Set<CGWindowID>? = nil) -> WindowAcquisitionPolicy.Published<AXUIElement> {
+        guard pid != AXUIElement.currentProcessPid, !wids.isEmpty else { return .init() }
+        let app = AXUIElementCreateApplication(pid)
+        let elements = (try? app.windowsIncludingKeyAndMain()) ?? []
+        return WindowAcquisitionPolicy.matchPublished(elements, requested: wids,
+            inventory: inventory) { try? $0.cgWindowId() }
+    }
+
     /// Resolve one inventory pass's complete wid set for a process. The app's published windows are read
     /// once, then every wid they did not cover shares one remote-token traversal and one 250ms budget. Missing
     /// entries are not an absence verdict: the traversal is time-bounded, so the caller retains its existing
@@ -32,10 +41,7 @@ enum WindowElementAcquisition {
                          inventory: Set<CGWindowID>?) -> WindowAcquisitionPolicy.Published<AXUIElement> {
         let wids = Set(rows.map { $0.wid })
         guard pid != AXUIElement.currentProcessPid, !wids.isEmpty else { return .init() }
-        let app = AXUIElementCreateApplication(pid)
-        let published = (try? app.windowsIncludingKeyAndMain()) ?? []
-        var result = WindowAcquisitionPolicy.matchPublished(published, requested: wids,
-            inventory: inventory) { try? $0.cgWindowId() }
+        var result = published(wids, pid: pid, inventory: inventory)
         guard result.requested.count < wids.count else { return result }
         let missing = wids.subtracting(Set(result.requested.keys))
         result.requested.merge(AXUIElement.windowsByBruteForce(pid, missing)) { current, _ in current }

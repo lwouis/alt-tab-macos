@@ -361,7 +361,7 @@ class ScreenRecordingPermission {
                 // this callback runs on a GCD queue, not on the thread that called getWithCompletionHandler
                 if #available(macOS 14.0, *), let shareableContent, error == nil {
                     BackgroundWork.screenshotsQueue.addOperation {
-                        WindowCaptureScreenshots.cachedSCWindows.withLock { $0 = shareableContent.windows }
+                        WindowCaptureScreenshots.cacheWindows(shareableContent.windows)
                     }
                 }
                 completion(error != nil ? false : (shareableContent != nil))

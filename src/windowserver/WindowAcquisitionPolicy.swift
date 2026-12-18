@@ -4,12 +4,19 @@ import Cocoa
 /// subrole/title/tabs and the raise/minimize/close/fullscreen actions still need an AX element, and there is
 /// NO wid→element API (RE-confirmed: the AX↔wid bridge is one-directional), so elements are acquired by
 /// enumerate-and-match (then cached). This enum names the two acquisition routes; `WindowElementAcquisition`
-/// executes one for an event-driven wid or for an inventory batch belonging to one process.
+/// executes one for an event or inventory batch belonging to one process.
 enum WindowAcquisitionPolicy {
     /// How to get the AX element for a newly-discovered wid.
     enum Route: Equatable {
         case currentSpaceViaApplicationWindows  // cheap: one batched read of the app's published windows, match by wid
         case otherSpaceViaBruteForce            // _AXUIElementCreateWithRemoteToken enumeration, targeted + cached
+    }
+
+    /// The scheduler keeps only the last pending request per key. A partial overlap
+    /// must not supersede a batch, and closing one window cannot cancel its siblings.
+    static func discoveryKey(_ pid: pid_t, _ requested: Set<CGWindowID>) -> String {
+        if requested.count == 1, let wid = requested.first { return "wid-\(wid)-acquire" }
+        return "pid-\(pid)-acquire-" + requested.sorted().map(String.init).joined(separator: ",")
     }
 
     struct Published<Element> {

@@ -19,7 +19,14 @@ enum WindowThumbnails {
     }
 
     /// ≤1 background capture of a given focused window per 800ms.
-    static let focusedCaptureThrottler = ThrottlerWithKey(delayInMs: 800)
+    private static let focusedCaptureThrottler = ThrottlerWithKey(delayInMs: 800)
+
+    static func forget(_ wid: CGWindowID) {
+        partialFrameRetries[wid] = nil
+        focusedCaptureThrottler.removeEntry(withKey: "\(wid)")
+        Applications.screenshotThrottler.removeEntry(withKey: "capture-wid-\(wid)")
+        Applications.screenshotThrottler.removeEntry(withKey: "preview-wid-\(wid)")
+    }
 
     /// Capture the just-focused window's thumbnail in the BACKGROUND (switcher closed). When that window later
     /// backgrounds as a new tab takes over, its tile is kept visible (`windowsHeldVisibleForTab`) but a
@@ -149,8 +156,8 @@ enum WindowThumbnails {
     /// macOS 26+): full-resolution frames for the Preview panel are fetched separately and just-in-time
     /// by `fetchPreviewFrames` into the session's capped cache, so idle RAM stays small and a show
     /// doesn't burst N full-res captures at the system capture path (#5861).
-    static func refreshAsync(_ windows: [Window], _ source: RefreshCausedBy, windowRemoved: Bool = false, prioritizedIds: Set<CGWindowID>? = nil, force: Bool = false) {
-        guard (!windows.isEmpty || windowRemoved) && ScreenRecordingPermission.status == .granted
+    static func refreshAsync(_ windows: [Window], _ source: RefreshCausedBy, prioritizedIds: Set<CGWindowID>? = nil, force: Bool = false) {
+        guard !windows.isEmpty && ScreenRecordingPermission.status == .granted
                && !ScreenLockEvents.isScreenLocked
                && Preferences.anyShortcutShowsWindowCaptures
                // `force` = a targeted background capture of the frontmost window (captureFocusedInBackground),
@@ -165,7 +172,7 @@ enum WindowThumbnails {
                 eligibleWindows.append(window)
             }
         }
-        guard (!eligibleWindows.isEmpty || windowRemoved) else { return }
+        guard !eligibleWindows.isEmpty else { return }
         // ScreenCaptureKit's capture path is unreliable before macOS 26: macOS 14 crashes inside Apple's own
         // teardown (-[SCStreamManager serverDidDisconnect], a top crash in 11.3.0) and macOS 15 hits the bugs
         // in #5190 (https://github.com/lwouis/alt-tab-macos/issues/5190). Apple rewrote ScreenCaptureKit's

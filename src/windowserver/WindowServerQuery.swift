@@ -13,7 +13,7 @@ enum WindowServerQuery {
         let iterator = SLSWindowQueryResultCopyWindows(result).takeRetainedValue()
         var out: [WsRawWindow] = []
         var guardrail = WindowQueryGuard(wids)
-        out.reserveCapacity(Set(wids).count)
+        out.reserveCapacity(guardrail.count)
         while guardrail.canReadAnotherRow && SLSWindowIteratorAdvance(iterator) {
             guard guardrail.beginRow() else { break }
             let wid = SLSWindowIteratorGetWindowID(iterator)
