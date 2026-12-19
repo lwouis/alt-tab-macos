@@ -69,8 +69,8 @@ enum SearchDiscoveryPolicy {
             return exposures == 0 ? windowCount < searchFirstWindows : !lastWasExtraShortcut
         }
 
-        func canPresent(at now: Date) -> Bool {
-            guard exposures >= 0, exposures < maximumExposures else { return false }
+        func canPresent(at now: Date, messageShownToday: Bool = false) -> Bool {
+            guard !messageShownToday, exposures >= 0, exposures < maximumExposures else { return false }
             guard let lastExposure else { return exposures == 0 }
             return now.timeIntervalSince(lastExposure) >= cooldown
         }

@@ -76,7 +76,7 @@ enum PendingDismissAction {
 /// Presentation requests handled by `ProPromptHost`.
 enum ProPromptAction {
     case showWelcome                                      // [A] Day 1
-    case showDay4Tour                                     // [H] Day 4
+    case showDay4Tour                                     // [H] Days 4–7
     case showDay15FullUpgrade(HardGateReason?)            // [C] Day 15 full upgrade
     case showDay15HardGatePopover(HardGateReason?)        // [E] post-[C] hard-gate popover
     case showDay35Final                                   // [G] Day 35
@@ -289,8 +289,7 @@ class ProTransitionManager {
         switch action {
         case let .showFullUpgrade(feature): showFullUpgradeWindow(for: feature)
         case .showDay4Tour:
-            guard ProTransitionManagerTestable.day4TourDays.contains(licenseManager.daysSinceTrialStart), !userOptedOut,
-                  Preferences.effectiveAppearanceStyle(0) == .thumbnails else { return }
+            guard ProTransitionManagerTestable.evaluateSwitcherOpen(currentState()) == .showDay4Tour else { return }
             emit(.showDay4Tour)
         case .showDay35Final:
             guard ProTransitionManagerTestable.evaluateSwitcherOpen(currentState()) == .showDay35Final else { return }
@@ -302,7 +301,7 @@ class ProTransitionManager {
     }
 
     /// Called from App.showUiOrCycleSelection() at the start of a fresh switcher session (not on cycle).
-    /// Decides whether to queue a Day 4 tour or a post-expiration free-pass + [C] for after dismissal.
+    /// Decides whether to queue a style tour or a post-expiration free-pass + [C] for after dismissal.
     func onSwitcherShown() {
         guard !switcherIsShown else { return }
         refreshFreePassPreferencesIfNeeded()
@@ -314,11 +313,7 @@ class ProTransitionManager {
         deferredPrompt = nil
         if case .showLateReminder = pendingDismissAction { pendingDismissAction = nil }
         let snapshot = currentState()
-        let action = ProTransitionManagerTestable.evaluateSwitcherOpen(snapshot)
-        if snapshot.daysSinceTrialStart == 3 && !snapshot.hasSeenDay4Tour {
-            state.hasSeenDay4Tour = true
-        }
-        switch action {
+        switch ProTransitionManagerTestable.evaluateSwitcherOpen(snapshot) {
         case .showDay4Tour:
             state.hasSeenDay4Tour = true
             state.day4TourDeferred = true

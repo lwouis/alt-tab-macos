@@ -113,7 +113,8 @@ final class SearchDiscoveryHint {
         guard session.searchDiscovery.isReady(current: SwitcherSession.current?.searchDiscovery,
                                               now: ProcessInfo.processInfo.systemUptime),
               let shortcut = offeredExtra?.shortcut ?? search, session.searchDiscovery.isEligible(context: context(), history: history),
-              !session.searchDiscovery.recordsHistory || history.canPresent(at: now),
+              !session.searchDiscovery.recordsHistory || history.canPresent(at: now,
+                  messageShownToday: ProTransitionManager.shared.state.messageShownToday(now)),
               TilesPanel.shared.isVisible, TilesPanel.shared.alphaValue > 0 else { return }
         let hint = panel ?? SearchDiscoveryPanel()
         panel = hint

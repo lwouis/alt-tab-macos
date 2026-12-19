@@ -55,7 +55,7 @@ enum ProTransitionManagerTestable {
 
     /// What should happen when the switcher is opened (a fresh summon, not a cycle)?
     enum SwitcherOpenAction: Equatable {
-        case showDay4Tour          // [H] — fires once on Day 4
+        case showDay4Tour          // [H] — once on days 4–7
         case showDay35Final
         case showExpiration
         case triggerFreePass       // post-expiration first summon when a Pro style or shortcut was configured
@@ -94,16 +94,12 @@ enum ProTransitionManagerTestable {
     }
 
     /// Fresh-session opportunities are presented only after dismissal. An interrupted expiration
-    /// announcement remains eligible; an interrupted Day 35 reminder retries only on that day. Day 4 consumes
-    /// its first session unless the tour could not be presented: it then waits for a later session, on Day 4 or 5.
-    /// A user absent on Day 4 gets no Day 5 catch-up.
+    /// announcement remains eligible; an interrupted Day 35 reminder retries only on that day.
     static func evaluateSwitcherOpen(_ s: State) -> SwitcherOpenAction {
         if s.isAwaitingTrial || s.isPro { return .noop }
         if s.isTrialActive {
-            let firstDay4Session = s.daysSinceTrialStart == 3 && !s.hasSeenDay4Tour
-            let blockedEarlier = s.day4TourDeferred && day4TourDays.contains(s.daysSinceTrialStart)
-            if (firstDay4Session || blockedEarlier) && s.usesThumbnails && !s.userOptedOut &&
-                !s.messageShownToday { return .showDay4Tour }
+            if day4TourDays.contains(s.daysSinceTrialStart), !s.hasSeenDay4Tour || s.day4TourDeferred,
+               s.usesThumbnails, !s.userOptedOut, !s.messageShownToday { return .showDay4Tour }
             return .noop
         }
         // Trial expired: trigger free-pass + [C] on first summon, regardless of which Pro features were
@@ -129,8 +125,8 @@ enum ProTransitionManagerTestable {
         switcherIsShown || !awaitingDismissalDelay
     }
 
-    /// Days 4 and 5, zero-based.
-    static let day4TourDays = 3 ... 4
+    /// Days 4 through 7, zero-based.
+    static let day4TourDays = 3 ... 6
 
     /// Days 13 and 14, zero-based.
     static let badgeDotDays = 12 ... 13
