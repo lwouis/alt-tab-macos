@@ -116,6 +116,12 @@ enum WindowAdmissionResolver {
                         describedSiblings: [PhysicalSurface] = []) -> SwitchDestinationDecision {
         guard physical.wid != 0 else { return .reject(.invalidWindowId) }
         guard physical.parentWid == 0 else { return .represent(parentWid: physical.parentWid, .attachedSurface) }
+        // Bridge 17.0.2 on macOS 27.3 calls its document a floating layout area, even when
+        // minimized. It never sets AXMain and drops AXFocusedWindow on minimization (WL-36).
+        if let semantic, semantic.role == kAXLayoutAreaRole, semantic.subrole == kAXFloatingWindowSubrole,
+           semantic.hasTitle, physical.level == normalLevel, physical.isSubstantial {
+            return .destination(.customWindowRoot)
+        }
         if let semantic, isAuxiliary(semantic.subrole) { return .reject(.auxiliarySurface) }
         if evidence == .attention { return attentionDecision(physical, semantic, describedSiblings) }
         guard let semantic else { return .latent(.awaitingAccessibility) }
@@ -173,9 +179,8 @@ enum WindowAdmissionResolver {
     /// strip takes focus the moment it appears — so a placement rule that discovery applied and attention did
     /// not would only delay the surface by one focus event.
     ///
-    /// What attention does buy is the benefit of the doubt on meaning. A role that is not a window still
-    /// refuses it: that is the flattest refusal accessibility can make, and a surface the app calls a group is
-    /// not a switch destination however the focus got there. A role it FAILED to read is not that refusal — a
+    /// What attention does buy is the benefit of the doubt on meaning. A non-window role still needs
+    /// independent evidence from discovery. A role it FAILED to read is not that refusal — a
     /// nil role is the absence of an answer, and reading absence as a verdict is the mistake
     /// `WindowElementAcquisition` exists to prevent.
     ///
