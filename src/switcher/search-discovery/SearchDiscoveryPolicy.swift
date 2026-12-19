@@ -2,6 +2,7 @@ import Foundation
 
 enum SearchDiscoveryPolicy {
     static let minimumWindows = 8
+    static let searchFirstWindows = 25
     static let maximumExposures = 3
     static let cooldown: TimeInterval = 72 * 60 * 60
     static let displayDelay: TimeInterval = 1
@@ -14,7 +15,7 @@ enum SearchDiscoveryPolicy {
 
         var isEligible: Bool {
             switch self {
-            case let .trial(day): return (1...10).contains(day) && day != 3
+            case let .trial(day): return (1..<LicenseManager.trialDuration).contains(day) && day != 3
             case .pro: return false
             case .locked: return false
             }
@@ -61,6 +62,12 @@ enum SearchDiscoveryPolicy {
         }
 
         mutating func recordSearch() { hasSearched = true }
+
+        func prefersExtraShortcut(windowCount: Int, canSearch: Bool) -> Bool {
+            guard hasUsedExtraShortcut == false else { return false }
+            guard hasSearched == false, canSearch, windowCount >= minimumWindows else { return true }
+            return exposures == 0 ? windowCount < searchFirstWindows : !lastWasExtraShortcut
+        }
 
         func canPresent(at now: Date) -> Bool {
             guard exposures >= 0, exposures < maximumExposures else { return false }

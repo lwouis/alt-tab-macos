@@ -101,12 +101,9 @@ final class SearchDiscoveryHint {
 
     private func presentIfEligible(_ session: SwitcherSession) {
         MainThreadStall.step()
-        offeredExtra = extraShortcutCandidate()
-        let preferExtra = !history.lastWasExtraShortcut && offeredExtra != nil && history.hasUsedExtraShortcut == false
-        if !preferExtra, history.hasSearched == false, usableShortcut() != nil,
-           Windows.list.count(where: { $0.shouldShowTheUser && !$0.isWindowlessApp }) >= SearchDiscoveryPolicy.minimumWindows {
-            offeredExtra = nil
-        }
+        let search = usableShortcut()
+        offeredExtra = history.prefersExtraShortcut(windowCount: windowCount, canSearch: search.flatMap(SearchDiscoveryShortcut.label) != nil)
+            ? extraShortcutCandidate() : nil
         #if DEBUG
         if session.searchDiscovery.isPreview {
             offeredExtra = session.searchDiscovery.previewsExtraShortcut ? extraShortcutCandidate() : nil
@@ -115,7 +112,7 @@ final class SearchDiscoveryHint {
         let now = LicenseManager.shared.clock.now
         guard session.searchDiscovery.isReady(current: SwitcherSession.current?.searchDiscovery,
                                               now: ProcessInfo.processInfo.systemUptime),
-              let shortcut = offeredExtra?.shortcut ?? usableShortcut(), session.searchDiscovery.isEligible(context: context(), history: history),
+              let shortcut = offeredExtra?.shortcut ?? search, session.searchDiscovery.isEligible(context: context(), history: history),
               !session.searchDiscovery.recordsHistory || history.canPresent(at: now),
               TilesPanel.shared.isVisible, TilesPanel.shared.alphaValue > 0 else { return }
         let hint = panel ?? SearchDiscoveryPanel()
@@ -209,6 +206,10 @@ final class SearchDiscoveryHint {
         return SearchDiscoveryPolicy.frame(size: size, switcher: TilesPanel.shared.frame, visibleScreen: screen.visibleFrame)
     }
 
+    private var windowCount: Int {
+        Windows.list.count { $0.shouldShowTheUser && !$0.isWindowlessApp }
+    }
+
     private func context() -> SearchDiscoveryPolicy.Context {
         let license = LicenseManager.shared
         let access: SearchDiscoveryPolicy.Access
@@ -218,7 +219,7 @@ final class SearchDiscoveryHint {
         case .trialNotStarted, .trialExpired, .proExpired: access = .locked
         }
         return SearchDiscoveryPolicy.Context(access: access,
-            windowCount: Windows.list.count { $0.shouldShowTheUser && !$0.isWindowlessApp },
+            windowCount: windowCount,
             enabled: CachedUserDefaults.bool("showSearchHint"), optedOut: ProTransitionManager.shared.userOptedOut,
             searchActive: TilesView.isSearchModeOn,
             blockedByOtherUI: isOtherUIBlocking || ProTransitionManager.shared.hasPendingPrompt,
