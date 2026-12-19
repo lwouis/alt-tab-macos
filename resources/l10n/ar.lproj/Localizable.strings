@@ -158,6 +158,7 @@
 "Ideas" = "أفكار";
 "Ignore shortcuts" = "تجاهل الاختصارات";
 "Import settings…" = "استيراد الإعدادات…";
+"In the switcher, press %@ and type a window title or app name." = "في مبدّل النوافذ، اضغط على %@ ثم اكتب عنوان نافذة أو اسم تطبيق.";
 "Invalid license key." = "مفتاح الترخيص غير صالح.";
 "It's still here whenever you need it" = "لا يزال متاحًا متى احتجت إليه";
 "Japan" = "اليابان";

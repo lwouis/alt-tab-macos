@@ -5,6 +5,7 @@ final class ProJourneyView: NSStackView {
     private let heading = NSTextField(wrappingLabelWithString: "")
     private let usage = NSTextField(wrappingLabelWithString: "")
     private let illustration = NSStackView()
+    private let searchInstruction: ProSearchInstruction?
     private let purchase = NSStackView()
     private let tabs: NSSegmentedControl
     private var evidence = ProJourneyEvidence()
@@ -18,6 +19,7 @@ final class ProJourneyView: NSStackView {
     /// Prompts supply evidence before presentation. Settings may adopt loaded history only while hidden.
     init(width: CGFloat, preferred: ProJourneyFeature? = nil, evidence: ProJourneyEvidence? = nil) {
         contentWidth = width
+        searchInstruction = evidence == nil ? ProSearchInstruction(wrappingLabelWithString: "") : nil
         self.preferred = preferred
         self.evidence = evidence ?? ProJourneyEvidence()
         selected = self.evidence.openingFeature(requested: preferred)
@@ -56,6 +58,12 @@ final class ProJourneyView: NSStackView {
             item.translatesAutoresizingMaskIntoConstraints = false
             addArrangedSubview(item)
             item.widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
+        if let searchInstruction {
+            searchInstruction.translatesAutoresizingMaskIntoConstraints = false
+            searchInstruction.preferredMaxLayoutWidth = width
+            addArrangedSubview(searchInstruction)
+            searchInstruction.widthAnchor.constraint(equalToConstant: width).isActive = true
         }
         render()
         if evidence == nil { refresh() }
@@ -124,6 +132,9 @@ final class ProJourneyView: NSStackView {
         for arrangedSubview in illustration.arrangedSubviews {
             illustration.removeArrangedSubview(arrangedSubview); arrangedSubview.removeFromSuperview()
         }
+        searchInstruction?.update(feature: selected, license: LicenseManager.shared.state,
+            startsInSearch: Preferences.effectiveShortcutStyle(0) == .searchOnRelease,
+            shortcut: SearchDiscoveryHint.usableShortcut(for: 0))
         usage.stringValue = ""
         switch selected {
         case .search:

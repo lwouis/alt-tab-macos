@@ -488,6 +488,9 @@
 /* No comment provided by engineer. */
 "Import settings…" = "Import settings…";
 
+/* Search in Pro settings. The placeholder is the configured shortcut. */
+"In the switcher, press %@ and type a window title or app name." = "In the switcher, press %@ and type a window title or app name.";
+
 /* No comment provided by engineer. */
 "Invalid license key." = "Invalid license key.";
 

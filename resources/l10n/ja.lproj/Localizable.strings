@@ -158,6 +158,7 @@
 "Ideas" = "アイデア";
 "Ignore shortcuts" = "ショートカットを無視";
 "Import settings…" = "設定を読み込む…";
+"In the switcher, press %@ and type a window title or app name." = "ウィンドウ切り替え画面で %@ を押し、ウィンドウのタイトルまたはアプリ名を入力します。";
 "Invalid license key." = "ライセンスキーが無効です。";
 "It's still here whenever you need it" = "必要なときはいつでもご利用いただけます";
 "Japan" = "日本";

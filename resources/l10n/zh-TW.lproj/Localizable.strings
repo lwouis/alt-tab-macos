@@ -158,6 +158,7 @@
 "Ideas" = "靈感";
 "Ignore shortcuts" = "忽略快速鍵";
 "Import settings…" = "輸入設定…";
+"In the switcher, press %@ and type a window title or app name." = "在切換器中按下 %@，然後輸入視窗標題或 App 名稱。";
 "Invalid license key." = "授權金鑰無效。";
 "It's still here whenever you need it" = "需要時隨時可用";
 "Japan" = "日本";

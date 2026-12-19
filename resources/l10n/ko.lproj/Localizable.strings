@@ -158,6 +158,7 @@
 "Ideas" = "아이디어";
 "Ignore shortcuts" = "단축키 무시";
 "Import settings…" = "설정 가져오기…";
+"In the switcher, press %@ and type a window title or app name." = "전환기에서 %@ 키를 누르고 윈도우 제목이나 앱 이름을 입력하세요.";
 "Invalid license key." = "유효하지 않은 라이선스 키입니다.";
 "It's still here whenever you need it" = "필요할 때 언제든 사용할 수 있어요";
 "Japan" = "일본";

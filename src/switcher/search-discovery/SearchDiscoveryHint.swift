@@ -236,9 +236,12 @@ final class SearchDiscoveryHint {
     }
 
     private func usableShortcut() -> Shortcut? {
+        Self.usableShortcut(for: SwitcherSession.activeShortcutIndex)
+    }
+
+    static func usableShortcut(for index: Int) -> Shortcut? {
         guard let shortcut = ControlsTab.shortcuts["searchShortcut"]?.shortcut,
               shortcut.keyCode != .none || !shortcut.modifierFlags.isEmpty else { return nil }
-        let index = SwitcherSession.activeShortcutIndex
         let hold = ControlsTab.shortcuts[Preferences.indexToName("holdShortcut", index)]?.shortcut.carbonModifierFlags.cleaned() ?? 0
         let modifiers = shortcut.carbonModifierFlags.cleaned() | hold
         let next = Preferences.indexToName("nextWindowShortcut", index)

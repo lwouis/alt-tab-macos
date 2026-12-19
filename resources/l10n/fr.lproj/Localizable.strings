@@ -158,6 +158,7 @@
 "Ideas" = "Idées";
 "Ignore shortcuts" = "Ignorer les raccourcis";
 "Import settings…" = "Importer les réglages…";
+"In the switcher, press %@ and type a window title or app name." = "Dans le sélecteur, appuyez sur %@ puis tapez un titre de fenêtre ou un nom d’app.";
 "Invalid license key." = "Clé de licence non valide.";
 "It's still here whenever you need it" = "Il reste disponible quand vous en avez besoin";
 "Japan" = "Japon";
