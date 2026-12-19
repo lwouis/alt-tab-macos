@@ -20,8 +20,7 @@ final class SwitcherSession {
     /// The tap timestamp of the opening shortcut. Carbon can start a new session before
     /// main receives the previous session’s queued modifier changes (#6210).
     var openingPress: DispatchTime?
-    /// The physical press whose input or hotkey callback must catch up before release can commit.
-    var pendingReleaseKeyDown: UInt64?
+    var pendingRelease: ModifierReleaseLog.ReleaseWait?
     var holdReleaseRecheck: DispatchWorkItem?
     static var isActive: Bool { activeId != nil }
     /// The shortcut index of the currently-active session, or 0 when no session is active.

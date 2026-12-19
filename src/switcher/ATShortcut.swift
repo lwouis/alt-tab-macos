@@ -89,8 +89,17 @@ class ATShortcut {
             KeyboardEventsTestable.expireUndeliveredCommand(command, session)
             return true
         }
-        session.pendingReleaseKeyDown = ModifierReleaseLog.pressAwaitedByRelease(shortcut.carbonModifierFlags.cleaned(), confirmed: confirmed)
-        return session.pendingReleaseKeyDown != nil
+        let previous = session.pendingRelease
+        session.pendingRelease = ModifierReleaseLog.pressAwaitedByRelease(shortcut.carbonModifierFlags.cleaned(), confirmed: confirmed)
+        guard let wait = session.pendingRelease else { return false }
+        guard !wait.awaitingHotkey, wait != previous else { return true }
+        // Give the tap one short turn to report a rapid continuation. Only a press Carbon
+        // already delivered can take this path. Expiry rechecks both live flags and later presses.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak session, index = session.shortcutIndex] in
+            guard let session, session === SwitcherSession.current, session.shortcutIndex == index, session.pendingRelease == wait else { return }
+            expireSwitchPress(wait.sequence)
+        }
+        return true
     }
 
     /// keyboard events can be unreliable. They can arrive in the wrong order, or may never arrive

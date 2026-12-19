@@ -297,9 +297,14 @@ enum ModifierReleaseLog {
         return count != inputs.count
     }
 
-    /// A later registered press under the same hold must run first. A live modifier read can also run
-    /// ahead of the physical stream. In that case its normal release callback settles the gesture.
-    static func pressAwaitedByRelease(_ required: CarbonModifierFlags, confirmed: Bool) -> UInt64? {
+    struct ReleaseWait: Equatable {
+        let sequence: UInt64
+        let awaitingHotkey: Bool
+    }
+
+    /// A later registered press under the same hold must run first. With no such press, a live
+    /// modifier read may just be ahead of the tap, or a macro may omit the modifier event entirely.
+    static func pressAwaitedByRelease(_ required: CarbonModifierFlags, confirmed: Bool) -> ReleaseWait? {
         lock.lock()
         defer { lock.unlock() }
         guard required != 0, let last = inputs.lastIndex(where: {
@@ -308,12 +313,13 @@ enum ModifierReleaseLog {
         }), case let .keyDown(sequence, lastChord, _, _) = inputs[last], lastChord.modifiers & required == required else { return nil }
         for input in inputs.suffix(from: last + 1) {
             switch input {
-            case let .keyDown(sequence, chord, _, _): return chord.modifiers & required == required ? sequence : nil
+            case let .keyDown(sequence, chord, _, _):
+                return chord.modifiers & required == required ? ReleaseWait(sequence: sequence, awaitingHotkey: true) : nil
             case let .flags(_, modifiers) where modifiers & required != required: return nil
             default: continue
             }
         }
-        return !confirmed && sequence > expiredThrough ? sequence : nil
+        return !confirmed && sequence > expiredThrough ? ReleaseWait(sequence: sequence, awaitingHotkey: false) : nil
     }
 
     /// Claims the oldest physical key-down matching this Carbon hotkey. A release after a later switch key

@@ -199,7 +199,7 @@ func settleLostHoldRelease(_ recordedHoldRelease: Bool = false) {
 func expireSwitchPress(_ sequence: UInt64) {
     defer { KeyboardEventsTestable.drainHotkeys() }
     let unreported = ModifierReleaseLog.forgetUnreported(sequence)
-    guard let session = SwitcherSession.current, session.pendingReleaseKeyDown == sequence else { return }
+    guard let session = SwitcherSession.current, session.pendingRelease?.sequence == sequence else { return }
     settleLostHoldRelease(unreported)
 }
 
