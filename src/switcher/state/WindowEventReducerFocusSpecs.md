@@ -118,6 +118,22 @@ own any more — both were bursts of 815s and 808s, and neither event can reach 
   desktops. The app identifies the first as focused. Discovering the second later must keep the first
   in front, even though the transition suppressed both creation events.
 
+When an app is activated to open a window, it can report its old window first. That report comes from the
+cache, or from a read that finishes before the new window is focused. From the Dock menu, Finder creates the
+window about 250ms before the activation, and Google Chrome creates it just after. The first window that is
+committed after an activation is therefore provisional. If the app then reports a window that it created
+around the time of that activation, the first window will be moved back to its previous position.
+
+- **testAWindowOpenedJustAfterActivationLeavesTheOldWindowInPlace** checks the order of events in Chrome. The
+  window that was focused before the activation is second.
+- **testAWindowOpenedJustBeforeActivationLeavesTheOldWindowInPlace** checks the same result for the order of
+  events in Finder.
+- **testAWindowOpenedAfterSwitchingToTheAppKeepsThatVisit** checks that the old window is second after the
+  user presses Cmd+Tab and then Cmd+N, because the user did visit it.
+- **testSwitchingToAWindowOpenedLongAgoKeepsTheVisitBeforeIt** checks that the first visit is kept when the
+  app reports a window long after creating it. In that case, the user switched between two windows of the app.
+- **testAnOldWindowNeverSeenFocusedReturnsToItsRank** checks that the rank is restored as well as the time.
+
 ### D. Tabs — the app naming one of its own tabs
 
 - **testNamingABackgroundTabMovesTheGroupRepresentative** — an app answering with one of its background tabs

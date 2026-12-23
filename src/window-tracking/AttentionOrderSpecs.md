@@ -52,6 +52,9 @@ one-window-per-app representation consume this statement. Unknown is never inter
   boundary below rather than an exception to it.
 - **a structural repair** — the front window closed and something has to take its place, or a tab group
   changed which member it draws. Not a claim about the user at all.
+- **the undo of a visit** that did not happen. When an app is activated to open a window, its old window can be
+  committed first. The commit of the new window moves the old one back to its previous position. See group C
+  of `WindowEventReducerFocusSpecs.md`.
 - **a windowless app activation** — the confirmed front process names the app entry directly. This
   applies only when a placeholder exists and no non-phantom window remains; it cannot guess a real window.
 

@@ -24,6 +24,13 @@ enum WindowEventReducer {
     /// `Windows`), which would delete this timer; until that is proven, time is the only correlation the OS
     /// hands us.
     static let recentPairingWindow: TimeInterval = 0.5
+    /// The longest delay between the activation of an app and the creation of the window that it was activated
+    /// to open. On macOS 27, the Dock menu causes Google Chrome to create the window 6-21ms after the
+    /// activation. The limit is short so that Cmd+Tab and then Cmd+N still counts as a visit to the old window
+    /// (`testAWindowOpenedAfterSwitchingToTheAppKeepsThatVisit`).
+    static let activationCreationGrace: TimeInterval = 0.1
+    /// The longest delay between the creation of that window and the report from the app that it is focused.
+    static let openedWindowAnswerLimit: TimeInterval = 2
     // The native tab count and the burst of Space departures can reach the reducer in either order.
     private static let mergeDepartureWindow: TimeInterval = 2
 
@@ -54,6 +61,9 @@ enum WindowEventReducer {
             state.recentlyCreated.insert(wid)
             state.carried.lastWindowCreatedAt = now
             state.carried.lastWindowCreatedWid = wid
+            state.carried.recentCreations = state.carried.recentCreations
+                .filter { now - $0.value < openedWindowAnswerLimit }
+            state.carried.recentCreations[wid] = now
             // Discover just this new wid right away (not the throttled full rescan — that was the ~1-2s
             // "new window is slow to appear" regression). If the window is still 0x0 at create time it'll be
             // rejected on size and re-discovered from its first move/resize (see `.windowMovedOrResized`). A
@@ -142,8 +152,8 @@ enum WindowEventReducer {
             return spaceTransitionStarted(&state)
         case .spaceChangeSettled:
             return spaceChangeSettled(&state)
-        case .appActivated(let pid, _):
-            return appActivated(&state, pid: pid)
+        case .appActivated(let pid, let now):
+            return appActivated(&state, pid: pid, now: now)
         case .discoveryLanded(let wid, let accepted, let newlyTracked, let adoptedAsInactiveTab,
                               let spaceMembership, let isOrderedIn, let tabGroup):
             return discoveryLanded(&state, wid: wid, accepted: accepted, newlyTracked: newlyTracked,
@@ -420,6 +430,7 @@ enum WindowEventReducer {
         }
         guard state.window(target) != nil else { return effects }
         effects += inheritHeldGroupAtAttention(&state, target: target)
+        effects += undoVisitToWindowLeftByOpening(&state, target: target, at: at)
         effects += applyFocusAndBump(&state, wid: target, at: at, .attentionReducer)
         normalizeGroupVisibility(&state, into: &effects)
         // A detach animation can leave alpha zero cached after the window becomes key. Attention invalidates
@@ -428,6 +439,31 @@ enum WindowEventReducer {
             effects.append(.queryWindowServerState(wids: [target]))
         }
         return effects
+    }
+
+    /// Undoes the visit to the old window of an app that was activated to open a new one. Until the new window
+    /// is focused, the cached answer and a fresh read can both return the old window, so attention commits a
+    /// visit that the user did not make.
+    private static func undoVisitToWindowLeftByOpening(_ state: inout TrackedWindowState, target: CGWindowID,
+                                                       at: TimeInterval) -> [ReducerEffect] {
+        guard let activation = state.carried.activation, let window = state.window(target),
+              window.pid == activation.pid else { return [] }
+        guard let first = activation.firstWindow else {
+            state.carried.activation?.firstWindow = .init(wid: target, previousFocusedAt: window.focusedAt,
+                previousRank: window.lastFocusOrder)
+            return []
+        }
+        guard first.wid != target, state.window(first.wid)?.lastFocusOrder == 0,
+              wasActivatedToOpen(state, target, activation, answeredAt: at) else { return [] }
+        state.undoFocus(first)
+        return [.log("mru undo #\(first.wid) opened=#\(target)")]
+    }
+
+    private static func wasActivatedToOpen(_ state: TrackedWindowState, _ wid: CGWindowID,
+                                           _ activation: TrackedWindowState.Activation,
+                                           answeredAt: TimeInterval) -> Bool {
+        guard let createdAt = state.carried.recentCreations[wid] else { return false }
+        return createdAt - activation.at < activationCreationGrace && answeredAt - createdAt < openedWindowAnswerLimit
     }
 
     /// Finder can publish two new fullscreen surfaces for one tab while the WindowServer handover has room
@@ -482,7 +518,7 @@ enum WindowEventReducer {
         return linked ? [outgoing] : nil
     }
 
-    /// **The one place the window order is written.** The trio every focus-bump site fires (focusedWindow +
+    /// **The one place that moves a window to the front.** The trio every focus-bump site fires (focusedWindow +
     /// shortcut re-check + background capture — one effect), then the MRU promotion and the re-render of the
     /// windows that moved. `at` is the time the OS brought the window forward: the input's own `now` wherever
     /// the input carries one, and `state.now` (the time of the input being reduced) for the branches that
@@ -954,8 +990,10 @@ enum WindowEventReducer {
 
     /// A process activation orders a windowless entry directly. For real windows, AttentionModel
     /// reconciles the app's reported focused window with the incoming observations.
-    private static func appActivated(_ state: inout TrackedWindowState, pid: pid_t) -> [ReducerEffect] {
+    private static func appActivated(_ state: inout TrackedWindowState, pid: pid_t,
+                                     now: TimeInterval) -> [ReducerEffect] {
         state.frontmostPid = pid
+        if state.carried.activation?.pid != pid { state.carried.activation = .init(pid: pid, at: now) }
         guard let changed = state.noteWindowlessFocus(pid, at: state.now) else { return [] }
         return [.log("mru windowless pid=\(pid) by=activation"),
                 .refreshUi(wids: changed, onlyWhileSwitcherOpen: true)]
