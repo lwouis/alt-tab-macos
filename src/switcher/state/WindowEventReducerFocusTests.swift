@@ -481,6 +481,66 @@ final class WindowEventReducerFocusTests: XCTestCase {
         XCTAssertEqual(harness.state.mruFrontWid, first)
     }
 
+    private static let openedWid: CGWindowID = 900
+
+    /// Finder is in front of REAPER until REAPER is activated at 100. REAPER reports its old window first, and
+    /// then the window that it opened.
+    private func activateAndOpen(createdAt: TimeInterval, answeredAt: TimeInterval = 100.2) -> TrackedWindowState {
+        var finder = window(Self.finderWid, Self.finderPid, "Finder", order: 0)
+        finder.focusedAt = 20
+        var main = window(Self.reaperMainWid, Self.reaperPid, "REAPER", order: 1)
+        main.focusedAt = 10
+        let harness = TestReducerRunner(initial: state([finder, main], frontmost: Self.finderPid))
+        let created = ReducerInput.windowCreated(wid: Self.openedWid, now: createdAt, inSpaceTransition: false)
+        let activation: [ReducerInput] = [
+            .appActivated(pid: Self.reaperPid, now: 100),
+            .attentionCommitted(wid: Self.reaperMainWid, observed: Self.reaperMainWid, at: 100),
+        ]
+        harness.run((createdAt < 100 ? [created] + activation : activation + [created]).map { .input($0) } + [
+            .track(window(Self.openedWid, Self.reaperPid, "Opened", order: 2)),
+            .input(.attentionCommitted(wid: Self.openedWid, observed: Self.openedWid, at: answeredAt)),
+        ])
+        return harness.state
+    }
+
+    private func recentOrder(_ state: TrackedWindowState) -> [CGWindowID] {
+        state.windows.sorted { $0.lastFocusOrder < $1.lastFocusOrder }.compactMap { $0.wid }
+    }
+
+    func testAWindowOpenedJustAfterActivationLeavesTheOldWindowInPlace() {
+        XCTAssertEqual(recentOrder(activateAndOpen(createdAt: 100.02)),
+                       [Self.openedWid, Self.finderWid, Self.reaperMainWid])
+    }
+
+    func testAWindowOpenedJustBeforeActivationLeavesTheOldWindowInPlace() {
+        XCTAssertEqual(recentOrder(activateAndOpen(createdAt: 99.75)),
+                       [Self.openedWid, Self.finderWid, Self.reaperMainWid])
+    }
+
+    func testAWindowOpenedAfterSwitchingToTheAppKeepsThatVisit() {
+        XCTAssertEqual(recentOrder(activateAndOpen(createdAt: 100.3, answeredAt: 100.5)),
+                       [Self.openedWid, Self.reaperMainWid, Self.finderWid])
+    }
+
+    func testSwitchingToAWindowOpenedLongAgoKeepsTheVisitBeforeIt() {
+        XCTAssertEqual(recentOrder(activateAndOpen(createdAt: 99.75, answeredAt: 110)),
+                       [Self.openedWid, Self.reaperMainWid, Self.finderWid])
+    }
+
+    func testAnOldWindowNeverSeenFocusedReturnsToItsRank() {
+        var s = state([window(Self.finderWid, Self.finderPid, "Finder", order: 0),
+                       window(Self.reaperDialogWid, Self.finderPid, "Finder 2", order: 1),
+                       window(Self.reaperMainWid, Self.reaperPid, "REAPER", order: 2),
+                       window(Self.openedWid, Self.reaperPid, "Opened", order: 3)], frontmost: Self.finderPid)
+        for input: ReducerInput in [
+            .appActivated(pid: Self.reaperPid, now: 100),
+            .attentionCommitted(wid: Self.reaperMainWid, observed: Self.reaperMainWid, at: 100),
+            .windowCreated(wid: Self.openedWid, now: 100.02, inSpaceTransition: false),
+            .attentionCommitted(wid: Self.openedWid, observed: Self.openedWid, at: 100.2),
+        ] { _ = WindowEventReducer.reduce(&s, input) }
+        XCTAssertEqual(recentOrder(s), [Self.openedWid, Self.finderWid, Self.reaperDialogWid, Self.reaperMainWid])
+    }
+
     // MARK: tabs — the app naming one of its own tabs
 
     /// **A tab switch is an app naming a background tab.** Attention lands on the tile that stands for the

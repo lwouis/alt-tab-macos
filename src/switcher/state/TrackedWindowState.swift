@@ -436,6 +436,19 @@ struct TrackedWindowState: Equatable {
         var pendingSideJoined: Bool
     }
 
+    /// The app that most recently came to the front, and the first window that attention committed for it.
+    /// `WindowEventReducer.undoVisitToWindowLeftByOpening` can take back that commit.
+    struct Activation: Equatable {
+        struct FirstWindow: Equatable {
+            var wid: CGWindowID
+            var previousFocusedAt: TimeInterval
+            var previousRank: Int
+        }
+        var pid: pid_t
+        var at: TimeInterval
+        var firstWindow: FirstWindow?
+    }
+
     /// **Everything the reducer remembers that has NO home in the live model.** The fields above are
     /// projections of a `Window` / `TabGroups` / `Spaces` fact, so the bridge can rebuild them from the model
     /// on every dispatch; these have nowhere to be rebuilt FROM. They exist only in between two inputs, which
@@ -505,6 +518,9 @@ struct TrackedWindowState: Equatable {
         var lastSpaceJoin = [UInt64: SpaceHandoverHalf]()
         var lastSpaceLeave = [UInt64: SpaceHandoverHalf]()
         var pendingHandoverEdge = [CGWindowID: PendingHandoverEdge]()
+        /// The creation time of each window that its app could still be about to focus.
+        var recentCreations = [CGWindowID: TimeInterval]()
+        var activation: Activation?
     }
     var carried = Carried()
 
@@ -679,6 +695,17 @@ struct TrackedWindowState: Equatable {
         guard let fi = windowIndex(wid), at >= windows[fi].focusedAt else { return [wid] }
         windows[fi].focusedAt = at
         return [wid] + recomputeFocusRanks(preferring: wid).filter { $0 != wid }
+    }
+
+    /// Moves a window back to the position that it had before `noteFocus` moved it to the front. Restores the
+    /// rank as well as the time, because windows that have never been focused are ordered only by rank.
+    mutating func undoFocus(_ first: Activation.FirstWindow) {
+        guard let i = windowIndex(first.wid) else { return }
+        for j in windows.indices where j != i && windows[j].lastFocusOrder <= first.previousRank {
+            windows[j].lastFocusOrder -= 1
+        }
+        windows[i].lastFocusOrder = first.previousRank
+        windows[i].focusedAt = first.previousFocusedAt
     }
 
     /// Re-derive every window's dense MRU rank from `focusedAt`, most recent first. Windows never seen
