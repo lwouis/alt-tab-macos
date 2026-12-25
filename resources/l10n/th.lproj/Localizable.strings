@@ -282,6 +282,7 @@
 "Show windows from applications" = "แสดงหน้าต่างจากแอปพลิเคชัน";
 "Show windows from screens" = "แสดงหน้าต่างจากหน้าจอ";
 "Show windows from Spaces" = "แสดงหน้าต่างจากพื้นที่ทำงาน";
+"Show windows hidden with right-click" = "แสดงหน้าต่างที่ซ่อนด้วยการคลิกขวา";
 "Size" = "ขนาด";
 "Skipped" = "ข้าม";
 "Small" = "เล็ก";

@@ -16,6 +16,8 @@ class CursorEvents {
     private static var mouseDownTarget: NSView?
     private static weak var mouseDownWindow: Window?
     private static var mouseDownInsideSearchField = false
+    private static var rightMouseDownWasHandled = false
+    private static weak var rightMouseDownWindow: Window?
     private static var searchHintClick = SearchDiscoveryPolicy.Click()
     /// true once the tap has observed a leftMouseDown since the switcher showed (reset per gesture and on
     /// each show). A drag from another app started before the switcher showed, so its down was never seen —
@@ -28,6 +30,7 @@ class CursorEvents {
         resetDeadzone()
         if let moveTap { CGEvent.tapEnable(tap: moveTap, enable: enabled) }
         if enabled {
+            rightMouseDownWasHandled = false
             sawLeftMouseDown = false // fresh session: a drag in flight when we show has no down we saw
             searchHintClick = SearchDiscoveryPolicy.Click()
         }
@@ -65,7 +68,8 @@ class CursorEvents {
         switch type {
             case .leftMouseDown: return handleLeftMouseDown(cgEvent)
             case .leftMouseUp: return handleLeftMouseUp(cgEvent)
-            case .rightMouseDown, .rightMouseUp: return handleRightClick(cgEvent)
+            case .rightMouseDown: return handleRightMouseDown(cgEvent)
+            case .rightMouseUp: return handleRightMouseUp(cgEvent)
             case .otherMouseDown: return handleOtherMouseDown(cgEvent)
             case .otherMouseUp: return handleOtherMouseUp(cgEvent)
             case .tapDisabledByUserInput, .tapDisabledByTimeout:
@@ -142,7 +146,40 @@ class CursorEvents {
         return nil
     }
 
-    private static func handleRightClick(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
+    /// a right-click on a tile hides its window from the switcher; around the tiles, it brings hidden windows back
+    private static func handleRightMouseDown(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
+        rightMouseDownWasHandled = canHandleRightClick(cgEvent)
+        rightMouseDownWindow = rightMouseDownWasHandled ? windowUnderPointer(cgEvent) : nil
+        return rightMouseDownWasHandled ? nil : passRightClickInsideUi(cgEvent)
+    }
+
+    /// must stay symmetric with `handleRightMouseDown`, wherever the pointer is by then
+    private static func handleRightMouseUp(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
+        guard rightMouseDownWasHandled else { return passRightClickInsideUi(cgEvent) }
+        rightMouseDownWasHandled = false
+        let window = windowUnderPointer(cgEvent)
+        guard canHandleRightClick(cgEvent), window === rightMouseDownWindow else { return nil }
+        if let window { Windows.hideFromSwitcher(window) } else { Windows.showUserHidden() }
+        return nil
+    }
+
+    private static func canHandleRightClick(_ cgEvent: CGEvent) -> Bool {
+        let screenPoint = cgEvent.unflippedLocation
+        let point = TilesPanel.shared.convertPoint(fromScreen: screenPoint)
+        return SwitcherSession.isActive && !ContextMenuEvents.isMenuOpen && !TilesView.hasMarkedText() && isPointerInsideUi(point)
+            && !isPointerInsideSearchField(point) && !SearchDiscoveryHint.shared.contains(screenPoint)
+    }
+
+    private static func windowUnderPointer(_ cgEvent: CGEvent) -> Window? {
+        let overlay = TilesView.thumbnailOverView
+        let point = TilesPanel.shared.convertPoint(fromScreen: cgEvent.unflippedLocation)
+        let location = overlay.convert(point, from: nil)
+        // Tiles scrolled out of view still have a frame, which can extend under the panel's padding.
+        guard let scrollView = overlay.scrollView, scrollView.documentVisibleRect.contains(location) else { return nil }
+        return overlay.findTarget(location)?.window_
+    }
+
+    private static func passRightClickInsideUi(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
         if ContextMenuEvents.isMenuOpen || isPointerInsideUi(TilesPanel.shared.convertPoint(fromScreen: cgEvent.unflippedLocation)) {
             return Unmanaged.passUnretained(cgEvent)
         }
@@ -196,7 +233,8 @@ class CursorEvents {
 
     private static func isPointerInsideSearchField(_ point: CGPoint) -> Bool {
         let searchField = TilesView.searchField
-        if searchField.isHidden { return false }
+        // Outside search mode the field is detached, and would convert the point as if it sat at the panel's corner.
+        guard searchField.superview != nil, !searchField.isHidden else { return false }
         return searchField.bounds.contains(searchField.convert(point, from: nil))
     }
 

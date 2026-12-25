@@ -282,6 +282,7 @@
 "Show windows from applications" = "إظهار النوافذ من التطبيقات";
 "Show windows from screens" = "إظهار النوافذ من الشاشات";
 "Show windows from Spaces" = "إظهار النوافذ من المساحات";
+"Show windows hidden with right-click" = "إظهار النوافذ المخفية بالنقر بالزر الأيمن";
 "Size" = "الحجم";
 "Skipped" = "تم التخطي";
 "Small" = "صغير";
