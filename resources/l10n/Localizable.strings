@@ -866,6 +866,9 @@
 /* No comment provided by engineer. */
 "Show windows from Spaces" = "Show windows from Spaces";
 
+/* Menubar option */
+"Show windows hidden with right-click" = "Show windows hidden with right-click";
+
 /* No comment provided by engineer. */
 "Size" = "Size";
 

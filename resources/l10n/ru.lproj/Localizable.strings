@@ -282,6 +282,7 @@
 "Show windows from applications" = "Показывать окна приложений";
 "Show windows from screens" = "Показывать окна с экранов";
 "Show windows from Spaces" = "Показывать окна с пространств";
+"Show windows hidden with right-click" = "Показать окна, скрытые правым щелчком";
 "Size" = "Размер";
 "Skipped" = "Пропущено";
 "Small" = "Маленький";

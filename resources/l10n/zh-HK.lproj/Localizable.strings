@@ -282,6 +282,7 @@
 "Show windows from applications" = "顯示來自應用程式的視窗";
 "Show windows from screens" = "顯示來自螢幕的視窗";
 "Show windows from Spaces" = "顯示來自空間的視窗";
+"Show windows hidden with right-click" = "顯示以右鍵隱藏的視窗";
 "Size" = "大小";
 "Skipped" = "已略過";
 "Small" = "小";

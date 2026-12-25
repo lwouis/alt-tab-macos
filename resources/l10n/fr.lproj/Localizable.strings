@@ -282,6 +282,7 @@
 "Show windows from applications" = "Afficher les fenêtres des applications";
 "Show windows from screens" = "Afficher les fenêtres des écrans";
 "Show windows from Spaces" = "Afficher les fenêtres des Bureaux";
+"Show windows hidden with right-click" = "Afficher les fenêtres masquées par clic droit";
 "Size" = "Taille";
 "Skipped" = "Ignoré";
 "Small" = "Petit";

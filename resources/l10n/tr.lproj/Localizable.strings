@@ -282,6 +282,7 @@
 "Show windows from applications" = "Şu uygulamalardan pencereleri göster";
 "Show windows from screens" = "Şu ekranlardan pencereleri göster";
 "Show windows from Spaces" = "Şu Alanlardan pencereleri göster";
+"Show windows hidden with right-click" = "Sağ tıklamayla gizlenen pencereleri göster";
 "Size" = "Boyut";
 "Skipped" = "Atlandı";
 "Small" = "Küçük";

@@ -2,6 +2,7 @@ import Cocoa
 
 class Windows {
     static var list = [Window]()
+    static var userHidden = UserHiddenWindows()
     private(set) static var byWindowId = [CGWindowID: Window]()
     /// wids that received physical promotion evidence (a visible-Space join or an order-in in the front app)
     /// while still untracked, with the time it happened. `.discoveryLanded` consumes it as structural repair,
@@ -150,7 +151,31 @@ class Windows {
         return WindowFilterResolver.pidUnderCursor(point, windows)
     }
 
+    static func hideFromSwitcher(_ window: Window) {
+        guard let session = SwitcherSession.current else { return }
+        if session.selectedTarget == window.id { commitToActionTarget(window, closesOneTab: false) }
+        if let wid = window.cgWindowId {
+            userHidden.hide(wid, tabSiblings: window.tabbedSiblingWids ?? [],
+                onlyThisTab: Preferences.groupTabs(session.shortcutIndex) == .separateWindows)
+        } else {
+            userHidden.hideWindowlessApp(window.application.pid)
+        }
+        App.refreshOpenUiAfterExternalEvent([], immediately: true)
+    }
+
+    static func showUserHidden() {
+        guard !userHidden.isEmpty else { return }
+        userHidden.showAll()
+        App.refreshOpenUiAfterExternalEvent([], immediately: true)
+    }
+
+    static func isHiddenFromSwitcher(_ window: Window, separateTabs: Bool) -> Bool {
+        guard let wid = window.cgWindowId else { return userHidden.containsWindowlessApp(window.application.pid) }
+        return userHidden.contains(wid, tabSiblings: window.tabbedSiblingWids ?? [], separateTabs: separateTabs)
+    }
+
     static func shouldShowTheUser(_ window: Window, _ f: WindowFilters) -> Bool {
+        guard !isHiddenFromSwitcher(window, separateTabs: f.groupTabs == .separateWindows) else { return false }
         guard !window.tracked.isClosingOffScreen(appHidden: window.application.isHidden) else { return false }
         // `isOnPreferredScreen` is the one irreducibly OS-coupled fact (touches `Spaces.screenSpacesMap` +
         // multi-screen quartz math); passed as `@autoclosure` so it's only evaluated if the cheaper

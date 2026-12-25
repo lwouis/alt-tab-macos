@@ -282,6 +282,7 @@
 "Show windows from applications" = "显示来自应用的窗口";
 "Show windows from screens" = "显示来自屏幕的窗口";
 "Show windows from Spaces" = "显示来自桌面的窗口";
+"Show windows hidden with right-click" = "显示通过右键点按隐藏的窗口";
 "Size" = "大小";
 "Skipped" = "已跳过";
 "Small" = "小";

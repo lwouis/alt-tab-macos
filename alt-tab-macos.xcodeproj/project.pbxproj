@@ -135,8 +135,11 @@
 		5F5790DE7EC7000000000B02 /* PreferencesPersistenceCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5790DE7EC7000000000B01 /* PreferencesPersistenceCheck.swift */; };
 		5F5790DE7EC7000000000C02 /* PreferencesPersistenceProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5790DE7EC7000000000C01 /* PreferencesPersistenceProbeTests.swift */; };
 		5E7C0F70000000000000E002 /* ExceptionMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0F70000000000000E001 /* ExceptionMatcher.swift */; };
+		5E7C0F70000000000000F002 /* UserHiddenWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0F70000000000000F001 /* UserHiddenWindows.swift */; };
 		5E7C0F70000000000000E003 /* ExceptionMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0F70000000000000E001 /* ExceptionMatcher.swift */; };
+		5E7C0F70000000000000F003 /* UserHiddenWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0F70000000000000F001 /* UserHiddenWindows.swift */; };
 		5E7C0F70000000000000E102 /* ExceptionMatcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0F70000000000000E101 /* ExceptionMatcherTests.swift */; };
+		5E7C0F70000000000000F102 /* UserHiddenWindowsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0F70000000000000F101 /* UserHiddenWindowsTests.swift */; };
 		5E0DE2A0000000000000D002 /* WindowOrderResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E0DE2A0000000000000D001 /* WindowOrderResolver.swift */; };
 		5E0DE2A0000000000000D003 /* WindowOrderResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E0DE2A0000000000000D001 /* WindowOrderResolver.swift */; };
 		5E0DE2A0000000000000D102 /* WindowOrderResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E0DE2A0000000000000D101 /* WindowOrderResolverTests.swift */; };
@@ -626,7 +629,9 @@
 		5F5790DE7EC7000000000B01 /* PreferencesPersistenceCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesPersistenceCheck.swift; sourceTree = "<group>"; };
 		5F5790DE7EC7000000000C01 /* PreferencesPersistenceProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesPersistenceProbeTests.swift; sourceTree = "<group>"; };
 		5E7C0F70000000000000E001 /* ExceptionMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExceptionMatcher.swift; sourceTree = "<group>"; };
+		5E7C0F70000000000000F001 /* UserHiddenWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserHiddenWindows.swift; sourceTree = "<group>"; };
 		5E7C0F70000000000000E101 /* ExceptionMatcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExceptionMatcherTests.swift; sourceTree = "<group>"; };
+		5E7C0F70000000000000F101 /* UserHiddenWindowsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserHiddenWindowsTests.swift; sourceTree = "<group>"; };
 		5E0DE2A0000000000000D001 /* WindowOrderResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowOrderResolver.swift; sourceTree = "<group>"; };
 		5E0DE2A0000000000000D101 /* WindowOrderResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowOrderResolverTests.swift; sourceTree = "<group>"; };
 		5E7AB00000000000000D2001 /* TabGroupResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabGroupResolver.swift; sourceTree = "<group>"; };
@@ -1285,6 +1290,7 @@
 				5F117E40000000000000E001 /* TabReadPolicy.swift */,
 				5F117E41000000000000F001 /* PhantomWindowDetector.swift */,
 				5E7C0F70000000000000E001 /* ExceptionMatcher.swift */,
+				5E7C0F70000000000000F001 /* UserHiddenWindows.swift */,
 				5E0DE2A0000000000000D001 /* WindowOrderResolver.swift */,
 				5E7AB00000000000000D2001 /* TabGroupResolver.swift */,
 				5E7AB00000000000000D2101 /* TabGroupResolverTests.swift */,
@@ -1305,6 +1311,7 @@
 				5F117E40000000000000E101 /* TabReadPolicyTests.swift */,
 				5F117E41000000000000F101 /* PhantomWindowDetectorTests.swift */,
 				5E7C0F70000000000000E101 /* ExceptionMatcherTests.swift */,
+				5E7C0F70000000000000F101 /* UserHiddenWindowsTests.swift */,
 				5E0DE2A0000000000000D101 /* WindowOrderResolverTests.swift */,
 				5E1EC110000000000000C101 /* SelectionResolverTests.swift */,
 			);
@@ -2357,7 +2364,9 @@
 				AA6116000000000000000004 /* PermissionStartup.swift in Sources */,
 				AA6116000000000000000005 /* PermissionStartupTests.swift in Sources */,
 				5E7C0F70000000000000E003 /* ExceptionMatcher.swift in Sources */,
+				5E7C0F70000000000000F003 /* UserHiddenWindows.swift in Sources */,
 				5E7C0F70000000000000E102 /* ExceptionMatcherTests.swift in Sources */,
+				5E7C0F70000000000000F102 /* UserHiddenWindowsTests.swift in Sources */,
 				5E0DE2A0000000000000D003 /* WindowOrderResolver.swift in Sources */,
 				5E0DE2A0000000000000D102 /* WindowOrderResolverTests.swift in Sources */,
 				5E7AB00000000000000D2003 /* TabGroupResolver.swift in Sources */,
@@ -2494,6 +2503,7 @@
 				AA0200000000000000000004 /* StartupRecoveryPolicy.swift in Sources */,
 				5F5790DE7EC7000000000B02 /* PreferencesPersistenceCheck.swift in Sources */,
 				5E7C0F70000000000000E002 /* ExceptionMatcher.swift in Sources */,
+				5E7C0F70000000000000F002 /* UserHiddenWindows.swift in Sources */,
 				5E0DE2A0000000000000D002 /* WindowOrderResolver.swift in Sources */,
 				5E7AB00000000000000D2002 /* TabGroupResolver.swift in Sources */,
 				5EF0C000000000000000F102 /* FocusIntentPolicy.swift in Sources */,

@@ -282,6 +282,7 @@
 "Show windows from applications" = "対象のアプリケーション";
 "Show windows from screens" = "対象の画面";
 "Show windows from Spaces" = "対象の Space";
+"Show windows hidden with right-click" = "右クリックで非表示にしたウインドウを表示";
 "Size" = "サイズ";
 "Skipped" = "スキップ";
 "Small" = "小";

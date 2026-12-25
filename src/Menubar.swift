@@ -9,6 +9,7 @@ class Menubar {
     private static var upgradeToProMenuItem: NSMenuItem!
     private static var supportProjectMenuItem: NSMenuItem!
     private static var myAccountMenuItem: NSMenuItem!
+    private static var showUserHiddenWindowsMenuItem: NSMenuItem!
     private static let menuDelegate = MenubarMenuDelegate()
     private static let statusItemLifecycle = StatusItemLifecycle(
         create: makeStatusItem, update: loadPreferredIcon, observeRemoval: observeRemovalFromMenubar,
@@ -39,6 +40,7 @@ class Menubar {
         let calloutSeparator = NSMenuItem.separator()
         permissionCalloutMenuItems = [permissionCalloutMenuItem, calloutSeparator]
         addMenuItem(NSLocalizedString("Show", comment: "Menubar option"), #selector(App.showUiFromShortcut0), "", App.self)
+        showUserHiddenWindowsMenuItem = addMenuItem(NSLocalizedString("Show windows hidden with right-click", comment: "Menubar option"), #selector(showUserHiddenWindows), "", self)
         menu.addItem(NSMenuItem.separator())
         addMenuItem(NSLocalizedString("Settings…", comment: "Menubar option"), #selector(App.showSettingsWindow), ",", App.self)
         addMenuItem(NSLocalizedString("Check for updates…", comment: "Menubar option"), #selector(App.checkForUpdatesNow), "", App.self)
@@ -72,6 +74,14 @@ class Menubar {
 
     @objc private static func quit(_ sender: NSMenuItem) {
         App.shared.terminate(sender)
+    }
+
+    @objc private static func showUserHiddenWindows() {
+        Windows.showUserHidden()
+    }
+
+    static func refreshUserHiddenWindowsMenuItem() {
+        showUserHiddenWindowsMenuItem.isHidden = !Windows.list.contains { Windows.isHiddenFromSwitcher($0, separateTabs: true) }
     }
 
     #if DEBUG
@@ -401,6 +411,7 @@ private final class MenubarMenuDelegate: NSObject, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         LicenseManager.shared.refreshState()
         Menubar.refreshPermissionCallout()
+        Menubar.refreshUserHiddenWindowsMenuItem()
     }
 }
 
