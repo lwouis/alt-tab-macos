@@ -283,8 +283,7 @@ enum ScreenRecordingPermission {
     }
 
     @available(macOS 12.3, *)
-    static func handleCaptureError(_ error: Error?, permit: RecordingAccess.Permit) {
-        guard RecordingAccess.denied(error) else { return }
+    static func captureDeclined(_ permit: RecordingAccess.Permit) {
         DispatchQueue.main.async {
             let skipped = Preferences.screenRecordingPermissionSkipped
             guard access.withLock({ $0.decline(permit, skipped: skipped) }) else { return }

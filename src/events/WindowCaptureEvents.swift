@@ -58,9 +58,7 @@ enum WindowCaptureScreenshots {
         }
 
         func finishCapture(_ finish: () -> Bool, _ error: Error?) -> Bool {
-            guard finish() else { return false }
-            if let error { ScreenRecordingPermission.handleCaptureError(error, permit: permit) }
-            return isCurrent
+            permit.finishCapture(finish, error, declined: ScreenRecordingPermission.captureDeclined) && isCurrent
         }
 
         func captureArea(_ reader: inout WindowServerQuery) -> CGRect? {
@@ -124,7 +122,8 @@ enum WindowCaptureScreenshots {
                 if let target = state.windows[request.id] {
                     ready.append((target, request))
                 } else {
-                    dropped += state.insert(request.key, request, prioritized: request.prioritized, merge: Request.merge)
+                    dropped += state.insert(request.key, request, prioritized: request.prioritized,
+                                            isCurrent: { $0.isCurrent }, merge: Request.merge)
                 }
             }
             return state.begin()
@@ -155,11 +154,8 @@ enum WindowCaptureScreenshots {
             #endif
             let windows = error == nil ? content.map { indexWindows($0.windows) } : nil
             BackgroundWork.screenshotsQueue.addOperation {
-                guard timeout.finish() else { return }
-                if let error {
-                    ScreenRecordingPermission.handleCaptureError(error, permit: permit)
-                    Logger.error { error }
-                }
+                guard permit.finishCapture(timeout.finish, error, declined: ScreenRecordingPermission.captureDeclined) else { return }
+                if let error { Logger.error { error } }
                 finishDiscovery(generation, windows, permit)
             }
         }
@@ -300,7 +296,7 @@ enum ActiveWindowCaptures {
     static func run(prioritized: Bool, isCurrent: @escaping () -> Bool,
                     _ capture: @escaping (@escaping () -> Bool) -> Void) {
         let job = Job(prioritized: prioritized, isCurrent: isCurrent, capture: capture)
-        switch slots.withLock({ $0.admit(job, prioritized: prioritized) }) {
+        switch slots.withLock({ $0.admit(job, prioritized: prioritized, isCurrent: { $0.isCurrent() }) }) {
         case .start: start(job)
         case .queued, .stopped: return
         case .overflow: Logger.warning { "Dropped a capture at the waiting limit" }

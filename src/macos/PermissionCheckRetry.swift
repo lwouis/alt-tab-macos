@@ -53,6 +53,13 @@ struct RecordingAccess {
     struct Permit: Equatable {
         private let id = UUID()
         fileprivate init() {}
+
+        @available(macOS 12.3, *)
+        func finishCapture(_ finish: () -> Bool, _ error: Error?, declined: (Permit) -> Void) -> Bool {
+            // The deadline expires the frame, not the permission that was used to request it.
+            if RecordingAccess.denied(error) { declined(self) }
+            return finish()
+        }
     }
 
     private(set) var observation: RecordingStatus?

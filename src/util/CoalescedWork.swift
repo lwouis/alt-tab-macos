@@ -9,6 +9,11 @@ struct FIFO<Job> {
 
     mutating func append(_ job: Job) { incoming.append(job) }
 
+    mutating func removeAll(where expired: (Job) -> Bool) {
+        incoming.removeAll(where: expired)
+        outgoing.removeAll(where: expired)
+    }
+
     mutating func pop() -> Job? {
         if outgoing.isEmpty {
             swap(&incoming, &outgoing)

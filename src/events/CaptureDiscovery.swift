@@ -191,10 +191,13 @@ struct CaptureDiscovery<Value, Surface> {
     }
 
     mutating func insert(_ key: CaptureDiscoveryKey, _ value: Value, prioritized: Bool,
-                         merge: (Value, Value) -> Value) -> Int {
+                         isCurrent: (Value) -> Bool = { _ in true }, merge: (Value, Value) -> Value) -> Int {
         if let previous = pending[key] {
             pending[key] = Entry(value: merge(previous.value, value), prioritized: previous.prioritized || prioritized)
             return 0
+        }
+        if prioritized && pending.count >= capacity {
+            pending = pending.filter { isCurrent($0.value.value) }
         }
         var dropped = 0
         if pending.count >= capacity {
@@ -297,9 +300,13 @@ struct CaptureSlots<Job> {
         self.capacity = capacity
     }
 
-    mutating func admit(_ job: Job, prioritized: Bool = false) -> Admission {
+    mutating func admit(_ job: Job, prioritized: Bool = false, isCurrent: (Job) -> Bool = { _ in true }) -> Admission {
         guard !terminating else { return .stopped }
         guard active < limit else {
+            // Leaving the viewport expires a visit before its queued capture gets a turn.
+            if prioritized && waiting.count + visible.count == capacity {
+                visible.removeAll { !isCurrent($0) }
+            }
             if waiting.count + visible.count == capacity {
                 guard prioritized, !waiting.isEmpty else { return .overflow }
                 _ = waiting.pop()
