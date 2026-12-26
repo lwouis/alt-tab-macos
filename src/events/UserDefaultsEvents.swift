@@ -17,13 +17,12 @@ final class UserDefaultsEvents: NSObject {
         deliverOnMain { [weak self] in self?.handleEvent(keyPath) }
     }
 
-    static func applyPreference() {
+    static func applyPreference(_ policy: UpdatePolicyPreference = Preferences.updatePolicy) {
         guard !applyingPolicy, let updater = App.updaterController?.updater else { return }
-        let policy = Preferences.updatePolicy
         applyingPolicy = true
         defer { applyingPolicy = false }
-        updater.automaticallyDownloadsUpdates = policy.downloads
-        updater.automaticallyChecksForUpdates = policy.checks
+        policy.apply(setChecks: { updater.automaticallyChecksForUpdates = $0 },
+                     setDownloads: { updater.automaticallyDownloadsUpdates = $0 })
     }
 
     private func handleEvent(_ keyPath: String?) {

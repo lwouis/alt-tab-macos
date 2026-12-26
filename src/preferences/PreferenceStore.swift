@@ -36,11 +36,45 @@ final class PreferenceStore {
         recording = nil
     }
 
-    func replaceSettings(with imported: [String: Any]) {
+    private static let formatKey = "altTabSettingsVersion"
+
+    var exportSettings: [String: Any] {
+        var file = stored
+        file["crashPolicy"] = nil
+        file[Self.formatKey] = "1"
+        return file
+    }
+
+    private func recognizes(_ file: [String: Any]) -> Bool {
+        if let version = file[Self.formatKey] {
+            guard version as? String == "1" else { return false }
+            if file.count == 1 { return true }
+        } else {
+            // Legacy exports contained only registered keys. A foreign plist can also have a language.
+            guard file.keys.allSatisfy({ registered[$0] != nil }) else { return false }
+        }
+        let settings = file.filter { $0.key != "crashPolicy" && registered[$0.key] != nil }
+        return !settings.isEmpty && settings.allSatisfy { key, value in
+            guard let example = registered[key] as? String else { return Self.readShortcut(value).isKnown }
+            let text = value as? String ?? (value as? NSNumber)?.stringValue
+            if key == "exceptions" { return Self.decodeExceptions(text) != nil }
+            if example == "true" || example == "false" { return Self.flag(text) != nil }
+            guard let index = text.flatMap(Int.init) else { return false }
+            return key != "updatePolicy" || UpdatePolicyPreference.allCases.indices.contains(index)
+        }
+    }
+
+    func replaceSettings(with imported: [String: Any], applyUpdatePolicy: (UpdatePolicyPreference) -> Void) -> Bool {
+        guard recognizes(imported) else { return false }
         var current = defaults.persistentDomain(forName: domain) ?? [:]
-        for key in registered.keys { current[key] = imported[key] }
+        for key in registered.keys where key != "crashPolicy" { current[key] = imported[key] }
         defaults.setPersistentDomain(current, forName: domain)
         invalidate()
+        // The updater reports its own settings on launch, before AltTab applies its preference.
+        if registered["updatePolicy"] != nil {
+            applyUpdatePolicy(choice("updatePolicy", UpdatePolicyPreference.allCases))
+        }
+        return true
     }
 
     func reset() {
@@ -164,15 +198,16 @@ final class PreferenceStore {
         return shortcut.keyCode == .none && shortcut.modifierFlags == [] ? .absent : .present(shortcut)
     }
 
+    private static func decodeExceptions(_ raw: String?) -> [ExceptionEntry]? {
+        raw.flatMap { try? JSONDecoder().decode([ExceptionEntry].self, from: Data($0.utf8)) }
+    }
+
     var exceptions: [ExceptionEntry] { exceptionRules.entries }
 
     var exceptionRules: ExceptionMatcher.Rules {
         let key = "exceptions"
         if case .exceptions(let entries) = cache[key] { return entries }
-        func decode(_ raw: String?) -> [ExceptionEntry]? {
-            raw.flatMap { try? JSONDecoder().decode([ExceptionEntry].self, from: Data($0.utf8)) }
-        }
-        let entries = decode(defaults.string(forKey: key)) ?? decode(registered[key] as? String) ?? []
+        let entries = Self.decodeExceptions(defaults.string(forKey: key)) ?? Self.decodeExceptions(registered[key] as? String) ?? []
         let rules = ExceptionMatcher.Rules(entries)
         cache[key] = .exceptions(rules)
         return rules
@@ -198,6 +233,13 @@ enum UpdatePolicyPreference: CaseIterable {
 
     var checks: Bool { self != .manual }
     var downloads: Bool { self == .autoInstall }
+
+    // Sparkle ignores download changes while periodic checks are disabled.
+    func apply(setChecks: (Bool) -> Void, setDownloads: (Bool) -> Void) {
+        if checks { setChecks(true) }
+        setDownloads(downloads)
+        if !checks { setChecks(false) }
+    }
 }
 
 enum CrashPolicyPreference: CaseIterable {

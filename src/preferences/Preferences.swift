@@ -212,10 +212,11 @@ class Preferences {
         }
     }
 
-    static func importSettings(_ settings: [String: Any]) {
-        store.replaceSettings(with: settings)
+    static func importSettings(_ settings: [String: Any]) -> Bool {
+        guard store.replaceSettings(with: settings, applyUpdatePolicy: UserDefaultsEvents.applyPreference) else { return false }
         ScreenRecordingPermission.refreshCaptureDemand()
         language.applyToAppleLanguages()
+        return true
     }
 
     static func showsOneWindowPerApp(_ index: Int = SwitcherSession.activeShortcutIndex) -> Bool {

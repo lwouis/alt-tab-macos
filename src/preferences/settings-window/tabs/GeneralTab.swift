@@ -119,7 +119,7 @@ final class GeneralTab {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(App.bundleIdentifier).plist"
         panel.allowedContentTypes = [.propertyList]
-        presentPanel(panel) { NSDictionary(dictionary: Preferences.all).write(to: $0, atomically: true) }
+        presentPanel(panel) { NSDictionary(dictionary: Preferences.store.exportSettings).write(to: $0, atomically: true) }
     }
 
     private static func importSettings() {
@@ -130,14 +130,13 @@ final class GeneralTab {
     }
 
     private static func importSettings(from url: URL) {
-        guard let dict = NSDictionary(contentsOf: url) as? [String: Any] else {
+        guard let dict = NSDictionary(contentsOf: url) as? [String: Any], Preferences.importSettings(dict) else {
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = NSLocalizedString("Failed to import settings", comment: "")
             alert.present(attachedTo: SettingsWindow.shared) { _ in }
             return
         }
-        Preferences.importSettings(dict)
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = NSLocalizedString("Settings imported", comment: "")
