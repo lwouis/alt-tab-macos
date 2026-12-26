@@ -1,53 +1,55 @@
 import Foundation
 
-/// The input thread observes every delivered excursion. The main thread only needs the last point to draw.
 final class HoverMovement {
-    private let lock = NSLock()
-    private var enabledSince: UInt64?
-    private var origin: CGPoint?
-    private var pastThreshold = false
-    private var pending: CGPoint?
+    private enum Phase {
+        case waiting
+        case anchored(CGPoint)
+        case moving(pending: CGPoint?)
 
-    func reset(enabledSince timestamp: UInt64?) {
-        lock.lock()
-        defer { lock.unlock() }
-        enabledSince = timestamp
-        origin = nil
-        pastThreshold = false
-        pending = nil
+        mutating func allows(_ point: CGPoint) -> Bool {
+            guard point.x.isFinite, point.y.isFinite else { return false }
+            switch self {
+            case .moving: return true
+            case .waiting:
+                self = .anchored(point)
+                return false
+            case .anchored(let origin):
+                guard hypot(point.x - origin.x, point.y - origin.y) > 25 else { return false }
+                self = .moving(pending: nil)
+                return true
+            }
+        }
     }
 
-    /// Only the first pending point needs to wake the main thread.
+    private struct Session {
+        let start: UInt64
+        var phase = Phase.waiting
+    }
+
+    private let session = Locked<Session?>(nil)
+
+    func reset(enabledSince timestamp: UInt64?) {
+        session.snapshot = timestamp.map { Session(start: $0) }
+    }
+
     func record(_ point: CGPoint, at timestamp: UInt64) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let enabledSince, timestamp >= enabledSince, allowsMovement(point) else { return false }
-        let needsUpdate = pending == nil
-        pending = point
-        return needsUpdate
+        session.withLock { session in
+            guard let start = session?.start, timestamp >= start, session?.phase.allows(point) == true else { return false }
+            defer { session?.phase = .moving(pending: point) }
+            if case .moving(.some) = session?.phase { return false }
+            return true
+        }
     }
 
     func takePending() -> CGPoint? {
-        lock.lock()
-        defer { lock.unlock() }
-        let point = pending
-        pending = nil
-        return point
+        session.withLock { session in
+            guard case .moving(let pending) = session?.phase else { return nil }
+            session?.phase = .moving(pending: nil)
+            return pending
+        }
     }
 
     func allowsDrag(at point: CGPoint) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return enabledSince != nil && allowsMovement(point)
-    }
-
-    private func allowsMovement(_ point: CGPoint) -> Bool {
-        if pastThreshold { return true }
-        guard let origin else {
-            self.origin = point
-            return false
-        }
-        pastThreshold = hypot(point.x - origin.x, point.y - origin.y) > 25
-        return pastThreshold
+        session.withLock { $0?.phase.allows(point) ?? false }
     }
 }

@@ -1,8 +1,17 @@
 import Foundation
 import Security
 
+struct KeychainReadFailure: LocalizedError, Equatable {
+    let status: OSStatus
+
+    var errorDescription: String? {
+        SecCopyErrorMessageString(status, nil) as String? ?? SystemKeychain.describe(status)
+    }
+}
+
 protocol Keychain {
-    func value(account: String) -> String?
+    func read(account: String) throws(KeychainReadFailure) -> String?
+    @discardableResult func insertValue(_ value: String, account: String) -> OSStatus
     @discardableResult func setValue(_ value: String, account: String) -> OSStatus
     @discardableResult func remove(account: String) -> OSStatus
 }
@@ -10,79 +19,58 @@ protocol Keychain {
 struct SystemKeychain: Keychain {
     let service: String
 
-    func value(account: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        switch status {
-            case errSecSuccess:
-                guard let data = result as? Data,
-                      let string = String(data: data, encoding: .utf8) else {
-                    Logger.error { "keychain read account=\(account): success but data not utf-8" }
-                    return nil
-                }
-                return string
-            case errSecItemNotFound:
-                return nil
-            default:
-                Logger.error { "keychain read account=\(account) failed: \(Self.describe(status))" }
-                return nil
+    private func fields(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+
+    func read(account: String) throws(KeychainReadFailure) -> String? {
+        var query = fields(account)
+        query[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        do {
+            return try Self.decode(item as? Data, status: status)
+        } catch {
+            Logger.error { "keychain read account=\(account) failed: \(Self.describe(error.status))" }
+            throw error
         }
     }
 
-    /// Updates our own item in place, and only adds when there is nothing readable there. Never deletes
-    /// first: where writes fail but reads work (a locked or password-drifted login keychain returns
-    /// `errSecAuthFailed` on write), a delete-then-add destroys a working license and cannot put it back.
-    ///
-    /// The read gate keeps us off items belonging to another code signature. `SecItemUpdate` needs no ACL
-    /// authorization, so a differently-signed build (a local dev build next to a released one: same bundle
-    /// id, same service) would silently overwrite the real license and leave the item unreadable to both.
-    /// Letting `SecItemAdd` fail with `errSecDuplicateItem` keeps that visible, as it was before.
+    static func decode(_ data: Data?, status: OSStatus) throws(KeychainReadFailure) -> String? {
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainReadFailure(status: status) }
+        guard let data, let value = String(data: data, encoding: .utf8) else { throw KeychainReadFailure(status: errSecDecode) }
+        return value
+    }
+
+    // SecItemUpdate can overwrite a same-service item owned by a different code signature.
+    // The read must succeed first. Deleting before writing also loses data if the login Keychain locks.
     @discardableResult
     func setValue(_ value: String, account: String) -> OSStatus {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let data = value.data(using: .utf8)!
-        if self.value(account: account) != nil {
-            let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-            // errSecItemNotFound: it vanished between the read and the update, so fall through to the add.
-            if status != errSecItemNotFound {
-                if status != errSecSuccess {
-                    Logger.error { "keychain update account=\(account) failed: \(Self.describe(status))" }
-                }
-                return status
+        let query = fields(account)
+        do {
+            if try read(account: account) != nil {
+                let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: Data(value.utf8)] as CFDictionary)
+                if status != errSecItemNotFound { return status }
             }
+        } catch {
+            return error.status
         }
-        var addQuery = query
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-        addQuery[kSecValueData as String] = data
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
-        if status != errSecSuccess {
-            Logger.error { "keychain write account=\(account) failed: \(Self.describe(status))" }
-        }
-        return status
+        return insertValue(value, account: account)
+    }
+
+    @discardableResult
+    func insertValue(_ value: String, account: String) -> OSStatus {
+        var query = fields(account)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+        query[kSecValueData as String] = Data(value.utf8)
+        return SecItemAdd(query as CFDictionary, nil)
     }
 
     @discardableResult
     func remove(account: String) -> OSStatus {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        if status != errSecSuccess && status != errSecItemNotFound {
-            Logger.error { "keychain delete account=\(account) failed: \(Self.describe(status))" }
-        }
-        return status
+        let status = SecItemDelete(fields(account) as CFDictionary)
+        return status == errSecItemNotFound ? errSecSuccess : status
     }
 
     static func describe(_ status: OSStatus) -> String {
@@ -91,8 +79,7 @@ struct SystemKeychain: Keychain {
     }
 
     #if DEBUG
-    /// Wipe every keychain entry under `service`. macOS's file-based keychain deletes only the first
-    /// match without an explicit limit; LIVE-STORE-01 verifies all three fixture accounts disappear.
+    // On the file-based Keychain, omitting kSecMatchLimitAll deletes only the first matching item.
     @discardableResult
     func removeAll() -> OSStatus {
         let query: [String: Any] = [

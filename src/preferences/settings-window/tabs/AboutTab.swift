@@ -1,7 +1,7 @@
 import Cocoa
 
-class AboutTab {
-    static func makeContentView(_ fitToContent: Bool = true, _ showFeedbackButton: Bool = true, _ centerHero: Bool = false) -> NSView {
+enum AboutTab {
+    static func makeContentView() -> NSView {
         let appIcon = LightImageView()
         appIcon.translatesAutoresizingMaskIntoConstraints = false
         let appIconSize = NSSize(width: 128, height: 128)
@@ -18,24 +18,16 @@ class AboutTab {
         let rowToSeparate = 3
         appText.views[rowToSeparate].topAnchor.constraint(equalTo: appText.views[rowToSeparate - 1].bottomAnchor, constant: GridView.interPadding).isActive = true
         let appInfo = NSStackView(views: [appIcon, appText])
-        appIcon.translatesAutoresizingMaskIntoConstraints = false
         appInfo.spacing = GridView.interPadding
         appInfo.alignment = .centerY
-        let supportProject = makeSupportProjectButton()
-        let rows = [[appInfo], [supportProject]]
-        let grid = GridView(rows, 0)
-        if centerHero {
-            grid.cell(atColumnIndex: 0, rowIndex: 0).xPlacement = .center
-        }
-        let supportProjectCell = grid.cell(atColumnIndex: 0, rowIndex: showFeedbackButton ? 2 : 1)
-        supportProjectCell.xPlacement = .center
-        if fitToContent {
-            grid.fit()
+        let grid = GridView([[appInfo], [makeSupportProjectButton()]], 0)
+        for row in 0..<grid.numberOfRows {
+            grid.cell(atColumnIndex: 0, rowIndex: row).xPlacement = .center
         }
         return grid
     }
 
-    static func makeSupportProjectButton() -> NSButton {
+    private static func makeSupportProjectButton() -> NSButton {
         let button = makeButtonWithIcon(NSLocalizedString("Support this project", comment: ""), App.supportProjectAction, "heart.fill", .red, App.self)
         styleSupportProjectButton(button)
         return button
@@ -62,7 +54,9 @@ class AboutTab {
 class AboutWindow: NSPanel {
     private static let contentPadding = CGFloat(24)
     static var shared: AboutWindow?
-    private var usageTextView: NSTextView!
+    private var columnWidth: CGFloat { frame.width - 2 * Self.contentPadding }
+    private lazy var usageTextView = NSTextView.makeReadOnlyMarkdownView(columnWidth)
+    private var usageRequest: UUID?
 
     override var canBecomeKey: Bool { SecondaryWindows.canBecomeKey }
 
@@ -98,10 +92,8 @@ class AboutWindow: NSPanel {
         stack.alignment = .leading
         stack.spacing = 30
         stack.translatesAutoresizingMaskIntoConstraints = false
-        let aboutView = AboutTab.makeContentView(false, false, true)
-        let columnWidth = frame.width - 2 * Self.contentPadding
-        usageTextView = NSTextView.makeReadOnlyMarkdownView(columnWidth)
-        let acknowledgmentsView = AcknowledgmentsTab.makeContentView(columnWidth: columnWidth, shouldFit: false, verticallyStacked: true)
+        let aboutView = AboutTab.makeContentView()
+        let acknowledgmentsView = AcknowledgmentsTab.makeContentView(columnWidth: columnWidth)
         acknowledgmentsView.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(aboutView)
         stack.addArrangedSubview(usageTextView)
@@ -125,19 +117,25 @@ class AboutWindow: NSPanel {
     }
 
     private func updateUsageStats() {
-        let now = Date()
-        let weekCount = UsageStats.count("triggers", since: now.addingTimeInterval(-7 * 24 * 3600))
-        let monthCount = UsageStats.count("triggers", since: now.addingTimeInterval(-30 * 24 * 3600))
-        let yearCount = UsageStats.count("triggers", since: now.addingTimeInterval(-365 * 24 * 3600))
+        let request = UUID()
+        usageRequest = request
+        UsageStats.loadSummary { [weak self] summary in
+            guard let self, usageRequest == request else { return }
+            usageRequest = nil
+            display(summary)
+        }
+    }
+
+    private func display(_ summary: UsageHistory.Summary) {
+        let weekCount = summary.week.map(String.init) ?? "—"
+        let monthCount = summary.month.map(String.init) ?? "—"
+        let yearCount = summary.year.map(String.init) ?? "—"
         let markdown = "## \(NSLocalizedString("Usage", comment: ""))\n\nYou have used AltTab:\n\u{2022} **\(weekCount)** times in the past week\n\u{2022} **\(monthCount)** times in the past month\n\u{2022} **\(yearCount)** times in the past year"
-        usageTextView.textStorage!.setAttributedString(Markdown.toAttributedString(markdown))
-        usageTextView.layoutManager!.ensureLayout(for: usageTextView.textContainer!)
-        let usedRect = usageTextView.layoutManager!.usedRect(for: usageTextView.textContainer!)
-        usageTextView.invalidateIntrinsicContentSize()
-        usageTextView.fit(usedRect.width, usedRect.height)
+        usageTextView.displayMarkdown(markdown)
     }
 
     override func close() {
+        usageRequest = nil
         hideAppIfLastWindowIsClosed()
         super.close()
     }

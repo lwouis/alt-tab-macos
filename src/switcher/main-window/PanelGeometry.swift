@@ -1,8 +1,7 @@
 import Cocoa
 
 extension NSWindow {
-    /// The switcher has already resized its content view while arranging the tiles. The window's
-    /// effective content rect still tells us whether AppKit needs to resize the window itself.
+    // The view may already have its new size while the window still has its old frame.
     func setContentSizeIfNeeded(_ size: CGSize) {
         let effective = CGSize(width: ceil(size.width), height: ceil(size.height))
         if contentRect(forFrameRect: frame).size != effective { setContentSize(effective) }

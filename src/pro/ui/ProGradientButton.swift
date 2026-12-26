@@ -25,9 +25,7 @@ class ProGradientButton: NSButton {
             owner: self, userInfo: nil))
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder: NSCoder) { nil }
 
     override func layout() {
         super.layout()

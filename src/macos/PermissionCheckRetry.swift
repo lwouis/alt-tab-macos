@@ -1,7 +1,6 @@
 import Foundation
+import ScreenCaptureKit
 
-/// A temporary denial on a running installation must not spend a restart attempt (D-04).
-/// The permission itself changes immediately. Only the restart waits for confirmation.
 struct AccessibilityRevocation {
     enum Decision: Equatable {
         case none
@@ -11,7 +10,7 @@ struct AccessibilityRevocation {
 
     private var deadline: TimeInterval?
 
-    mutating func review(_ answer: PermissionStatus?, now: TimeInterval) -> Decision {
+    mutating func review(_ answer: AccessibilityStatus?, now: TimeInterval) -> Decision {
         guard let answer else { return .none }
         guard answer == .notGranted else { deadline = nil; return .none }
         let due = deadline ?? (now + 1)
@@ -20,19 +19,106 @@ struct AccessibilityRevocation {
     }
 }
 
-/// A timeout says nothing about the grant. Retry that read at most three times, and let a newer
-/// permission event or user choice invalidate the old retry. Owned by the serial permissions queue.
+enum PermissionChecks {
+    case idle, running, superseded
+    enum Completion { case ignore, readAgain, publish }
+
+    mutating func request() -> Bool {
+        guard self == .idle else {
+            self = .superseded
+            return false
+        }
+        self = .running
+        return true
+    }
+
+    mutating func supersedeCurrentRead() {
+        if self == .running { self = .superseded }
+    }
+
+    mutating func finish() -> Completion {
+        switch self {
+        case .idle: return .ignore
+        case .superseded:
+            self = .running
+            return .readAgain
+        case .running:
+            self = .idle
+            return .publish
+        }
+    }
+}
+
+struct RecordingAccess {
+    struct Permit: Equatable {
+        private let id = UUID()
+        fileprivate init() {}
+    }
+
+    private(set) var observation: RecordingStatus?
+    private(set) var permit: Permit?
+    private var locked = false
+    private var needed = false
+
+    mutating func record(_ answer: RecordingStatus) {
+        observation = answer
+        updatePermit()
+    }
+
+    @available(macOS 12.3, *)
+    static func denied(_ error: Error?) -> Bool {
+        guard let error = error as NSError? else { return false }
+        return error.domain == SCStreamErrorDomain && error.code == SCStreamError.Code.userDeclined.rawValue
+    }
+
+    mutating func decline(_ issued: Permit, skipped: Bool) -> Bool {
+        guard issued == permit else { return false }
+        record(skipped ? .skipped : .notGranted)
+        return true
+    }
+
+    mutating func setLocked(_ value: Bool) {
+        locked = value
+        updatePermit()
+    }
+
+    mutating func setNeeded(_ value: Bool) {
+        needed = value
+        updatePermit()
+    }
+
+    private mutating func updatePermit() {
+        guard observation == .granted, needed, !locked else { permit = nil; return }
+        if permit == nil { permit = Permit() }
+    }
+}
+
+enum PermissionEntry {
+    case absent, present, unknown
+    init(_ result: Int32?) {
+        switch result {
+        case 0: self = .present
+        case 2: self = .absent
+        default: self = .unknown
+        }
+    }
+}
+
 struct PermissionCheckRetry {
     private(set) var generation = UInt64(0)
     private var attempt = 0
+    private var confirmGrant = false
 
-    mutating func begin() {
+    mutating func begin(confirmGrant: Bool = false) {
         generation += 1
         attempt = 0
+        self.confirmGrant = confirmGrant
     }
 
-    mutating func nextDelay(unknown: Bool) -> TimeInterval? {
-        guard unknown else { begin(); return nil }
+    mutating func nextDelay(unknown: Bool, granted: Bool = false) -> TimeInterval? {
+        let verify = confirmGrant && granted
+        confirmGrant = false
+        guard unknown || verify else { begin(); return nil }
         guard attempt < 3 else { return nil }
         let delay = TimeInterval(1 << attempt)
         attempt += 1

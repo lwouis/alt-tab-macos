@@ -3,23 +3,22 @@ import Cocoa
 class DebugLogsWindow: NSPanel {
     static var shared: DebugLogsWindow?
     override var canBecomeKey: Bool { SecondaryWindows.canBecomeKey }
-    private var scrollView: NSScrollView!
-    private var textView: NSTextView!
-    private var copyLogsButton: NSButton!
+    private let scrollView = NSScrollView()
+    private let textView = NSTextView()
+    private let copyLogsButton = NSButton(title: "Copy all", target: nil, action: nil)
     private var copyFeedbackTimer: Timer?
-    private var filterControl: NSSegmentedControl!
+    private let filterControl = NSSegmentedControl(labels: LogLevel.allCases.map { String(describing: $0).capitalized },
+                                                  trackingMode: .selectOne, target: nil, action: nil)
     private var selectedMinLevel: LogLevel = .debug
     private var isAutoScrolling = true
     private var isPerformingAutoScroll = false
     private var entries = [(LogLevel, String)]()
     private var captureStartedAt = Date()
     private var isListening = false
-    private var windowAdmissionCheckbox: NSButton!
+    private let windowAdmissionCheckbox = NSButton(checkboxWithTitle: "Accepted/Rejected windows", target: nil, action: nil)
     private var filterWindowAdmission = false
-    private static let logFont = NSFont.userFixedPitchFont(ofSize: 11)!
-    private static let levels: [LogLevel] = [.debug, .info, .warning, .error]
+    private static let logFont = NSFont.userFixedPitchFont(ofSize: 11) ?? NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     private static let defaultAttrs: [NSAttributedString.Key: Any] = [.font: logFont, .foregroundColor: NSColor.labelColor]
-    private static let levelWords: [LogLevel: String] = [.debug: "DEBG", .info: "INFO", .warning: "WARN", .error: "ERRO"]
 
     convenience init() {
         self.init(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 750),
@@ -59,30 +58,25 @@ class DebugLogsWindow: NSPanel {
     private func setupView() {
         let filterLabel = NSTextField(labelWithString: "Log Level:")
         filterLabel.translatesAutoresizingMaskIntoConstraints = false
-        filterControl = NSSegmentedControl(labels: ["Debug", "Info", "Warning", "Error"],
-                                           trackingMode: .selectOne, target: nil, action: nil)
         filterControl.translatesAutoresizingMaskIntoConstraints = false
         filterControl.selectedSegment = 0
         filterControl.onAction = { [weak self] _ in self?.filterChanged() }
-        for i in 0..<Self.levels.count {
-            filterControl.setImage(Self.colorDot(Self.colorForLevel(Self.levels[i])), forSegment: i)
+        for (i, level) in LogLevel.allCases.enumerated() {
+            filterControl.setImage(Self.colorDot(Self.colorForLevel(level)), forSegment: i)
             filterControl.setImageScaling(.scaleProportionallyDown, forSegment: i)
         }
-        windowAdmissionCheckbox = NSButton(checkboxWithTitle: "Accepted/Rejected windows", target: nil, action: nil)
         windowAdmissionCheckbox.translatesAutoresizingMaskIntoConstraints = false
         windowAdmissionCheckbox.onAction = { [weak self] _ in self?.windowAdmissionFilterChanged() }
         let filterRow = NSStackView(views: [filterLabel, filterControl, windowAdmissionCheckbox])
         filterRow.translatesAutoresizingMaskIntoConstraints = false
         filterRow.orientation = .horizontal
         filterRow.spacing = 8
-        scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = true
         scrollView.backgroundColor = .textBackgroundColor
-        textView = NSTextView()
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = true
@@ -98,7 +92,6 @@ class DebugLogsWindow: NSPanel {
         NotificationCenter.default.addObserver(self, selector: #selector(scrollViewDidScroll),
                                                name: NSView.boundsDidChangeNotification,
                                                object: scrollView.contentView)
-        copyLogsButton = NSButton(title: "Copy all", target: nil, action: nil)
         copyLogsButton.translatesAutoresizingMaskIntoConstraints = false
         copyLogsButton.bezelStyle = .rounded
         copyLogsButton.controlSize = .small
@@ -154,7 +147,8 @@ class DebugLogsWindow: NSPanel {
     }
 
     private func filterChanged() {
-        selectedMinLevel = Self.levels[filterControl.selectedSegment]
+        guard let level = LogLevel(rawValue: filterControl.selectedSegment) else { return }
+        selectedMinLevel = level
         rebuildText()
     }
 
@@ -170,19 +164,17 @@ class DebugLogsWindow: NSPanel {
 
     private func attributedLine(_ text: String, _ level: LogLevel) -> NSAttributedString {
         let result = NSMutableAttributedString(string: text, attributes: Self.defaultAttrs)
-        guard let word = Self.levelWords[level],
-              let range = text.range(of: word) else { return result }
+        guard let range = text.range(of: level.word) else { return result }
         result.addAttribute(.foregroundColor, value: Self.colorForLevel(level),
                             range: NSRange(range, in: text))
         return result
     }
 
     private func rebuildText() {
-        let filtered = entries.filter { shouldShowEntry($0.0, $0.1) }
         let result = NSMutableAttributedString()
-        for (i, entry) in filtered.enumerated() {
-            if i > 0 { result.append(NSAttributedString(string: "\n", attributes: Self.defaultAttrs)) }
-            result.append(attributedLine(entry.1, entry.0))
+        for (level, message) in entries where shouldShowEntry(level, message) {
+            if result.length > 0 { result.append(NSAttributedString(string: "\n", attributes: Self.defaultAttrs)) }
+            result.append(attributedLine(message, level))
         }
         textView.textStorage?.setAttributedString(result)
         textView.needsDisplay = true
@@ -211,7 +203,7 @@ class DebugLogsWindow: NSPanel {
         copyLogsButton.title = "Copied!"
         copyLogsButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
         copyFeedbackTimer?.invalidate()
-        copyFeedbackTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
+        copyFeedbackTimer = Timer.onMain(after: 1.2, mode: .default) { [weak self] in
             guard let self else { return }
             self.copyLogsButton.title = "Copy all"
             self.copyLogsButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
@@ -235,7 +227,7 @@ class DebugLogsWindow: NSPanel {
     }
 
     private func scrollToBottom() {
-        textView.layoutManager?.ensureLayout(for: textView.textContainer!)
+        if let container = textView.textContainer { textView.layoutManager?.ensureLayout(for: container) }
         guard let documentView = scrollView.documentView else { return }
         let clipView = scrollView.contentView
         let maxY = documentView.frame.height - clipView.bounds.height

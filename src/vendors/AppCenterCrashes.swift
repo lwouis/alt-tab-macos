@@ -2,14 +2,13 @@ import Cocoa
 import AppCenter
 import AppCenterCrashes
 
-class AppCenterCrash: NSObject {
+final class AppCenterCrash: NSObject {
     static let secret = Secrets.appCenterSecret
 
     override init() {
         super.init()
         // Enable catching uncaught exceptions thrown on the main thread
         UserDefaults.standard.register(defaults: ["NSApplicationCrashOnExceptions": true])
-//        AppCenter.logLevel = .verbose
         // without this, appcenter makes network call just from AppCenter.start; we only want networking when sending reports
         AppCenter.networkRequestsAllowed = false
         // Wire the delegate + confirmation handler before start: AppCenter processes pending crash
@@ -30,17 +29,11 @@ class AppCenterCrash: NSObject {
     // periphery:ignore:parameters errorReports - AppCenter's callback signature; it calls this, we never do
     func confirmationHandler(_ errorReports: [ErrorReport]) -> Bool {
         initNecessaryFacilities()
-        // Defer the modal NSAlert to the next runloop tick. AppCenter can call this handler while
-        // launch UI (QA Menu, Settings) is still being laid out by the WindowServer; running a
-        // nested modal run loop on top of partially-displayed windows triggers
-        // _NSDetectedLayoutRecursion when AppKit re-enters _setFrameCommon for those windows
-        // (compounded by `App.shared.activate(ignoringOtherApps: true)` inside checkIfShouldSend,
-        // which forces a global window resync). Returning `true` synchronously tells AppCenter the
-        // user will be asked; the actual ask + Crashes.notify(with:) happen async.
+        // AppKit can reenter _setFrameCommon during the modal alert if a launch window is still laying out.
+        // AppCenter waits for notify(with:) after a synchronous true.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let shouldSend = self.checkIfShouldSend()
-            BackgroundWork.startCrashReportsQueue()
             BackgroundWork.crashReportsQueue.addOperation {
                 // Don't toggle networkRequestsAllowed=false on the same tick: Crashes.notify only
                 // enqueues the log into the channel DB; the channel flushes async over HTTP.
@@ -53,7 +46,7 @@ class AppCenterCrash: NSObject {
         return true
     }
 
-    func checkIfShouldSend() -> Bool {
+    private func checkIfShouldSend() -> Bool {
         if Preferences.crashPolicy == .ask {
             App.shared.activate(ignoringOtherApps: true)
             let alert = NSAlert()
@@ -66,27 +59,12 @@ class AppCenterCrash: NSObject {
             let checkbox = NSButton(checkboxWithTitle: NSLocalizedString("Remember my choice", comment: ""), target: nil, action: nil)
             alert.accessoryView = checkbox
             let userChoice = alert.runModal()
-            let id = crashButtonIdToUpdate(userChoice, checkbox)
-            if let buttons = GeneralTab.crashPolicyDropdown, buttons.numberOfItems > id {
-                buttons.selectItem(at: id)
-            }
-            Preferences.set("crashPolicy", String(id))
-            return userChoice == .alertFirstButtonReturn
+            let send = userChoice == .alertFirstButtonReturn
+            let policy = CrashPolicyPreference(send: send, remember: checkbox.state == .on)
+            Preferences.set("crashPolicy", policy.indexAsString)
+            return send
         }
         return Preferences.crashPolicy == .always
-    }
-
-    func crashButtonIdToUpdate(_ userChoice: NSApplication.ModalResponse, _ checkbox: NSButton) -> Int {
-        if userChoice == .alertFirstButtonReturn {
-            if checkbox.state == .on {
-                return 2
-            }
-            return 1
-        }
-        if checkbox.state == .on {
-            return 0
-        }
-        return 1
     }
 }
 
@@ -96,8 +74,9 @@ extension AppCenterCrash: CrashesDelegate {
         // must run on the main thread — it reads TIS/AppKit/model state (e.g. `Preferences.all` lazily inits
         // shortcut defaults via ShortcutRecorder → TIS, which SIGTRAPs off-main on macOS 26). This `.sync` can't
         // deadlock: the main thread never joins `crashReportsQueue`.
-        let debugProfile = DispatchQueue.main.sync { DebugProfile.make() }
-        return [ErrorAttachmentLog.attachment(withText: debugProfile, filename: "debug-profile.md")!]
+        let debugProfile = Thread.isMainThread ? DebugProfile.make()
+            : DispatchQueue.main.sync { DebugProfile.make() }
+        return ErrorAttachmentLog.attachment(withText: debugProfile, filename: "debug-profile.md").map { [$0] }
     }
 
     func crashes(_ crashes: Crashes, didSucceedSending errorReport: ErrorReport) {

@@ -1,24 +1,9 @@
 import Foundation
 
-/// **Parks the notarization ticket while AltTab runs, and puts it back when it quits.**
-///
-/// `stapler` writes the ticket to `Contents/CodeResources`, the one path the signature does not seal, so moving
-/// it changes neither the code signature nor anything tied to it: the Screen Recording grant, the Keychain
-/// license items, Gatekeeper's record of the app. The ticket is for Gatekeeper's first look at a downloaded
-/// copy, which has already happened by the time AltTab runs.
-///
-/// It is worth moving because macOS validates AltTab's bundle from disk for every permission check, three per
-/// window screenshot, with nothing cached. When a ticket is stapled, that validation also extracts it and
-/// registers it with the system again ("Registering stapled ticket with system" in tccd's log). Measured on
-/// macOS 27 (M5): ~10ms of a 30ms check at rest; 45ms vs 19ms per check during a 43-window refresh, which took
-/// 5.5s stapled and 2.9s parked (#6067).
-///
-/// It is parked at `Contents/Resources/en.lproj/locversion.plist` because the signature's own resource rules
-/// omit that path (`^Resources/.*\.lproj/locversion.plist$`), so the bundle stays valid with the ticket there.
-/// Any other new name in the bundle breaks the seal, and then tccd can no longer match AltTab to its grant and
-/// macOS asks for Screen Recording again. `.DS_Store` is omitted too, but Finder writes that name. Staying
-/// inside the bundle means an update, which replaces the whole bundle, takes the parked ticket with it; a
-/// crash or a forced exit leaves it parked, and the next quit restores it.
+// macOS 27 re-registers the stapled ticket three times per screenshot. Moving it after
+// launch reduced a 43-window refresh from 5.5 to 2.9 seconds on M5 (#6067).
+// The signature excludes both CodeResources and Resources/*.lproj/locversion.plist.
+// A quarantined copy made while the ticket is parked can require network access at first launch.
 enum StapledTicket {
     enum Outcome: Equatable {
         case moved
@@ -26,16 +11,13 @@ enum StapledTicket {
         case failed(Int32)
     }
 
-    /// Serializes the background park with the synchronous restore at quit.
     private static let queue = DispatchQueue(label: "stapled-ticket")
 
-    /// Off main: a rename is cheap, but it is still disk I/O on the launch path.
     static func parkInBackground() {
         queue.async { log("parked", park(Bundle.main.bundleURL)) }
     }
 
-    /// Synchronous, since the process exits right after. Called once captures are drained, so no permission
-    /// check of ours can read the bundle while the ticket moves.
+    // Drain in-flight captures before the synchronous restore to avoid overlapping permission checks.
     static func restoreBeforeExit() {
         queue.sync { log("restored", restore(Bundle.main.bundleURL)) }
     }
@@ -56,9 +38,7 @@ enum StapledTicket {
         bundle.appendingPathComponent("Contents/Resources/en.lproj/locversion.plist")
     }
 
-    /// Only a file that is a ticket moves, and never over an existing file: `RENAME_EXCL` makes the check and
-    /// the rename one atomic step. A missing `en.lproj` is left missing, since creating it would add a language
-    /// to the app.
+    // RENAME_EXCL preserves any real localization file. Creating en.lproj would add a language.
     private static func move(_ from: URL, _ to: URL) -> Outcome {
         guard isTicket(from) else { return .nothingToDo }
         guard renamex_np(from.path, to.path, UInt32(RENAME_EXCL)) != 0 else { return .moved }
@@ -66,9 +46,9 @@ enum StapledTicket {
         return error == EEXIST || error == ENOENT ? .nothingToDo : .failed(error)
     }
 
-    /// Notarization tickets start with the magic `s8ch`.
     private static func isTicket(_ url: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         return (try? handle.read(upToCount: 4)) == Data("s8ch".utf8)
     }

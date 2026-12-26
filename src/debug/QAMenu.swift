@@ -5,7 +5,7 @@ final class QAMenu: NSPanel {
     static var shared: QAMenu?
     private let stack = NSStackView()
     private let proSectionContent = NSStackView()
-    private var proDisclosure: NSButton!
+    private let proDisclosure = NSButton(title: "", target: nil, action: nil)
     private let status = NSTextField(wrappingLabelWithString: "")
     private var observers = [NSObjectProtocol]()
 
@@ -19,9 +19,7 @@ final class QAMenu: NSPanel {
         UserDefaults.standard.bool(forKey: openSettingsOnLaunchKey)
     }
 
-    /// Not shown in a lifecycle session, nor with `--qa-no-menu`: automated runs drive the real desktop with
-    /// synthetic clicks, and this panel floats over every app on every Space, where the clicks can land on it
-    /// instead.
+    // A floating panel can intercept synthetic clicks on any Space.
     static var suppressed: Bool { QaLifecycle.enabled || CommandLine.arguments.contains("--qa-no-menu") }
 
     static var graphEnabled: Bool {
@@ -61,8 +59,6 @@ final class QAMenu: NSPanel {
         ])
         contentView = container
         sizeToFitContent()
-        // setFrameAutosaveNameSafely drops a corrupt persisted frame (which would abort the app) and
-        // applies a valid one; it returns whether a valid saved frame existed, so center otherwise.
         if !setFrameAutosaveNameSafely(Self.autosaveName) {
             center()
         }
@@ -71,11 +67,11 @@ final class QAMenu: NSPanel {
     private func addBaseButtons() {
         let langDropdown = NSPopUpButton()
         langDropdown.addItems(withTitles: LanguagePreference.allCases.map { $0.localizedString })
-        langDropdown.selectItem(at: CachedUserDefaults.intFromMacroPref("language", LanguagePreference.allCases))
+        langDropdown.selectItem(at: Preferences.store.choiceIndex("language", LanguagePreference.allCases))
         langDropdown.onAction = { sender in
-            let index = (sender as! NSPopUpButton).indexOfSelectedItem
-            UserDefaults.standard.set(String(index), forKey: "language")
-            CachedUserDefaults.removeFromCache("language")
+            guard let index = (sender as? NSPopUpButton)?.indexOfSelectedItem,
+                  LanguagePreference.allCases.indices.contains(index) else { return }
+            Preferences.set("language", String(index), false)
             Preferences.language.applyToAppleLanguages()
             App.restart()
         }
@@ -84,12 +80,14 @@ final class QAMenu: NSPanel {
         let openOnLaunchCheckbox = NSButton(checkboxWithTitle: "Open on launch", target: nil, action: nil)
         openOnLaunchCheckbox.state = Self.openSettingsOnLaunch ? .on : .off
         openOnLaunchCheckbox.onAction = { sender in
-            UserDefaults.standard.set((sender as! NSButton).state == .on, forKey: Self.openSettingsOnLaunchKey)
+            guard let sender = sender as? NSButton else { return }
+            UserDefaults.standard.set(sender.state == .on, forKey: Self.openSettingsOnLaunchKey)
         }
         let graphCheckbox = NSButton(checkboxWithTitle: "Live queue graph", target: nil, action: nil)
         graphCheckbox.state = Self.graphEnabled ? .on : .off
         graphCheckbox.onAction = { sender in
-            let on = (sender as! NSButton).state == .on
+            guard let sender = sender as? NSButton else { return }
+            let on = sender.state == .on
             UserDefaults.standard.set(on, forKey: Self.graphEnabledKey)
             DebugMenu.setEnabled(on)
         }
@@ -107,8 +105,6 @@ final class QAMenu: NSPanel {
         addTrialSection()
     }
 
-    /// Wipe every UserDefaults suite the app uses plus every keychain entry under the license service,
-    /// so the next launch behaves exactly like a brand-new install.
     private static func mockFreshInstall() {
         let alert = NSAlert()
         alert.alertStyle = .critical
@@ -123,11 +119,8 @@ final class QAMenu: NSPanel {
         SystemKeychain(service: LicenseManager.keychainService).removeAll()
     }
 
-    // MARK: - Trial journey
-
     private func addTrialSection() {
         let isExpanded = UserDefaults.standard.object(forKey: Self.proSectionExpandedKey) as? Bool ?? false
-        proDisclosure = NSButton(title: "", target: nil, action: nil)
         proDisclosure.bezelStyle = .disclosure
         proDisclosure.setButtonType(.pushOnPushOff)
         proDisclosure.state = isExpanded ? .on : .off
@@ -188,9 +181,11 @@ final class QAMenu: NSPanel {
     }
 
     private func clockControls() -> [NSView] {
-        let day = popup(QaTrial.days.map { "Day \($0)" }, selected: QaTrial.days.firstIndex(of: 15)!)
+        let day = popup(QaTrial.days.map { "Day \($0)" }, selected: QaTrial.days.firstIndex(of: 15) ?? 0)
         let time = popup(QaTrial.times.map { String(format: "%02d:%02d", $0.0, $0.1) }, selected: 1)
         let go = makeButton("Go") {
+            guard QaTrial.days.indices.contains(day.indexOfSelectedItem),
+                  QaTrial.times.indices.contains(time.indexOfSelectedItem) else { return }
             QaTrial.start(day: QaTrial.days[day.indexOfSelectedItem], at: QaTrial.times[time.indexOfSelectedItem])
             QaTrial.nextStep = ""
         }
@@ -220,14 +215,12 @@ final class QAMenu: NSPanel {
         return button
     }
 
-    /// Event-driven, no tick: prompts open and close as windows and popovers, and a refresh follows every
-    /// action. The clock line can lag between events.
     private func observeJourney() {
         let names: [Notification.Name] = [NSWindow.didBecomeKeyNotification, NSWindow.willCloseNotification,
                                           NSPopover.didShowNotification, NSPopover.didCloseNotification,
                                           ProTransitionManager.proLockStateDidChangeNotification]
         for name in names {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            observers.append(NotificationCenter.default.observeOnMain(name) { [weak self] in
                 self?.refreshStatusSoon()
             })
         }
@@ -245,8 +238,6 @@ final class QAMenu: NSPanel {
         sizeToFitContent()
     }
 
-    // MARK: - Controls
-
     private func row(_ views: [NSView]) -> NSStackView {
         let row = NSStackView(views: views)
         row.orientation = .horizontal
@@ -254,7 +245,7 @@ final class QAMenu: NSPanel {
         return row
     }
 
-    /// The first item of a pull-down is its title. Section headers are disabled items.
+    // AppKit uses the first pull-down item as the title.
     private func pullDown(_ title: String, _ sections: [(String?, [(String, () -> Void)])]) -> NSPopUpButton {
         let button = NSPopUpButton(frame: .zero, pullsDown: true)
         button.controlSize = .small
@@ -290,7 +281,10 @@ final class QAMenu: NSPanel {
         button.font = .systemFont(ofSize: 10)
         button.addItems(withTitles: titles)
         button.selectItem(at: selected)
-        button.onAction = { sender in onSelect?((sender as! NSPopUpButton).indexOfSelectedItem) }
+        button.onAction = { sender in
+            guard let index = (sender as? NSPopUpButton)?.indexOfSelectedItem, titles.indices.contains(index) else { return }
+            onSelect?(index)
+        }
         return button
     }
 

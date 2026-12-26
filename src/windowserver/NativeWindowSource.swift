@@ -1,7 +1,5 @@
 import Cocoa
 
-/// AppKit uses bottom-left global coordinates. The switcher and WindowServer use the top-left of the
-/// primary display, including for a window on a display above, below, or to the left of it.
 struct NativeWindowSnapshot: Equatable {
     let wid: CGWindowID
     let title: String
@@ -17,8 +15,6 @@ struct NativeWindowSnapshot: Equatable {
     }
 }
 
-/// All entrances run on main. The sink owns the catalogue. Weak pending objects let a close cancel an
-/// update even when AppKit releases the window before the next run-loop turn.
 final class NativeWindowSource: NSObject {
     private final class Observed {
         let wid: CGWindowID
@@ -152,11 +148,11 @@ final class NativeWindowSource: NSObject {
               window.level == .normal || (window.level.rawValue > NSWindow.Level.normal.rawValue &&
                   (window.isMainWindow || window.styleMask.contains(.fullScreen))),
               let wid = CGWindowID(exactly: window.windowNumber),
-              wid != 0 else { forget(window); return }
+              WindowNumber.isValid(wid) else { forget(window); return }
         guard let primaryTop = NSScreen.screens.first?.frame.maxY else { return }
         if previous?.wid != wid {
             forget(window)
-            let observation = window.observe(\.title, options: [.new]) { [weak self] window, _ in self?.enqueue(window) }
+            let observation = observeUI(window, \.title) { [weak self] window in self?.enqueue(window) }
             observed.setObject(Observed(wid, observation), forKey: window)
         }
         let snapshot = NativeWindowSnapshot(wid: wid, title: window.title,

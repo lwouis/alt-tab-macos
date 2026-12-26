@@ -1,11 +1,6 @@
 import Foundation
 import CoreGraphics
 
-/// Thumbnail sizes and tile positions depend only on window dimensions and the viewport. The same
-/// inputs can be laid out off-main while a summon is pending or reused on a later presentation.
-///
-/// Coordinates are the document view's: y grows downward (`FlippedView`), origin at the top-left in LTR and
-/// at the top-right in RTL.
 enum TileGridLayout {
     struct Source: Equatable {
         let size: CGSize?
@@ -54,41 +49,61 @@ enum TileGridLayout {
             layout = grid
         }
 
+        func frame(at index: Int) -> CGRect {
+            CGRect(origin: layout.origins[index], size: CGSize(width: widths[index], height: metrics.tileHeight))
+        }
+
+        func tiles(around viewport: CGRect) -> Range<Int> {
+            guard !layout.origins.isEmpty, !viewport.isEmpty, viewport.minY.isFinite, viewport.maxY.isFinite else { return 0..<0 }
+            let margin = metrics.tileHeight + metrics.padding
+            let lower = firstOrigin(after: viewport.minY - margin - metrics.tileHeight)
+            let upper = firstOrigin(after: viewport.maxY + margin)
+            return lower..<upper
+        }
+
+        func tile(at point: CGPoint) -> Int? {
+            guard point.x.isFinite, point.y.isFinite else { return nil }
+            let bottom = metrics.tileHeight + 1
+            guard point.y < layout.maxY + 1 else { return nil }
+            let start = point.y < metrics.padding + bottom ? 0 : firstOrigin(after: point.y - bottom)
+            for index in start..<layout.origins.count {
+                let origin = layout.origins[index]
+                guard origin.y <= point.y else { break }
+                let leading = origin.x - (metrics.isLeftToRight ? 0 : 1)
+                if point.x >= leading, point.x < leading + widths[index] + 1 { return index }
+            }
+            return nil
+        }
+
+        private func firstOrigin(after y: CGFloat) -> Int {
+            var low = 0, high = layout.origins.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                if layout.origins[middle].y <= y { low = middle + 1 }
+                else { high = middle }
+            }
+            return low
+        }
+
         func matches(_ sources: [Source], _ metrics: Metrics) -> Bool {
             self.metrics == metrics && self.sources == sources
         }
     }
 
     static func thumbnailSize(_ source: Source, limit: CGSize) -> CGSize {
-        guard let size = source.size, size.width > 0, size.height > 0 else { return .zero }
-        let imageWidth = size.width
-        let imageHeight = size.height
-        let thumbnailWidthMax = limit.width
-        let thumbnailHeightMax = limit.height
-        // don't stretch very small windows; keep them 1:1 in the switcher
-        if !source.isIcon && imageWidth < thumbnailWidthMax && imageHeight < thumbnailHeightMax {
-            return size
-        }
-        let thumbnailHeight = min(imageHeight, thumbnailHeightMax)
-        let thumbnailWidth = min(imageWidth, thumbnailWidthMax)
-        let imageRatio = imageWidth / imageHeight
-        let thumbnailRatio = thumbnailWidth / thumbnailHeight
-        var width: CGFloat
-        var height: CGFloat
-        if thumbnailRatio > imageRatio {
-            // Keep the height and reduce the width
-            width = imageWidth * thumbnailHeight / imageHeight
-            height = thumbnailHeight
-        } else if thumbnailRatio < imageRatio {
-            // Keep the width and reduce the height
-            width = thumbnailWidth
-            height = imageHeight * thumbnailWidth / imageWidth
+        guard let size = source.size, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+              limit.width.isFinite, limit.height.isFinite, limit.width > 0, limit.height > 0 else { return .zero }
+        if !source.isIcon, size.width < limit.width, size.height < limit.height { return size }
+        let width, height: CGFloat
+        if size.width / size.height > limit.width / limit.height {
+            width = limit.width
+            height = size.height * width / size.width
         } else {
-            // Enlarge the height to the maximum height and enlarge the width
-            width = thumbnailHeightMax / imageHeight * imageWidth
-            height = thumbnailHeightMax
+            height = limit.height
+            width = size.width * height / size.height
         }
-        return NSSize(width: width.rounded(), height: height.rounded())
+        guard width.isFinite, height.isFinite else { return .zero }
+        return CGSize(width: width.rounded(), height: height.rounded())
     }
 
     struct Input {
@@ -108,12 +123,8 @@ enum TileGridLayout {
     }
 
     struct Result: Equatable {
-        /// One per input width, in the same order.
         var origins: [CGPoint]
-        /// Input indexes, grouped by row. Always holds at least one row, empty input included.
         var rows: [[Int]]
-        /// What the panel is sized from: the far edge of the widest run of tiles, and the bottom of the
-        /// last row. Both include the padding that follows the tile.
         var maxX: CGFloat
         var maxY: CGFloat
 
@@ -135,8 +146,6 @@ enum TileGridLayout {
             columnFromLeft = leftToRight ? column : count - 1 - column
         }
 
-        /// The label may extend into a neighbouring icon's space, up to twice its own tile width.
-        /// At a physical edge it grows inward, including when the reading direction is RTL.
         func labelBounds(tileWidth: CGFloat, titleWidth: CGFloat, viewportWidth: CGFloat,
                          inset: CGFloat, edgePadding: CGFloat) -> (x: CGFloat, width: CGFloat) {
             let atLeft = columnFromLeft == 0
@@ -182,15 +191,10 @@ enum TileGridLayout {
         return max(0, ((within - rowWidth) / 2).rounded())
     }
 
-    /// RTL origins start at the maximum layout width, before the panel shrinks to its content.
     static func rightToLeftCropOffset(layoutWidth: CGFloat, viewportWidth: CGFloat) -> CGFloat {
         max(0, layoutWidth - viewportWidth)
     }
 
-    /// The auto size: the first candidate whose grid fits in `heightMax`, and the last candidate when none
-    /// do. `measure` is called once for every candidate up to and including the chosen one, in order — the
-    /// production caller applies the size to `Appearance` inside it before laying the grid out, so the
-    /// appearance is left on the size this returns.
     static func firstSizeThatFits<Size>(_ candidates: [Size], heightMax: CGFloat, measure: (Size) -> CGFloat) -> Size? {
         for (position, candidate) in candidates.enumerated() {
             if measure(candidate) <= heightMax || position == candidates.count - 1 { return candidate }

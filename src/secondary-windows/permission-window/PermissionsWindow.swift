@@ -1,24 +1,19 @@
 import Cocoa
 
-/// The first screen a new user sees. It walks the two macOS permissions one step at a time (see
-/// `PermissionFlow`) and offers exactly two named exits in its bottom bar: quit, or grant. Reopened
-/// later from "Check permissions…" with nothing left to resolve, grant becomes close.
-///
-/// There is deliberately no close box. The old window had one, and clicking it terminated the
-/// app silently — users took it for "I'll deal with this later" and then wondered why AltTab was
-/// gone. Losing the titlebar means losing the drag handle too, hence `isMovableByWindowBackground`.
-class PermissionsWindow: NSWindow {
+// During onboarding a system close would quit the app. Keep Quit explicit.
+final class PermissionsWindow: NSWindow {
     static let contentWidth = CGFloat(482)
     private static let contentInset = CGFloat(22)
-    static var shared: PermissionsWindow!
-    /// Whether this launch displayed the permissions flow.
-    static private(set) var wasWalkedThisLaunch = false
+    private(set) static var shared: PermissionsWindow?
+    private(set) static var wasWalkedThisLaunch = false
     override var canBecomeKey: Bool { SecondaryWindows.canBecomeKey }
 
-    private var accessibilityView: PermissionView!
-    private var screenRecordingView: PermissionView!
-    private var primaryButton: NSButton!
-    private var waiveView: NSView!
+    private lazy var accessibilityView = makeAccessibilityView()
+    private lazy var screenRecordingView = PermissionView(.screenRecording(grantAfterSkip: Self.grantScreenRecording), showing: Self.flow)
+    private lazy var primaryButton = Button(NSLocalizedString("Grant permission", comment: "Permissions window button")) { [weak self] _ in
+        self?.performPrimaryAction()
+    }
+    private lazy var waiveView = makeWaiveView()
 
     convenience init() {
         self.init(contentRect: .zero, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
@@ -30,24 +25,20 @@ class PermissionsWindow: NSWindow {
     }
 
     #if DEBUG
-    /// Set by `QaSurfaces` to photograph the window as someone who has not granted anything sees it. Every
-    /// permission check calls `updatePermissionViews`, so setting the views once would not hold.
-    static var qaForcedStatus: PermissionStatus?
+    static var qaForceMissing = false
     #endif
 
-    static func updatePermissionViews() {
-        guard let window = Self.shared else { return }
+    private static var flow: PermissionFlow {
         #if DEBUG
-        if let forced = qaForcedStatus {
-            window.render(forced, forced)
-            return
-        }
+        if qaForceMissing { return PermissionFlow(accessibility: .notGranted, screenRecording: .notGranted) }
         #endif
-        window.render(AccessibilityPermission.status, ScreenRecordingPermission.status)
+        return SystemPermissions.current
     }
 
-    /// "Grant permission" next to "Skipped", also reached from the menubar callout: the window shows Screen Recording
-    /// live again, and macOS asks, or opens the pane if it already did.
+    static func updatePermissionViews() {
+        shared?.render(flow)
+    }
+
     static func grantScreenRecording() {
         App.showPermissionsWindow()
         PermissionGuide.begin(.screenRecording)
@@ -56,12 +47,12 @@ class PermissionsWindow: NSWindow {
     }
 
     static func show() {
-        guard !Self.shared.isVisible else { return }
-        Logger.debug { "" }
+        let window = shared ?? PermissionsWindow()
+        guard !window.isVisible else { return }
         wasWalkedThisLaunch = true
-        Self.shared.center()
+        window.center()
         App.shared.activate(ignoringOtherApps: true)
-        Self.shared.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
     }
 
     private func setupWindow() {
@@ -73,7 +64,7 @@ class PermissionsWindow: NSWindow {
     }
 
     private func setupView() {
-        let content = NSStackView(views: [makeHeader(), makeAccessibilityView(), makeScreenRecordingView()])
+        let content = NSStackView(views: [makeHeader(), accessibilityView, screenRecordingView])
         content.translatesAutoresizingMaskIntoConstraints = false
         content.orientation = .vertical
         content.alignment = .leading
@@ -123,24 +114,17 @@ class PermissionsWindow: NSWindow {
         return header
     }
 
-    private func makeAccessibilityView() -> NSView {
+    private func makeAccessibilityView() -> PermissionView {
         let explanation: String
         if #available(macOS 27.3, *) {
             explanation = NSLocalizedString("AltTab needs access to all apps to switch between their windows.", comment: "Permission guide")
         } else {
             explanation = NSLocalizedString("AltTab requires this permission to focus windows for you.", comment: "Permissions window")
         }
-        accessibilityView = PermissionView(
-            1,
-            Self.accessibilityPermissionName(),
-            explanation,
-            .accessibility)
-        return accessibilityView
+        return PermissionView(.accessibility(title: Self.accessibilityPermissionName(), explanation: explanation), showing: Self.flow)
     }
 
-    /// macOS 27 renamed the Accessibility list "Device Control and Data Access". The card keeps its first half: Grant
-    /// lands the user on the list, so it only has to be recognizable there, and "Data Access" would promise more than
-    /// AltTab uses. The translations are the first half of Apple's own, from the Privacy & Security pane.
+    // macOS 27 renamed the Accessibility list to “Device Control and Data Access”.
     private static func accessibilityPermissionName() -> String {
         if #available(macOS 27.3, *) { return PermissionGuide.permissionName }
         if #available(macOS 27.0, *) {
@@ -149,29 +133,15 @@ class PermissionsWindow: NSWindow {
         return NSLocalizedString("Accessibility", comment: "")
     }
 
-    private func makeScreenRecordingView() -> NSView {
-        screenRecordingView = PermissionView(
-            2,
-            NSLocalizedString("Screen Recording", comment: ""),
-            NSLocalizedString("AltTab requires this permission to show you pictures of each window.", comment: "Permissions window"),
-            .screenRecording,
-            onGrantAfterSkip: { Self.grantScreenRecording() })
-        return screenRecordingView
-    }
-
     private func makeBottomBar() -> NSView {
-        let quit = Button(String(format: NSLocalizedString("Quit %@", comment: "%@ is AltTab"), App.name)) { _ in
+        let quit = Button(App.quitTitle) { _ in
             App.shared.terminate(nil)
         }
         quit.attributedTitle = NSAttributedString(string: quit.title, attributes: [
             .foregroundColor: NSColor.systemRed,
             .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
         ])
-        primaryButton = Button(NSLocalizedString("Grant permission", comment: "Permissions window button")) { [weak self] _ in
-            self?.performPrimaryAction()
-        }
         primaryButton.keyEquivalent = "\r"
-        waiveView = makeWaiveView()
         let spacer = NSView()
         spacer.translatesAutoresizingMaskIntoConstraints = false
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -183,8 +153,6 @@ class PermissionsWindow: NSWindow {
         return bar
     }
 
-    /// "Continue without thumbnails", with what it costs written underneath. Deliberately not a
-    /// button: it is the weaker of the two paths and shouldn't look like the way forward.
     private func makeWaiveView() -> NSView {
         let link = Button(NSLocalizedString("Continue without thumbnails", comment: "Permissions window")) { _ in
             ScreenRecordingPermission.waive()
@@ -208,14 +176,14 @@ class PermissionsWindow: NSWindow {
     }
 
     private func performPrimaryAction() {
-        switch PermissionFlow.primaryAction(accessibility: AccessibilityPermission.status, screenRecording: ScreenRecordingPermission.status) {
+        switch SystemPermissions.current.primaryAction {
             case .grant: grantLiveStep()
             case .close: close()
         }
     }
 
     private func grantLiveStep() {
-        guard let step = PermissionFlow.liveStep(accessibility: AccessibilityPermission.status, screenRecording: ScreenRecordingPermission.status) else { return }
+        guard let step = SystemPermissions.current.liveStep else { return }
         Logger.debug { "\(step)" }
         PermissionGuide.begin(step)
         switch step {
@@ -224,18 +192,17 @@ class PermissionsWindow: NSWindow {
         }
     }
 
-    private func render(_ accessibility: PermissionStatus, _ screenRecording: PermissionStatus) {
-        PermissionGuide.finishIfResolved(PermissionFlow.liveStep(accessibility: accessibility, screenRecording: screenRecording))
-        accessibilityView.update(PermissionFlow.state(of: .accessibility, accessibility: accessibility, screenRecording: screenRecording), accessibility,
-            offersGrantAfterSkip: PermissionFlow.offersGrantAfterSkip(.accessibility, accessibility: accessibility, screenRecording: screenRecording))
-        screenRecordingView.update(PermissionFlow.state(of: .screenRecording, accessibility: accessibility, screenRecording: screenRecording), screenRecording,
-            offersGrantAfterSkip: PermissionFlow.offersGrantAfterSkip(.screenRecording, accessibility: accessibility, screenRecording: screenRecording))
-        waiveView.isHidden = !PermissionFlow.showsWaiveOption(accessibility: accessibility, screenRecording: screenRecording)
-        primaryButton.title = PermissionFlow.primaryAction(accessibility: accessibility, screenRecording: screenRecording) == .close
+    private func render(_ permissions: PermissionFlow) {
+        PermissionGuide.finishIfResolved(permissions.liveStep)
+        accessibilityView.update(permissions)
+        screenRecordingView.update(permissions)
+        waiveView.isHidden = !permissions.showsWaiveOption
+        primaryButton.title = permissions.primaryAction == .close
             ? NSLocalizedString("Close", comment: "Permissions window button")
             : NSLocalizedString("Grant permission", comment: "Permissions window button")
-        contentView!.layoutSubtreeIfNeeded()
-        setContentSize(contentView!.fittingSize)
+        guard let contentView else { return }
+        contentView.layoutSubtreeIfNeeded()
+        setContentSize(contentView.fittingSize)
     }
 
     override func close() {
@@ -246,8 +213,7 @@ class PermissionsWindow: NSWindow {
 }
 
 extension PermissionsWindow: NSWindowDelegate {
-    /// Reachable via Cmd-W and the Window menu even without a close button. Before the permissions
-    /// pass, closing is the same decision as `Quit AltTab` — say so rather than quitting silently.
+    // Command-W can reach this delegate even with the close button hidden.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard !SystemPermissions.preStartupPermissionsPassed else { return true }
         Logger.debug { "accessibility:\(AccessibilityPermission.status), screenRecording:\(ScreenRecordingPermission.status)" }
@@ -256,8 +222,6 @@ extension PermissionsWindow: NSWindowDelegate {
     }
 }
 
-/// The bar holding the two exits: a hairline above it and a recessed fill, so it reads as window
-/// chrome rather than as part of the steps.
 private class PermissionsBottomBar: NSView {
     private let stack: NSStackView
 
@@ -282,9 +246,7 @@ private class PermissionsBottomBar: NSView {
         stack.setCustomSpacing(spacing, after: view)
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder: NSCoder) { nil }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

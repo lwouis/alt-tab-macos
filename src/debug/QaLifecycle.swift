@@ -2,65 +2,62 @@
 import Cocoa
 import Security
 
-/// Lifecycle QA keeps the real app, storage and UI. Permission replies and request effects
-/// stay in memory; trial time and the disposable license namespace are controlled.
+// Only permission replies are simulated. The session writes to a separate license namespace.
 enum QaLifecycle {
-    static var session: String? { QaLifecycleEnvironment.session }
+    typealias Session = QaLifecycleEnvironment.Session
+    static var session: Session? { QaLifecycleEnvironment.session }
     static var enabled: Bool { QaLifecycleEnvironment.enabled }
     static var now: Date? {
         get { QaLifecycleEnvironment.now }
         set { QaLifecycleEnvironment.now = newValue }
     }
-    static var finishedLaunching = false
     static var actions = [String]()
     static var launchCount = 0
     private static var openSettingsWhenReminderIsQueued = false
-    private static let permissionLock = NSLock()
-    private static var permissionValues: [Bool] = {
+    private struct Access {
+        var control: AccessibilityPermission.Access
+        var recording: Bool
+        var askedForControl = true
+        var askedForRecording = true
+    }
+
+    private static var access: Access = {
         let mode = CommandLine.arguments.first { $0.hasPrefix("--qa-permissions=") }
-            .map { String($0.dropFirst("--qa-permissions=".count)) } ?? "granted"
+            .map { String($0.dropFirst("--qa-permissions=".count)) }
         switch mode {
-        case "new": return [false, false, true, true]
-        case "denied": return [false, false, false, false]
-        case "screen": return [true, false, false, false]
-        case "accessibility": return [false, true, false, false]
-        default: return [true, true, false, false]
+        case "new": return Access(control: .ungranted, recording: false, askedForControl: false, askedForRecording: false)
+        case "denied": return Access(control: .ungranted, recording: false)
+        case "screen": return Access(control: .full, recording: false)
+        case "accessibility": return Access(control: .ungranted, recording: true)
+        default: return Access(control: .full, recording: true)
         }
     }()
 
-    private static var partialAccess = false
-    static func controlAccess() -> AccessibilityPermission.Access {
-        permissionLock.lock()
-        defer { permissionLock.unlock() }
-        return permissionValues[0] ? .full : (partialAccess ? .partial : .ungranted)
-    }
+    static var controlAccess: AccessibilityPermission.Access { access.control }
+    static var recordingGranted: Bool { access.recording }
 
-    static func permission(_ index: Int) -> Bool {
-        permissionLock.lock()
-        defer { permissionLock.unlock() }
-        return permissionValues[index]
+    static func entry(for service: String) -> PermissionEntry {
+        let asked = service == "kTCCServiceAccessibility" ? access.askedForControl : access.askedForRecording
+        return asked ? .present : .absent
     }
 
     static func recordPermissionRequest(_ service: String, prompt: Bool) {
         actions.append("\(prompt ? "permissionPrompt" : "permissionPane"):\(service)")
-        permissionLock.lock()
-        permissionValues[service == "kTCCServiceAccessibility" ? 2 : 3] = false
-        permissionLock.unlock()
+        if service == "kTCCServiceAccessibility" {
+            access.askedForControl = true
+        } else {
+            access.askedForRecording = true
+        }
     }
 
     static var restartArguments: [String] {
-        let mode = permission(0) ? (permission(1) ? "granted" : "screen") : (permission(1) ? "accessibility" : "denied")
+        let mode = controlAccess == .full ? (recordingGranted ? "granted" : "screen") : (recordingGranted ? "accessibility" : "denied")
         return CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("--qa-permissions=") } + ["--qa-permissions=\(mode)"]
     }
-    static var licenseService: String { "\(App.bundleIdentifier).qa.lifecycle.\(session!)" }
-    static var licenseSuite: String { "\(App.bundleIdentifier).qa.lifecycle.\(session!)" }
-
     static func switcherDidConfirmSelection() {
         guard openSettingsWhenReminderIsQueued,
               case .showLateReminder = ProTransitionManager.shared.pendingPromptForQa else { return }
         openSettingsWhenReminderIsQueued = false
-        // The VM can spend the entire dismissal delay returning an external observation.
-        // Enter the real Settings action while the reminder is still queued.
         actions.append("openSettingsWithQueuedLateReminder")
         App.showSettingsWindow()
     }
@@ -105,10 +102,10 @@ enum QaLifecycle {
 
     struct Snapshot: Codable {
         var permissionGuideScenes = true
-        var permissionAnchor: CGRect? = PermissionGuide.anchorForQA
-        var permissionHint: String? = PermissionGuide.hintForQA
-        var recoveryFailures: Int? = StartupRecovery.recordedFailuresForQa
-        var recoveryPending: Bool? = StartupRecovery.retryDelay != nil
+        let permissionAnchor: CGRect?
+        let permissionHint: String?
+        let recoveryFailures: Int?
+        let recoveryPending: Bool?
         let session: String
         let pid: Int32
         let ready: Bool
@@ -135,39 +132,34 @@ enum QaLifecycle {
         let error: String?
     }
 
-    static func command(_ raw: String) -> Codable? {
-        guard enabled, raw.hasPrefix("--qa-lifecycle=") else { return nil }
+    static func command(_ raw: String) -> (any Encodable)? {
+        guard let session, raw.hasPrefix("--qa-lifecycle=") else { return nil }
         guard let data = Data(base64Encoded: String(raw.dropFirst("--qa-lifecycle=".count))),
-              let request = try? JSONDecoder().decode(Request.self, from: data) else { return snapshot("Malformed lifecycle request") }
+              let request = try? JSONDecoder().decode(Request.self, from: data) else { return snapshot(session, "Malformed lifecycle request") }
         do {
-            try execute(request)
-            return snapshot(nil)
-        } catch { return snapshot(String(describing: error)) }
+            try execute(request, session)
+            return snapshot(session, nil)
+        } catch { return snapshot(session, String(describing: error)) }
     }
 
-    private static func execute(_ r: Request) throws {
+    private static func execute(_ r: Request, _ session: Session) throws {
         switch r.action {
         case "state": break
-        case "seed": try seed(r)
+        case "seed": try seed(r, session)
         case "advance", "travel":
             guard let start = LicenseManager.shared.trialStartDate, let day = r.day, day > 0 else { throw QaError("A trial and positive day are required") }
             let date = start.addingTimeInterval(Double(day - 1) * 86400 + (r.seconds ?? 0))
             guard r.action == "travel" else { now = date; LicenseManager.shared.refreshState(); break }
-            // `travel` moves only the clock, like a Mac left running overnight; the app must notice by itself. The
-            // clock keeps ticking from there, so timers armed against it fire.
             now = nil
             QaLifecycleEnvironment.menuClockOffset = date.timeIntervalSinceNow
         case "startup": App.replayFirstLaunchForQa()
         case "schedule":
-            // A launch draws the menu bar icon before it arms the scheduler.
             Menubar.menubarIconCallback(nil)
             ProTransitionManager.shared.rescheduleForQa()
         case "permissions":
-            permissionLock.lock()
-            if let value = r.accessibility { permissionValues[0] = value; partialAccess = false }
-            if let value = r.partialAccess { partialAccess = value }
-            if let value = r.screenRecording { permissionValues[1] = value }
-            permissionLock.unlock()
+            if let value = r.accessibility { access.control = value ? .full : .ungranted }
+            if let partial = r.partialAccess, access.control != .full { access.control = partial ? .partial : .ungranted }
+            if let granted = r.screenRecording { access.recording = granted }
             SystemPermissions.checkPermissionsSoon()
         case "permission-guide-scene": PermissionGuide.sceneForQA = r.guideScene
         case "dismiss-permission-guide": PermissionGuide.dismissForQA()
@@ -179,13 +171,13 @@ enum QaLifecycle {
         case "skip-screen": ScreenRecordingPermission.waive()
         case "unskip-screen": ScreenRecordingPermission.unwaive()
         case "click": try click(r.text ?? "")
-        case "purchase": try purchase(r.value ?? "pro")
+        case "purchase": try purchase(r.value ?? "pro", session)
         case "search": _ = ProFeature.searchInSwitcher.attemptUse()
         case "extra-shortcut": _ = ProFeature.extraShortcut(index: 1).attemptUse()
         case "preference":
             guard let key = r.key, let value = r.value, ["appearanceStyle", "appearanceSize", "shortcutStyle", "screenRecordingPermissionSkipped"].contains(key) else { throw QaError("Unsupported preference") }
             Preferences.set(key, value)
-        case "keychain": try keychainRoundTrip()
+        case "keychain": try keychainRoundTrip(session)
         case "input-failure":
             try StartupRecovery.configureForQa(control: r.text ?? "", recoverAfter: r.failures)
         case "close": closeSurfaces()
@@ -193,7 +185,16 @@ enum QaLifecycle {
         }
     }
 
-    private static func seed(_ r: Request) throws {
+    private static func seed(_ r: Request, _ session: Session) throws {
+        let day = r.day ?? 1
+        let hour = r.hour ?? 10
+        guard day > 0, (0..<24).contains(hour),
+              let clock = Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: Date()) else {
+            throw QaError("Invalid trial day or time")
+        }
+        let allowed: Set<String> = ["hasSeenDay4Tour", "freePassUsed", "hasTriggeredPostExpirationSwitcher",
+            "hasSeenFullUpgrade", "hasSeenProactiveDay15", "hasSeenDay35", "userOptedOut"]
+        guard (r.seen ?? []).allSatisfy(allowed.contains) else { throw QaError("Unsupported transition flag") }
         if let arm = r.lateReminderArm, LateReminderExperiment.Arm(rawValue: arm) == nil {
             throw QaError("Unsupported late reminder arm")
         }
@@ -204,35 +205,31 @@ enum QaLifecycle {
         let manager = ProTransitionManager.shared
         manager.clearSessionForQa()
         let store = LicenseManager.shared.defaults
-        UserDefaults.standard.removePersistentDomain(forName: licenseSuite)
+        UserDefaults.standard.removePersistentDomain(forName: session.namespace)
         guard store.synchronize() else { throw QaError("Could not clear QA license defaults") }
-        let status = SystemKeychain(service: licenseService).removeAll()
+        let status = SystemKeychain(service: session.namespace).removeAll()
         guard status == errSecSuccess || status == errSecItemNotFound else { throw QaError("Could not clear QA keychain: \(status)") }
         for key in ["appearanceStyle", "shortcutStyle"] { Preferences.set(key, "0", false) }
-        let clock = Calendar.current.date(bySettingHour: r.hour ?? 10, minute: 0, second: 0, of: Date())!
         now = clock
-        store.set(clock.addingTimeInterval(-Double((r.day ?? 1) - 1) * 86400).timeIntervalSince1970, forKey: "trialStartDate")
+        store.set(clock.addingTimeInterval(-Double(day - 1) * 86400).timeIntervalSince1970, forKey: "trialStartDate")
         if let arm = r.lateReminderArm { store.set(arm, forKey: "lateReminder.arm") }
         ProTransitionState.markFreshInstallIfUnknown(r.fresh ?? true)
         manager.hasSeenWelcome = r.welcome ?? true
         for key in r.seen ?? [] {
-            guard ["hasSeenDay4Tour", "freePassUsed", "hasTriggeredPostExpirationSwitcher", "hasSeenFullUpgrade",
-                   "hasSeenProactiveDay15", "hasSeenDay35", "userOptedOut"].contains(key) else { throw QaError("Unsupported transition flag") }
             store.set(true, forKey: "proTransition.\(key)")
         }
         Preferences.set("settingsWindowShownOnFirstLaunch", r.completed == false ? "false" : "true", false)
         Preferences.remove("onboardingShortcutUsed", false)
-        // Refreshing a paid fixture into a trial can arm Welcome before the test relaunches into setup.
         manager.state.onboardingInProgress = r.completed == false && r.fresh != false
         LicenseManager.shared.refreshState()
         actions.removeAll(keepingCapacity: true)
         guard store.synchronize() && UserDefaults.standard.synchronize() else { throw QaError("Could not persist QA fixture") }
     }
 
-    private static func purchase(_ variant: String) throws {
+    private static func purchase(_ variant: String, _ session: Session) throws {
         guard ["pro", "pro_lifetime"].contains(variant) else { throw QaError("Unsupported license variant") }
         let license = LicenseManager.shared
-        for (account, value) in [(LicenseManager.keychainKeyAccount, "qa-\(session!)"), (LicenseManager.keychainInstanceAccount, "qa-instance"), (LicenseManager.keychainVariantAccount, variant)] {
+        for (account, value) in [(LicenseManager.keychainKeyAccount, "qa-\(session.id)"), (LicenseManager.keychainInstanceAccount, "qa-instance"), (LicenseManager.keychainVariantAccount, variant)] {
             let status = license.keychain.setValue(value, account: account)
             guard status == errSecSuccess else { throw QaError("Real keychain write failed: \(status)") }
         }
@@ -242,21 +239,21 @@ enum QaLifecycle {
         license.refreshState()
     }
 
-    private static func keychainRoundTrip() throws {
-        let keychain = SystemKeychain(service: licenseService)
+    private static func keychainRoundTrip(_ session: Session) throws {
+        let keychain = SystemKeychain(service: session.namespace)
         let account = "roundTrip"
         let accounts = [account, "roundTripSecond", "roundTripThird"]
         defer { accounts.forEach { keychain.remove(account: $0) } }
-        guard keychain.value(account: account) == nil else { throw QaError("QA keychain item unexpectedly exists") }
-        guard keychain.setValue("first", account: account) == errSecSuccess, keychain.value(account: account) == "first",
-              keychain.setValue("second", account: account) == errSecSuccess, keychain.value(account: account) == "second",
-              keychain.remove(account: account) == errSecSuccess, keychain.value(account: account) == nil else {
+        guard try keychain.read(account: account) == nil else { throw QaError("QA keychain item unexpectedly exists") }
+        guard keychain.setValue("first", account: account) == errSecSuccess, try keychain.read(account: account) == "first",
+              keychain.setValue("second", account: account) == errSecSuccess, try keychain.read(account: account) == "second",
+              keychain.remove(account: account) == errSecSuccess, try keychain.read(account: account) == nil else {
             throw QaError("Real Security read/add/update/delete did not round-trip")
         }
         for account in accounts {
             guard keychain.setValue("fixture", account: account) == errSecSuccess else { throw QaError("Could not write cleanup fixture") }
         }
-        guard keychain.removeAll() == errSecSuccess, accounts.allSatisfy({ keychain.value(account: $0) == nil }) else {
+        guard keychain.removeAll() == errSecSuccess, try accounts.allSatisfy({ try keychain.read(account: $0) == nil }) else {
             throw QaError("QA keychain cleanup must remove every matching account")
         }
         actions.append("keychainRoundTrip")
@@ -299,11 +296,11 @@ enum QaLifecycle {
         return issues + view.subviews.flatMap { layoutIssues($0, root) }
     }
 
-    static func cleanup(_ session: String) -> Int32 {
-        guard let id = UUID(uuidString: session)?.uuidString else { return 2 }
-        let name = App.bundleIdentifier + ".qa.lifecycle." + id
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(App.bundleIdentifier + "/qa/" + id)
+    static func cleanup(_ value: String) -> Int32 {
+        guard let session = Session(value) else { return 2 }
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return 1 }
+        let name = session.namespace
+        let root = support.appendingPathComponent(App.bundleIdentifier + "/qa/" + session.id)
         if FileManager.default.fileExists(atPath: root.path) {
             do { try FileManager.default.removeItem(at: root) } catch { return 1 }
         }
@@ -313,7 +310,7 @@ enum QaLifecycle {
         return UserDefaults.standard.synchronize() ? 0 : 1
     }
 
-    static func snapshot(_ error: String?) -> Snapshot {
+    private static func snapshot(_ session: Session, _ error: String?) -> Snapshot {
         let surfaces = NSApp.windows.filter { $0.isVisible && !($0 is QAMenu) }.map { window -> Surface in
             let buttons = window.contentView.map(controls) ?? []
             return Surface(name: OnboardingPopover.ownsForQa(window) ? "OnboardingPopover" : String(describing: type(of: window)), number: window.windowNumber,
@@ -322,24 +319,29 @@ enum QaLifecycle {
                 width: window.frame.width, height: window.frame.height,
                 layoutIssues: window.contentView.map { layoutIssues($0, $0) } ?? [])
         }
+        let recovery = StartupRecovery.observation
         guard SystemPermissions.preStartupPermissionsPassed else {
-            return Snapshot(session: session!, pid: getpid(), ready: false, launchCount: 0,
+            return Snapshot(permissionAnchor: PermissionGuide.anchorForQA, permissionHint: PermissionGuide.hintForQA,
+                            recoveryFailures: recovery?.failures, recoveryPending: recovery?.restartPending,
+                            session: session.id, pid: getpid(), ready: false, launchCount: 0,
                 accessibility: String(describing: AccessibilityPermission.status), screenRecording: String(describing: ScreenRecordingPermission.status),
-                axEntryAbsent: SystemPermissions.hasNoEntry("kTCCServiceAccessibility"), screenEntryAbsent: SystemPermissions.hasNoEntry("kTCCServiceScreenCapture"),
+                axEntryAbsent: !access.askedForControl, screenEntryAbsent: !access.askedForRecording,
                 permissionsMocked: true,
                 license: "notInitialized", lifetime: nil, trialStart: nil, day: 0, welcomeSeen: false, completed: false,
                 pending: false, freePass: false, badge: false, badgeDrawn: false, switcher: false, actions: actions, surfaces: surfaces, error: error)
         }
         let manager = ProTransitionManager.shared
         let license = LicenseManager.shared
-        return Snapshot(session: session!, pid: getpid(), ready: finishedLaunching, launchCount: launchCount,
+        return Snapshot(permissionAnchor: PermissionGuide.anchorForQA, permissionHint: PermissionGuide.hintForQA,
+                            recoveryFailures: recovery?.failures, recoveryPending: recovery?.restartPending,
+                            session: session.id, pid: getpid(), ready: StartupRecovery.ready, launchCount: launchCount,
             accessibility: String(describing: AccessibilityPermission.status), screenRecording: String(describing: ScreenRecordingPermission.status),
-            axEntryAbsent: SystemPermissions.hasNoEntry("kTCCServiceAccessibility"), screenEntryAbsent: SystemPermissions.hasNoEntry("kTCCServiceScreenCapture"),
+            axEntryAbsent: !access.askedForControl, screenEntryAbsent: !access.askedForRecording,
             permissionsMocked: true,
             license: String(describing: license.state), lifetime: license.isLifetimeVariant, trialStart: license.trialStartDate?.timeIntervalSince1970,
             day: license.daysSinceTrialStart + 1, welcomeSeen: manager.hasSeenWelcome,
             completed: Preferences.settingsWindowShownOnFirstLaunch, pending: manager.hasPendingPrompt,
-            freePass: manager.isFreePassSessionActive, badge: manager.shouldShowBadgeDot, badgeDrawn: Menubar.badgeDotLayer != nil, switcher: TilesPanel.shared?.isVisible == true,
+            freePass: manager.isFreePassSessionActive, badge: manager.shouldShowBadgeDot, badgeDrawn: Menubar.badgeDotLayer != nil, switcher: TilesPanel.windowId != nil && TilesPanel.shared.isVisible,
             actions: actions, surfaces: surfaces, lateReminder: LateReminderSnapshot(
                 arm: license.defaults.string(forKey: "lateReminder.arm"),
                 opportunityAt: (license.defaults.object(forKey: "lateReminder.opportunityAt") as? Date)?.timeIntervalSince1970,

@@ -10,12 +10,8 @@ class Switch: NSButton {
         }
     }
 
-    /// Set the state without firing the target/action. Used when re-syncing a non-overridden
-    /// per-shortcut control to a changed global value — we want the UI to follow the global
-    /// without writing a UserDefaults override for the shortcut.
     func setSilently(_ newState: NSControl.StateValue) {
         switchButton.state = newState
-        // Bypass `state`'s `didSet` so `sendAction` isn't called.
         super.state = newState
     }
 
@@ -29,9 +25,7 @@ class Switch: NSButton {
         state = isOn ? .on : .off
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder: NSCoder) { nil }
 
     private func setupButton() {
         bezelStyle = .regularSquare
@@ -56,7 +50,7 @@ class Switch: NSButton {
         switchButton.draw(dirtyRect)
     }
 
-    @objc private func switchToggled(_ sender: NSButton) {
+    @objc private func switchToggled(_ sender: NSSwitch) {
         state = sender.state
     }
 }

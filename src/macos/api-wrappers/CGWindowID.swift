@@ -7,7 +7,7 @@ extension CGWindowID {
 
     private func cgProperty<T>(_ key: String, _ type: T.Type) -> T? {
         var value: AnyObject?
-        CGSCopyWindowProperty(CGS_CONNECTION, self, key as CFString, &value)
+        guard CGSCopyWindowProperty(CGS_CONNECTION, self, key as CFString, &value) == .success else { return nil }
         return value as? T
     }
 }

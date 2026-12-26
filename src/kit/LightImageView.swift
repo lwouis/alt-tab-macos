@@ -1,18 +1,15 @@
 import Cocoa
 
-/// thin NSView wrapper around LightImageLayer, for use where AppKit requires an NSView (contentView, Auto Layout, NSStackView)
 class LightImageView: NSView {
     let imageLayer: LightImageLayer
 
-    required init?(coder: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder: NSCoder) { nil }
 
     override init(frame frameRect: NSRect = .zero) {
         imageLayer = LightImageLayer()
         super.init(frame: frameRect)
         wantsLayer = true
-        layer!.addSublayer(imageLayer)
+        layer?.addSublayer(imageLayer)
         layerContentsRedrawPolicy = .never
     }
 
@@ -30,19 +27,5 @@ class LightImageView: NSView {
 
     func releaseImage() {
         imageLayer.releaseImage()
-    }
-}
-
-enum CALayerContents {
-    case cgImage(CGImage?)
-    case pixelBuffer(CVPixelBuffer?)
-
-    func size() -> NSSize? {
-        switch self {
-        case .cgImage(let image):
-            return image?.size()
-        case .pixelBuffer(let pixelBuffer):
-            return pixelBuffer?.size()
-        }
     }
 }

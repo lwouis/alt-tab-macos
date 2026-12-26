@@ -1,29 +1,10 @@
 #if DEBUG
 import Cocoa
 
-// Every window, sheet, popover, alert and menu AltTab can put on screen, opened by id for the QA suite's
-// visual non-regression test (VR-01). The suite photographs each one and compares it with the
-// picture the maintainer last accepted, so what matters here is that the same id shows the same pixels on
-// every run, unless AltTab itself changed.
-//
-// The suite drives it through the CLI port (`CliServer`):
-//   --qa-surfaces        the ids, and the license states each one is worth photographing in
-//   --qa-look=<l>        light or dark, for the whole app
-//   --qa-license=<s>     trial, expired or pro
-//   --qa-open=<id>       put that surface on screen, closing whatever the previous one left
-//   --qa-shown           the window numbers to photograph, and how many pages of scrolling it holds
-//   --qa-page=<n>        scroll the surface to its n-th page (0-based)
-//   --qa-close           put everything away
-//
-// Whatever would change between two runs is held still, so a difference in the pictures is a difference in
-// AltTab: the usage numbers are pinned, the update check answers "up to date" without the network, the Pro
-// prompts are marked seen so none schedules itself mid-run, windows open at their default size rather than
-// the one they were last left at, and no text field keeps a blinking caret.
 enum QaSurfaces {
     struct Info: Codable {
         let id: String
-        /// Nil for "all three": most surfaces look the same in every license state, but that is exactly the
-        /// kind of thing the suite is there to notice.
+        // Omitting licenses on the wire requests all three states.
         let licenses: [String]?
     }
 
@@ -32,7 +13,6 @@ enum QaSurfaces {
         let pages: Int
     }
 
-    /// The stretch of a scroll view's (flipped) document one surface covers, photographed a screenful at a time.
     struct Pager {
         let scrollView: NSScrollView
         let top: CGFloat
@@ -50,13 +30,11 @@ enum QaSurfaces {
             let y = max(0, min(top + CGFloat(page) * clip.bounds.height, docHeight - clip.bounds.height))
             clip.scroll(to: NSPoint(x: 0, y: y))
             scrollView.reflectScrolledClipView(clip)
-            // Overlay scrollers fade on their own clock; the contents underneath are what this page records.
+            // Overlay scrollers fade independently of layout.
             scrollView.verticalScroller?.alphaValue = 0
         }
     }
 
-    /// What `--qa-shown` photographs: the windows the surface named, or failing that whatever appeared on
-    /// screen after it was asked for (popovers, alerts and menus are windows nobody keeps a reference to).
     private struct Target {
         var windows: (() -> [NSWindow])?
         var pager: (() -> Pager?)?
@@ -65,7 +43,6 @@ enum QaSurfaces {
     private struct Surface {
         let id: String
         let licenses: [String]?
-        /// Surfaces that live in the Settings window keep it open between them, rather than rebuilding it.
         let inSettings: Bool
         let open: () -> Target
     }
@@ -79,11 +56,10 @@ enum QaSurfaces {
     private static var visualPopoverAnchor: NSWindow?
     private static var observingPopovers = false
     private static var renderGeneration = 0
-    private static var settlingGeneration: Int?
-    private static var readyGeneration: Int?
+    private enum RenderPhase { case preparing, settling, ready }
+    private static var phase = RenderPhase.preparing
 
-    /// The reply to one of the commands above, or nil for a command that is not one of them.
-    static func command(_ raw: String) -> Codable? {
+    static func command(_ raw: String) -> (any Encodable)? {
         switch raw {
             case "--qa-surfaces": return list()
             case "--qa-shown": return shown()
@@ -159,13 +135,12 @@ enum QaSurfaces {
             UInt32(exactly: window.windowNumber).map { ($0, window) }
         }
         let byNumber = Dictionary(numbered, uniquingKeysWith: { first, _ in first })
-        // An alert running modally is the window that has to be key, whatever the screen order of the new
-        // windows (the feedback confirmation also brings its form window forward).
+        // A modal alert can bring the underlying form forward at the same time.
         let modal = NSApp.modalWindow.flatMap { m in wids.contains { $0 == UInt32(exactly: m.windowNumber) } ? m : nil }
         let generation = renderGeneration
         guard !wids.isEmpty else { return Shown(wids: [], pages: pages) }
-        if readyGeneration != generation {
-            if settlingGeneration != generation {
+        if phase != .ready {
+            if phase == .preparing {
                 let renderedWindows = windows.isEmpty ? wids.compactMap { byNumber[$0] } : windows
                 renderedWindows.forEach { prepareForRendering($0, generation) }
                 if currentId != "switcher", let front = modal ?? wids.first.flatMap({ byNumber[$0] }) {
@@ -175,15 +150,15 @@ enum QaSurfaces {
                     settleLayout(front)
                     guard NSApp.isActive, front.isKeyWindow else { return Shown(wids: [], pages: pages) }
                 }
-                settlingGeneration = generation
+                guard generation == renderGeneration else { return Shown(wids: [], pages: pages) }
+                phase = .settling
                 finishRendering(renderedWindows, generation)
             }
             return Shown(wids: [], pages: pages)
         }
         if currentId != "switcher", let front = modal ?? wids.first.flatMap({ byNumber[$0] }) {
             guard NSApp.isActive, front.isKeyWindow else {
-                // The first pass can make the alert key before its modal session has started, and the window
-                // behind it keeps the key: every later answer was then empty for as long as the caller asked.
+                // AppKit can make the alert key before its modal session starts, then return focus to the form.
                 if front === modal {
                     front.makeKey()
                     front.makeFirstResponder(nil)
@@ -206,8 +181,6 @@ enum QaSurfaces {
         Menubar.menu.appearance = appearance
     }
 
-    /// Day 4 of the trial and a long-expired one, rather than whatever day the machine happens to be on: the
-    /// day count is printed in the Upgrade button, the menubar menu and the prompts.
     static func setLicense(_ license: String) {
         QaLifecycleEnvironment.visualNow = Calendar(identifier: .gregorian).date(from:
             DateComponents(year: 2026, month: 10, day: 21, hour: 12))
@@ -226,8 +199,7 @@ enum QaSurfaces {
     static func closeAll(keepSettings: Bool = false) {
         ProPromptHost.windowPresentation.cancel()
         renderGeneration += 1
-        settlingGeneration = nil
-        readyGeneration = nil
+        phase = .preparing
         currentId = nil
         Menubar.menu.cancelTrackingWithoutAnimation()
         if NSApp.modalWindow != nil { NSApp.abortModal() }
@@ -247,11 +219,9 @@ enum QaSurfaces {
         let windows: [NSWindow?] = [AboutWindow.shared, FeedbackWindow.shared, PermissionsWindow.shared,
             Day15FullUpgradeWindow.shared, Day35FinalWindow.shared]
         windows.compactMap { $0 }.filter { $0.isVisible }.forEach { $0.close() }
-        PermissionsWindow.qaForcedStatus = nil
+        PermissionsWindow.qaForceMissing = false
         current = nil
     }
-
-    // MARK: - the surfaces
 
     private static let surfaces: [Surface] = settingsSurfaces() + controlsSurfaces() + sheetSurfaces()
         + windowSurfaces() + proSurfaces() + alertSurfaces() + menubarSurfaces()
@@ -281,21 +251,15 @@ enum QaSurfaces {
     }
 
     private static func sheetSurfaces() -> [Surface] {
-        let sheets: [(String, () -> Void)] = [
-            ("customize-style", { AppearanceTab.showCustomizeStyleSheet() }),
-            ("animations", { AppearanceTab.showAnimationsSheet() }),
-            ("shortcuts-when-active", { ControlsTab.showShortcutsSettings() }),
-            ("additional-controls", { ControlsTab.showAdditionalControlsSettings() }),
-        ]
-        return sheets.map { name, show in
-            Surface(id: "sheet.\(name)", licenses: nil, inSettings: true) {
+        SettingsSheet.allCases.map { sheet in
+            Surface(id: "sheet.\(sheet.rawValue)", licenses: nil, inSettings: true) {
                 _ = settings(nil)
-                show()
+                SettingsWindow.shared?.link(sheet).open()
                 return Target(windows: { [SettingsWindow.shared?.attachedSheet].compactMap { $0 } })
             }
         } + [Surface(id: "popover.hide-status-icons-info", licenses: nil, inSettings: true) {
             _ = settings(nil)
-            AppearanceTab.showCustomizeStyleSheet()
+            SettingsWindow.shared?.link(.style).open()
             hoverInfoButton(in: SettingsWindow.shared?.attachedSheet)
             return Target()
         }]
@@ -338,8 +302,6 @@ enum QaSurfaces {
         ] + reasons.flatMap { name, reason in
             [
                 Surface(id: "pro.day15-full-upgrade.\(name)", licenses: expired, inSettings: false) {
-                    // A Pro style kept until expiry is one the trial adopted, so the window opens on it.
-                    // The evidence is read synchronously when it is set, so it can be restored right after.
                     let previous = UsageStats.qaEvidence
                     if case let .proPreferences(style?, _) = reason {
                         UsageStats.qaEvidence = ProJourneyEvidence(searches: UsageStats.qaPinned?["searches"]?.count,
@@ -357,22 +319,17 @@ enum QaSurfaces {
         }
     }
 
-    /// NSAlert creates its own sheet. Disabling animation at close time misses the presentation.
+    // NSAlert owns its sheet, so animation must be disabled before presentation.
     static func prepareAlert(_ alert: NSAlert) {
         guard currentId?.hasPrefix("alert.") == true, Preferences.qaPristine else { return }
         QaSheetAnimation.disable(on: alert.window)
     }
 
-    /// Alerts are opened on the next turn of the main loop: some run a modal loop of their own. The launch-time
-    /// ones are app-modal, and the harness finds their window among the ones that appeared. The others are sheets
-    /// on the Settings section they belong to, or on Feedback. `closeAll` aborts any loop and ends the sheets, and
-    /// every caller here reads that as neither of its buttons, so nothing is reset, activated or sent.
     private static func alertSurfaces() -> [Surface] {
         let appModal: [(String, () -> Void)] = [
             ("settings-not-saved.symlink", { PreferencesPersistenceCheck.debugShowDialog(symlinked: true) }),
             ("settings-not-saved.unwritable", { PreferencesPersistenceCheck.debugShowDialog(symlinked: false) }),
         ]
-        // A nil section is the Upgrade page.
         let settingsSheets: [(String, String?, () -> Void)] = [
             ("reset-settings", "general", { GeneralTab.resetPreferences() }),
             ("language-change", "general", { GeneralTab.setLanguageCallback(NSControl()) }),
@@ -404,16 +361,13 @@ enum QaSurfaces {
         }]
     }
 
-    /// Not the icon itself: whether it can be seen at all depends on how crowded the menubar is, and on a
-    /// laptop the notch hides it more often than not.
+    // Display notches and other apps can obscure the status item.
     private static func menubarSurfaces() -> [Surface] {
         [
             Surface(id: "menubar.menu", licenses: nil, inSettings: false) {
                 later { Menubar.popUpMenu() }
                 return Target()
             },
-            // Pro only: once the license lapses, the Pro styles give way to thumbnails, and the suite relaunches
-            // AltTab once per style to photograph them.
             Surface(id: "switcher", licenses: ["pro"], inSettings: false) {
                 App.showUi(0)
                 return target(TilesPanel.shared)
@@ -421,14 +375,12 @@ enum QaSurfaces {
         ]
     }
 
-    // MARK: - opening
-
-    /// For what runs a loop of its own (an alert's modal session, a menu's tracking): a run-loop block rather
-    /// than a main-queue one. The main queue is serial, so a modal loop started from one of its blocks would
-    /// hold it, and every command after this one, which the CLI port hands to the main queue, would wait
-    /// for an alert nobody is there to dismiss.
+    // A modal or menu tracking loop can keep the calling thread from replying until dismissal.
     private static func later(_ body: @escaping () -> Void) {
-        RunLoop.main.perform(inModes: [.default], block: body)
+        RunLoop.main.perform(inModes: [.default]) {
+            precondition(Thread.isMainThread)
+            body()
+        }
     }
 
     private static func settings(_ section: String?) -> Target {
@@ -447,9 +399,9 @@ enum QaSurfaces {
         return target(FeedbackWindow.shared)
     }
 
-    /// Every permission check repaints the statuses, so "missing" is forced rather than set.
+    // Each permission check repaints these indicators.
     private static func permissions(granted: Bool) -> Target {
-        PermissionsWindow.qaForcedStatus = granted ? nil : .notGranted
+        PermissionsWindow.qaForceMissing = !granted
         App.showPermissionsWindow()
         PermissionsWindow.updatePermissionViews()
         return target(PermissionsWindow.shared)
@@ -470,8 +422,6 @@ enum QaSurfaces {
         return Pager(scrollView: scrollView, top: 0, bottom: document.frame.height)
     }
 
-    /// The two info popovers open on hover. Their button is found rather than named, and hovered through
-    /// the closure the pointer would have run.
     private static func hoverInfoButton(in window: NSWindow?) {
         guard let root = window?.contentView, let button = firstInfoButton(root) else { return }
         let event = NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0,
@@ -489,11 +439,7 @@ enum QaSurfaces {
         return nil
     }
 
-    // MARK: - holding things still
-
-    /// A wide popover is clamped to the screen edge, so its arrow moves with the status item's position
-    /// (including the clock's changing width). VR-01 uses a fixed anchor away from the edges; lifecycle
-    /// and ordinary presentations retain the real status item. The native arrow stays in the comparison.
+    // AppKit clamps wide popovers to the screen edge and shifts the arrow with the status item.
     private static func positioningView(_ proposed: NSView) -> NSView {
         guard currentId != nil, proposed === Menubar.statusItem?.button,
               let screen = proposed.window?.screen else { return proposed }
@@ -521,13 +467,10 @@ enum QaSurfaces {
         ActiveInstance(id: "qa-instance-2", machineName: "Mac mini", lastSeenAt: Date(timeIntervalSince1970: 1_769_904_000)),
     ]
 
-    /// Relative to now, and re-pinned before every surface, so a week's count cannot drift as the run goes on.
     private static func pinVolatileContent() {
-        // Each capture is an independent presentation, regardless of earlier captures' daily budget.
         ProTransitionState.defaults.removeObject(forKey: "proJourney.lastMessageAt")
         let now = Int(Date().timeIntervalSince1970)
-        // A minute clear of both ends: a count made a few milliseconds after this pin must not decide
-        // differently whether the event exactly one week ago belongs to "the past week".
+        // A sample right on the weekly boundary can expire between pinning and capture.
         let triggers = (0..<4600).map { now - 60 - 300 * $0 }
         UsageStats.qaPinned = [
             "triggers": triggers,
@@ -543,6 +486,7 @@ enum QaSurfaces {
         observingPopovers = true
         NotificationCenter.default.addObserver(forName: NSPopover.willShowNotification, object: nil, queue: .main) { note in
             if let popover = note.object as? NSPopover {
+                precondition(Thread.isMainThread)
                 popover.animates = false
                 popovers.add(popover)
             }
@@ -564,8 +508,6 @@ enum QaSurfaces {
         CATransaction.flush()
     }
 
-    /// Hold screen updates while AppKit resolves constraints and backing layers. `--qa-shown` stays empty
-    /// through two idle boundaries, so ScreenCaptureKit never has to race the intermediate frames.
     private static func prepareForRendering(_ window: NSWindow, _ generation: Int) {
         guard generation == renderGeneration else { return }
         window.animationBehavior = .none
@@ -587,7 +529,7 @@ enum QaSurfaces {
     }
 
     private static func alignToBackingPixels(_ window: NSWindow) {
-        let scale = window.screen?.backingScaleFactor ?? NSScreen.preferred.backingScaleFactor
+        let scale = window.screen?.backingScaleFactor ?? NSScreen.preferred?.backingScaleFactor ?? 1
         guard scale > 0 else { return }
         let origin = window.frame.origin
         window.setFrameOrigin(NSPoint(x: (origin.x * scale).rounded() / scale,
@@ -610,13 +552,12 @@ enum QaSurfaces {
             }
             if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
             windows.forEach(settleLayout)
-            readyGeneration = generation
+            if generation == renderGeneration { phase = .ready }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
     }
 
-    /// AppKit can draw an alert in a separate on-screen window on macOS 27.3. Its logical
-    /// window stays key, but only the on-screen window is listed by ScreenCaptureKit.
+    // On macOS 27.3 an alert’s key window can differ from the window ScreenCaptureKit lists.
     private static func captureIds(for alert: NSWindow) -> [UInt32] {
         guard let top = NSScreen.screens.first?.frame.maxY else { return [] }
         let frame = alert.frame

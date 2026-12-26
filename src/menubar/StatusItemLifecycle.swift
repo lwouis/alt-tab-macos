@@ -1,10 +1,44 @@
 import Foundation
 
-/// Main-thread owner. Native status-item effects are injected so lifecycle tests need no menu bar.
+enum MenubarIconPreference: Int, CaseIterable {
+    case outlined = 0, filled = 1, colored = 2
+    case legacyOutlined = 3, legacyFilled = 4, legacyColored = 5
+
+    static let defaultIcon = Self.filled
+    static let displayOrder = [defaultIcon] + allCases.filter { $0 != defaultIcon }
+
+    var asset: String { "menubar-\(rawValue)" }
+    var isTemplate: Bool { self != .colored && self != .legacyColored }
+}
+
+extension LicenseState {
+    enum MenuCommand { case upgrade, account, support }
+
+    var menuCommands: Set<MenuCommand> {
+        switch self {
+        case .unavailable, .trialNotStarted: []
+        case .trial: [.upgrade]
+        case .pro: [.account]
+        case .proExpired: [.upgrade, .account, .support]
+        case .trialExpired: [.upgrade, .support]
+        }
+    }
+}
+
 final class StatusItemLifecycle<Item: AnyObject> {
-    private(set) var item: Item?
-    private var stopObserving: (() -> Void)?
+    private final class Registration {
+        let item: Item
+        var stopObserving: (() -> Void)?
+
+        init(_ item: Item) { self.item = item }
+    }
+
+    private var registration: Registration?
+    var item: Item? { registration?.item }
     private var generation = UInt64(0)
+    private var applying: Bool?
+    private var desired = false
+
     private let create: () -> Item
     private let update: (Item) -> Void
     private let observeRemoval: (Item, @escaping () -> Void) -> (() -> Void)
@@ -23,32 +57,42 @@ final class StatusItemLifecycle<Item: AnyObject> {
 
     func setVisible(_ visible: Bool) {
         generation += 1
-        guard visible else { removeItem(); return }
-        if let item { update(item); return }
-        let item = create()
-        self.item = item
-        update(item)
-        stopObserving = observeRemoval(item) { [weak self, weak item] in
-            self?.deferUserRemoval(of: item)
+        desired = visible
+        guard applying == nil else { return }
+        // AppKit can reenter during configuration. Finish attaching the observation before removing the item.
+        repeat {
+            applying = desired
+            if desired { show() } else { hide() }
+        } while applying != desired
+        applying = nil
+    }
+
+    private func show() {
+        if let item { return update(item) }
+        let current = Registration(create())
+        registration = current
+        update(current.item)
+        guard desired else { return }
+        current.stopObserving = observeRemoval(current.item) { [weak self, weak current] in
+            guard let self, let current, self.registration === current else { return }
+            self.deferUserRemoval()
         }
     }
 
-    private func removeItem() {
-        stopObserving?()
-        stopObserving = nil
-        guard let item else { return }
-        self.item = nil
-        remove(item)
+    private func hide() {
+        guard let current = registration else { return }
+        registration = nil
+        current.stopObserving?()
+        remove(current.item)
     }
 
-    private func deferUserRemoval(of item: Item?) {
+    private func deferUserRemoval() {
         let request = generation
-        // Leave AppKit's visibility KVO callback before removing its status item. A newer
-        // preference change must win over a queued command-drag removal.
-        DispatchQueue.main.async { [weak self, weak item] in
-            guard let self, let item, self.item === item, self.generation == request else { return }
+        // Removing the native item inside AppKit's visibility KVO callback can reenter tracking.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == request else { return }
             self.setVisible(false)
-            self.onUserRemoval()
+            if self.item == nil { self.onUserRemoval() }
         }
     }
 }

@@ -1,159 +1,93 @@
 import Foundation
 
-/// Gate policy for a Pro-degradable macro preference. Centralises:
-/// - the free-tier equivalent to return when the user is Pro-locked,
-/// - the `rememberedKey` under which the Pro value is snapshotted for later restore,
-/// - the predicate identifying which stored values are "Pro".
-struct PreferenceGate<T: MacroPreference & CaseIterable & Equatable> {
-    let freeEquivalent: T
-    let rememberedKey: String
-    let isProValue: (T) -> Bool
+protocol ProPreference {
+    var key: String { get }
+    var rememberedKey: String { get }
+    var feature: ProJourneyFeature { get }
+    var freeValue: String { get }
+    var proIndices: Set<Int> { get }
+    func proIndex(in store: PreferenceStore) -> Int?
+    func restore(_ index: Int, in store: PreferenceStore)
 }
 
-/// Single-source-of-truth declaration for a macro preference: its key and optional Pro gate.
-/// Both the read-side (downgrade-on-lock) and the write-side (snapshot + restore) go through
-/// this one definition. The default value lives in `Preferences.defaultValues`.
-struct PreferenceDefinition<T: MacroPreference & CaseIterable & Equatable> {
+struct PreferenceDefinition<Value: CaseIterable & Equatable>: ProPreference {
     let key: String
-    let gate: PreferenceGate<T>?
-
-    /// Read the currently-stored value, applying the gate if Pro is locked. The read passes
-    /// through `CachedUserDefaults` so it's cheap on the hot path.
-    ///
-    /// Three branches when locked:
-    /// 1. Free-pass session active and a remembered Pro index exists → return the remembered
-    ///    Pro selection so the switcher renders the user's Pro choice for one last session.
-    /// 2. Stored value is still a Pro value (transient, between lock and `onProLockEngaged()`) →
-    ///    return the free equivalent.
-    /// 3. Otherwise → return stored, which has been downgraded to the free equivalent already.
-    func read() -> T {
-        let stored: T = CachedUserDefaults.macroPref(key, Array(T.allCases))
-        guard let gate = gate, LicenseManager.shared.isProLocked else { return stored }
-        if ProTransitionManager.shared.isFreePassSessionActive,
-           let rememberedIdx = ProTransitionState.int(gate.rememberedKey),
-           Array(T.allCases).indices.contains(rememberedIdx) {
-            return Array(T.allCases)[rememberedIdx]
-        }
-        if gate.isProValue(stored) {
-            return gate.freeEquivalent
-        }
-        return stored
-    }
-
-    /// If the stored value is currently a Pro selection, overwrite it with the free equivalent
-    /// and return its original index — the caller persists this index under `gate.rememberedKey`
-    /// so the ghost UI signals the original choice and so a free-pass session can read it back
-    /// in `read()`. Returns nil if no gate, or if already at the free value.
-    /// Notifies observers (so Settings rows re-render immediately on lock).
-    func snapshotAndDowngrade() -> Int? {
-        guard let gate = gate else { return nil }
-        let stored: T = CachedUserDefaults.macroPref(key, Array(T.allCases))
-        guard gate.isProValue(stored) else { return nil }
-        Preferences.set(key, gate.freeEquivalent.indexAsString)
-        return stored.index
-    }
-
-    /// Restore the stored value from a remembered index. Writes with `notify: false` so the
-    /// restore pass doesn't bounce observers to Upgrade while the lock is still technically active.
-    /// No-op if the index is out of range for the enum.
-    func restore(from rememberedIndex: Int) {
-        guard Array(T.allCases).indices.contains(rememberedIndex) else { return }
-        Preferences.set(key, String(rememberedIndex), false)
-    }
-
-    /// True when the stored value is a Pro selection, regardless of current lock state. Used by
-    /// `PreferencesEvents.preferenceChanged` to decide whether a setter should bounce to Upgrade.
-    func isStoredValuePro() -> Bool {
-        guard let gate = gate else { return false }
-        let stored: T = CachedUserDefaults.macroPref(key, Array(T.allCases))
-        return gate.isProValue(stored)
-    }
-}
-
-/// Type-erased view of a `PreferenceDefinition` that exposes only the operations whose return
-/// types are already concrete (Int indices, Bool). This is what `ProTransitionState` iterates
-/// over when doing lock / unlock passes without caring about each preference's underlying type.
-struct AnyProGatedPreference {
-    let preferenceKey: String
     let rememberedKey: String
-    let snapshotAndDowngrade: () -> Int?
-    let restoreFromIndex: (Int) -> Void
-    let isStoredValuePro: () -> Bool
-}
+    let feature: ProJourneyFeature
+    let freeEquivalent: Value
+    let requiresPro: (Value) -> Bool
+    private let choices = Array(Value.allCases)
+    private let isOverride: Bool
 
-extension PreferenceDefinition {
-    var erased: AnyProGatedPreference {
-        AnyProGatedPreference(
-            preferenceKey: key,
-            rememberedKey: gate?.rememberedKey ?? "",
-            snapshotAndDowngrade: { self.snapshotAndDowngrade() },
-            restoreFromIndex: { self.restore(from: $0) },
-            isStoredValuePro: { self.isStoredValuePro() })
+    init(_ field: AppearanceOverride, rememberedKey: String, feature: ProJourneyFeature,
+         free: Value, requiresPro: @escaping (Value) -> Bool) {
+        precondition(!requiresPro(free))
+        key = field.rawValue
+        self.rememberedKey = rememberedKey
+        self.feature = feature
+        freeEquivalent = free
+        self.requiresPro = requiresPro
+        isOverride = false
+    }
+
+    private init(overriding global: Self) {
+        key = global.key + "Override"
+        rememberedKey = global.rememberedKey + "Override"
+        feature = global.feature
+        freeEquivalent = global.freeEquivalent
+        requiresPro = global.requiresPro
+        isOverride = true
+    }
+
+    fileprivate var firstShortcut: Self { Self(overriding: self) }
+    var freeValue: String { freeEquivalent.indexAsString }
+    var proIndices: Set<Int> { Set(choices.indices.filter { requiresPro(choices[$0]) }) }
+
+    func proIndex(in store: PreferenceStore) -> Int? {
+        guard !isOverride || store.stored[key] != nil else { return nil }
+        let stored = store.choice(key, choices)
+        return requiresPro(stored) ? stored.index : nil
+    }
+
+    func rememberedChoice(_ index: Int?) -> Value? {
+        guard let index, choices.indices.contains(index), requiresPro(choices[index]) else { return nil }
+        return choices[index]
+    }
+
+    func read(from store: PreferenceStore, locked: Bool, preview: @autoclosure () -> Int?) -> Value {
+        let stored = store.choice(key, choices)
+        guard locked else { return stored }
+        if let remembered = rememberedChoice(preview()) { return remembered }
+        return requiresPro(stored) ? freeEquivalent : stored
+    }
+
+    func restore(_ index: Int, in store: PreferenceStore) {
+        guard !isOverride || store.stored[key] != nil, let choice = rememberedChoice(index) else { return }
+        store.write(choice.indexAsString, for: key)
     }
 }
 
-/// Registry of every Pro-gated preference. Each entry is declared once here; `Preferences` getters,
-/// `ProTransitionState` lock/unlock passes and `ProFeature.isStoredValuePro` all read from it.
 enum ProGatedPreferences {
     static let appearanceStyle = PreferenceDefinition<AppearanceStylePreference>(
-        key: "appearanceStyle",
-        gate: PreferenceGate(
-            freeEquivalent: .thumbnails,
-            rememberedKey: "rememberedAppearanceStyle",
-            isProValue: { $0 != .thumbnails }))
-
+        .appearanceStyle, rememberedKey: "rememberedAppearanceStyle", feature: .styles,
+        free: .thumbnails, requiresPro: { $0 != .thumbnails })
     static let appearanceSize = PreferenceDefinition<AppearanceSizePreference>(
-        key: "appearanceSize",
-        gate: PreferenceGate(
-            freeEquivalent: .medium,
-            rememberedKey: "rememberedAppearanceSize",
-            isProValue: { $0 == .auto }))
-
+        .appearanceSize, rememberedKey: "rememberedAppearanceSize", feature: .autoSize,
+        free: .medium, requiresPro: { $0 == .auto })
     static let shortcutStyle = PreferenceDefinition<ShortcutStylePreference>(
-        key: "shortcutStyle",
-        gate: PreferenceGate(
-            freeEquivalent: .doNothingOnRelease,
-            rememberedKey: "rememberedShortcutStyle",
-            isProValue: { $0 == .searchOnRelease }))
+        .shortcutStyle, rememberedKey: "rememberedShortcutStyle", feature: .search,
+        free: .doNothingOnRelease, requiresPro: { $0 == .searchOnRelease })
 
-    // Per-shortcut overrides for shortcut 0 (the only index reachable while Pro is locked, since
-    // extra shortcuts >= 1 are hard-gated at trigger time). Snapshot/restore plumbing mirrors the
-    // global gates above. Registered defaults are the FREE values, so `snapshotAndDowngrade` is a
-    // no-op for unset overrides — only explicitly-set Pro overrides get snapshotted on lock.
-    static let appearanceStyleOverride0 = PreferenceDefinition<AppearanceStylePreference>(
-        key: "appearanceStyleOverride",
-        gate: PreferenceGate(
-            freeEquivalent: .thumbnails,
-            rememberedKey: "rememberedAppearanceStyleOverride",
-            isProValue: { $0 != .thumbnails }))
+    static let appearanceStyleOverride0 = appearanceStyle.firstShortcut
+    static let appearanceSizeOverride0 = appearanceSize.firstShortcut
+    static let shortcutStyleOverride0 = shortcutStyle.firstShortcut
 
-    static let appearanceSizeOverride0 = PreferenceDefinition<AppearanceSizePreference>(
-        key: "appearanceSizeOverride",
-        gate: PreferenceGate(
-            freeEquivalent: .medium,
-            rememberedKey: "rememberedAppearanceSizeOverride",
-            isProValue: { $0 == .auto }))
-
-    static let shortcutStyleOverride0 = PreferenceDefinition<ShortcutStylePreference>(
-        key: "shortcutStyleOverride",
-        gate: PreferenceGate(
-            freeEquivalent: .doNothingOnRelease,
-            rememberedKey: "rememberedShortcutStyleOverride",
-            isProValue: { $0 == .searchOnRelease }))
-
-    /// All Pro-gated preferences as type-erased descriptors. Iterated by `ProTransitionState`
-    /// on lock / unlock.
-    static let all: [AnyProGatedPreference] = [
-        appearanceStyle.erased,
-        appearanceSize.erased,
-        shortcutStyle.erased,
-        appearanceStyleOverride0.erased,
-        appearanceSizeOverride0.erased,
-        shortcutStyleOverride0.erased,
+    static let all: [any ProPreference] = [
+        appearanceStyle, appearanceSize, shortcutStyle,
+        appearanceStyleOverride0, appearanceSizeOverride0, shortcutStyleOverride0,
     ]
 
-    /// Lookup by storage key. nil for non-gated preferences.
-    static func forPreferenceKey(_ key: String) -> AnyProGatedPreference? {
-        return all.first { $0.preferenceKey == key }
+    static func forPreferenceKey(_ key: String) -> (any ProPreference)? {
+        all.first { $0.key == key }
     }
 }

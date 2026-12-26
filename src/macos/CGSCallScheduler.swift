@@ -1,54 +1,20 @@
 import Cocoa
 
-/// Off-main scheduler for blocking WindowServer / SkyLight reads (`CGS*`, `CGWindowList*`). Sibling of
-/// `AXCallScheduler` (Accessibility) and `ProcessCallScheduler` (process & sysctl) — the three front doors
-/// for blocking SDK calls.
-///
-/// The raw SDK functions are `fileprivate` here, so call sites can't make a naive main-thread call: they go
-/// through a use-case method that runs the work OFF the main thread on a bounded, QoS'd queue (no thread
-/// explosion; OS threads reused via GCD). Two shapes per use-case:
-/// - `useCase(args, thenMain:)` — caller is ON main: dispatch off-main, deliver the result on main.
-/// - `useCase(args) -> T` — caller is ALREADY off-main: run inline; `dispatchPrecondition(.notOnQueue(.main))`
-///   turns a misuse from main into a loud debug crash.
-class CGSCallScheduler {
-    // isolated from the AX event-read pools so a slow WindowServer query can't starve focused-window reads.
-    // Carries ALL blocking WindowServer/SkyLight reads, including the bulk SLSWindowQueryWindows discovery
-    // snapshot + per-window state queries (moved off the AX pools, B4). 4-wide so a show's Space + discovery
-    // + phantom reads can overlap; still bounded — see BackgroundWork's thread-count budget.
-    private static let queue = LabeledOperationQueue("cgsCall", .userInitiated, 4)
+enum CGSCallScheduler {
+    // A blocked WindowServer query must not starve AX focus reads.
+    private static let queue = BackgroundWork.windowServerQueue
 
-    #if DEBUG
-    // read-only handle for the "Live queue graph" sampler (DebugMenu); keeps `queue` private otherwise
-    static var debugQueue: LabeledOperationQueue { queue }
-    #endif
+    static var pendingCallCount: Int { queue.operationCount }
 
-    static var pendingCallCount: Int { queue.operations.count }
-
-    /// Run an arbitrary blocking WindowServer/SkyLight read off-main on this lane (isolated from the AX
-    /// pools). For the multi-call reads — the bulk discovery snapshot + Space topology + per-window state
-    /// query — that dispatch their own result back to main. Fire-and-forget; callers may be on any thread.
     static func run(_ block: @escaping () -> Void) {
         queue.addOperation(block)
     }
 
-    /// Synchronous form for callers ALREADY off-main: the Space(s) a single window belongs to. Used by the
-    /// #5791 backfill (a window the per-Space enumeration misses would otherwise get empty spaceIds).
-    static func windowSpaces(_ wid: CGWindowID) -> [CGSSpaceID]? {
-        dispatchPrecondition(condition: .notOnQueue(.main))
-        return rawWindowSpaces(wid)
+    static func read(_ block: @escaping (inout WindowServerQuery) -> Void) {
+        queue.addOperation { withWindowServer(block) }
     }
 
-    /// Which of `wids` still exist (CGWindowListCreateDescriptionFromArray — a targeted lookup of exactly
-    /// these wids, NOT a Space-scoped enumeration, so it can't false-negative on other-Space windows). `nil`
-    /// = the query failed, so the caller must treat existence as unknown and NOT discard. Fetched off-main.
-    ///
-    /// `SLSWindowQueryWindows` was tried here and REVERTED. It does omit a wid the WindowServer has no
-    /// record of, which reads like the stronger existence test, but the corpse this sweep exists to collect
-    /// is not that: a window CLOSED while its app keeps running still returns a full row, `spaceTypeMask`
-    /// unchanged, for as long as the owner lives (measured on macOS 26 — created a window, closed and
-    /// dealloc'd it, polled both APIs; identical answers past 260s, cross-process). Neither API retires it,
-    /// so the swap bought nothing and cost this call's explicit failure signal, which SLS has no equivalent
-    /// of. Whatever finally reclaims those windows, it is not an existence query.
+    // On macOS 26, both CG and SLS still described closed windows after 260 s while their owner lived. Only CG reports a failed query separately.
     static func existingWindowIds(among wids: [CGWindowID], thenMain: @escaping (Set<CGWindowID>?) -> Void) {
         queue.addOperation {
             let alive = rawExistingWindowIds(wids)
@@ -56,46 +22,89 @@ class CGSCallScheduler {
         }
     }
 
-    /// The on-screen window ids in the given Spaces, top-most first (CGSCopyWindowsWithOptionsAndTags).
-    /// Self-dispatching form for callers ON main.
     static func windowsInSpaces(_ spaceIds: [CGSSpaceID], thenMain: @escaping ([CGWindowID]) -> Void) {
         queue.addOperation {
-            let wids = rawWindowsInSpaces(spaceIds, true)
+            guard let wids = rawWindowsInSpaces(spaceIds, true) else { return }
             DispatchQueue.main.async { thenMain(wids) }
         }
     }
+}
 
-    /// Synchronous form for callers ALREADY off-main (e.g. inside another scheduler's block).
-    static func windowsInSpaces(_ spaceIds: [CGSSpaceID], _ includeInvisible: Bool = true) -> [CGWindowID] {
-        dispatchPrecondition(condition: .notOnQueue(.main))
-        return rawWindowsInSpaces(spaceIds, includeInvisible)
+extension AXCallScheduler {
+    func scheduleWindowRead(key: AxQuery, file: String = #file, function: String = #function, line: Int = #line,
+                            context: String, pid: pid_t, onGiveUp: (() -> Void)? = nil,
+                            _ block: @escaping (inout WindowServerQuery) throws -> Void) {
+        schedule(key: key, file: file, function: function, line: line, context: context, pid: pid, onGiveUp: onGiveUp) {
+            try withWindowServer(block)
+        }
     }
 }
 
-// Raw SkyLight / CGWindowList calls — fileprivate so the only way to reach them is through a use-case.
-/// nil = the call answered nothing at all (it returns NULL for an empty input array, and a force-cast of that
-/// would trap). An EMPTY array is a different thing entirely and the caller must not confuse the two: CGS
-/// answers non-NULL empty for a wid it has no record of at all — measured on macOS 26 for wid 0, 1, 999999
-/// and UINT32_MAX — so "no Space" and "no such window" arrive here as the same value, and neither is
-/// evidence on its own. `Applications.syncSpacesState` corroborates before acting on an empty.
+extension WindowThumbnails {
+    static func prepareScreenshot(_ key: CaptureDiscoveryKey, priority: Operation.QueuePriority,
+                                  _ block: @escaping (inout WindowServerQuery) -> Void) {
+        screenshotThrottler.throttleOrProceed(key: key, queue: BackgroundWork.screenshotsQueue, priority: priority) {
+            withWindowServer(block)
+        }
+    }
+}
+
+// An inout borrow cannot escape the job. A noncopyable reader also prevents saving an alias for later.
+private func withWindowServer(_ block: (inout WindowServerQuery) throws -> Void) rethrows {
+    dispatchPrecondition(condition: .notOnQueue(.main))
+    var reader = WindowServerQuery()
+    try block(&reader)
+}
+
+struct WindowServerQuery: ~Copyable {
+    fileprivate init() {}
+
+    // The per-Space enumeration can miss a window that this direct lookup still locates (#5791).
+    func windowSpaces(_ wid: CGWindowID) -> [CGSSpaceID]? {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        return rawWindowSpaces(wid)
+    }
+
+    func windowsInSpaces(_ spaceIds: [CGSSpaceID], _ includeInvisible: Bool = true) -> [CGWindowID]? {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        return rawWindowsInSpaces(spaceIds, includeInvisible)
+    }
+
+    func spacesByWindow(_ spaces: [CGSSpaceID]) -> [CGWindowID: [CGSSpaceID]]? {
+        var map = [CGWindowID: [CGSSpaceID]]()
+        for id in spaces {
+            guard let windows = windowsInSpaces([id]) else { return nil }
+            for wid in windows { map[wid, default: []].append(id) }
+        }
+        return map
+    }
+}
+
+// On macOS 26, an empty array can mean a missing window or no Space. A NULL answer means the call failed.
 fileprivate func rawWindowSpaces(_ wid: CGWindowID) -> [CGSSpaceID]? {
     return CGSCopySpacesForWindows(CGS_CONNECTION, CGSSpaceMask.all.rawValue, [wid] as CFArray) as? [CGSSpaceID]
 }
 
 fileprivate func rawExistingWindowIds(_ wids: [CGWindowID]) -> Set<CGWindowID>? {
-    let rawIds: CFArray = wids.map { UnsafeRawPointer(bitPattern: UInt($0)) }.withUnsafeBufferPointer {
-        CFArrayCreate(nil, UnsafeMutablePointer(mutating: $0.baseAddress), $0.count, nil)
-    }
+    guard !wids.isEmpty else { return [] }
+    guard wids.allSatisfy(WindowNumber.isValid) else { return nil }
+    // This API takes pointer-sized integer IDs. Null callbacks keep CF from treating them as objects.
+    let pointers = wids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
+    guard let rawIds = pointers.withUnsafeBufferPointer({ buffer in
+        CFArrayCreate(nil, UnsafeMutablePointer(mutating: buffer.baseAddress), buffer.count, nil)
+    }) else { return nil }
     guard let descriptions = CGWindowListCreateDescriptionFromArray(rawIds) as? [[CFString: Any]] else { return nil }
-    return Set(descriptions.compactMap { $0[kCGWindowNumber] } as? [CGWindowID] ?? [])
+    let ids = descriptions.compactMap { $0[kCGWindowNumber] as? CGWindowID }
+    guard ids.count == descriptions.count, ids.allSatisfy(WindowNumber.isValid) else { return nil }
+    return Set(ids)
 }
 
-fileprivate func rawWindowsInSpaces(_ spaceIds: [CGSSpaceID], _ includeInvisible: Bool) -> [CGWindowID] {
-    var set_tags = ([] as CGSCopyWindowsTags).rawValue
-    var clear_tags = ([] as CGSCopyWindowsTags).rawValue
+fileprivate func rawWindowsInSpaces(_ spaceIds: [CGSSpaceID], _ includeInvisible: Bool) -> [CGWindowID]? {
+    var setTags = 0
+    var clearTags = 0
     var options = [.screenSaverLevel1000] as CGSCopyWindowsOptions
     if includeInvisible {
         options = [options, .invisible1, .invisible2]
     }
-    return CGSCopyWindowsWithOptionsAndTags(CGS_CONNECTION, 0, spaceIds as CFArray, options.rawValue, &set_tags, &clear_tags) as! [CGWindowID]
+    return CGSCopyWindowsWithOptionsAndTags(CGS_CONNECTION, 0, spaceIds as CFArray, options.rawValue, &setTags, &clearTags) as? [CGWindowID]
 }

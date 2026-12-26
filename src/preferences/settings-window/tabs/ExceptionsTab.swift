@@ -11,22 +11,23 @@ class ExceptionsTab {
     private static let editorHorizontalPadding = TableGroupView.padding
     private static var editorWidth: CGFloat { SettingsWindow.contentWidth - sidebarWidth - 1 }
 
-    private static var items: [ExceptionEntry] = []
-    private static var selectedIndex = -1
+    private static var list = ExceptionList<AppDisplayInfo>([])
+    private static var items: [ExceptionEntry] { list.entries }
+    private static var selectedIndex: Int? { list.selected?.index }
     private static var rowsStack: NSStackView?
     private static var rows: [SidebarListRow] = []
     private static var rowsScrollView: NSScrollView?
     private static var rowsScrollObserver: NSObjectProtocol?
     private static var sidebarSection: SidebarListContainer?
-    private static var editorView: ExceptionEditorView!
+    private static var editorView: ExceptionEditorView?
     private static var countButtons: NSSegmentedControl?
     private static var searchContentRefreshScheduled = false
 
     static func initTab() -> NSView {
-        items = Preferences.exceptions
-        selectedIndex = items.isEmpty ? -1 : 0
-        editorView = ExceptionEditorView()
-        let view = makeContainer()
+        list = ExceptionList(Preferences.exceptions)
+        let editor = ExceptionEditorView()
+        editorView = editor
+        let view = makeContainer(editor)
         refreshSidebarRows()
         refreshSelection()
         refreshCountButtons()
@@ -35,9 +36,10 @@ class ExceptionsTab {
 
     static func cleanup() {
         NotificationCenter.default.removeObserver(&rowsScrollObserver)
-        items.removeAll()
+        list = ExceptionList([])
         rows.removeAll()
-        selectedIndex = -1
+        editorView?.clear()
+        searchContentRefreshScheduled = false
         rowsStack = nil
         rowsScrollView = nil
         sidebarSection = nil
@@ -45,8 +47,8 @@ class ExceptionsTab {
         countButtons = nil
     }
 
-    private static func makeContainer() -> NSView {
-        let container = makeSidebarEditorContainer(sidebar: makeSidebar(), editor: makeEditorPane(), minHeight: minContainerHeight)
+    private static func makeContainer(_ editor: ExceptionEditorView) -> NSView {
+        let container = makeSidebarEditorContainer(sidebar: makeSidebar(), editor: makeEditorPane(editor), minHeight: minContainerHeight)
         return TableGroupSetView(originalViews: [container], padding: 0, bottomPadding: 0)
     }
 
@@ -61,7 +63,7 @@ class ExceptionsTab {
         let section = SidebarListContainer()
         sidebarSection = section
         section.onArrowKey = { direction in
-            guard !items.isEmpty else { return }
+            guard let selectedIndex else { return }
             let next: Int
             switch direction {
             case .up: next = max(0, selectedIndex - 1)
@@ -105,15 +107,13 @@ class ExceptionsTab {
         return sidebar
     }
 
-    private static func makeEditorPane() -> NSView {
+    private static func makeEditorPane(_ editorView: ExceptionEditorView) -> NSView {
         let pane = NSView()
         pane.translatesAutoresizingMaskIntoConstraints = false
         pane.widthAnchor.constraint(equalToConstant: editorWidth).isActive = true
         pane.addSubview(editorView)
         NSLayoutConstraint.activate([
             editorView.topAnchor.constraint(equalTo: pane.topAnchor, constant: editorTopBottomPadding),
-            // No leading padding: the card sits right after the separator. Visual gap from the
-            // sidebar section comes from the sidebar's own trailing margin (TableGroupView.padding).
             editorView.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
             editorView.trailingAnchor.constraint(equalTo: pane.trailingAnchor, constant: -editorHorizontalPadding),
             editorView.bottomAnchor.constraint(lessThanOrEqualTo: pane.bottomAnchor, constant: -editorTopBottomPadding),
@@ -160,12 +160,13 @@ class ExceptionsTab {
 
     // periphery:ignore:parameters sender - NSMenuItem target/action signature
     @objc private static func addFromDisk(_ sender: NSMenuItem) {
+        guard let window = SettingsWindow.shared else { return }
         let dialog = NSOpenPanel()
         dialog.allowsMultipleSelection = false
         dialog.allowedContentTypes = [.application]
         dialog.canChooseDirectories = false
-        dialog.beginSheetModal(for: SettingsWindow.shared) {
-            if $0 == .OK, let url = dialog.url, let bundleId = Bundle(url: url)?.bundleIdentifier {
+        dialog.beginSheetModal(for: window) { [weak list] in
+            if list === Self.list, $0 == .OK, let url = dialog.url, let bundleId = Bundle(url: url)?.bundleIdentifier {
                 addException(bundleId)
             }
         }
@@ -213,49 +214,38 @@ class ExceptionsTab {
     }
 
     private static func addException(_ bundleId: String) {
-        if let existing = items.firstIndex(where: { $0.bundleIdentifier == bundleId }) {
-            selectedIndex = existing
-            refreshSelection()
-            return
+        guard !bundleId.isEmpty else { return }
+        if list.add(bundleId) {
+            savePreferences()
+            refreshSidebarRows()
         }
-        items.append(ExceptionEntry(bundleIdentifier: bundleId, hide: .always, ignore: .none, windowTitleContains: nil))
-        savePreferences()
-        selectedIndex = items.count - 1
-        refreshSidebarRows()
         refreshSelection()
         refreshCountButtons()
     }
 
     private static func removeSelected() {
-        guard selectedIndex >= 0, selectedIndex < items.count else { return }
-        items.remove(at: selectedIndex)
+        guard list.removeSelected() else { return }
         savePreferences()
-        if items.isEmpty {
-            selectedIndex = -1
-        } else {
-            selectedIndex = min(selectedIndex, items.count - 1)
-        }
         refreshSidebarRows()
         refreshSelection()
         refreshCountButtons()
     }
 
     private static func savePreferences() {
-        Preferences.set("exceptions", items)
+        Preferences.setExceptions(items)
     }
 
     static func registerSidebarRowsSearchContent() {
         rows.forEach { $0.registerSearchContent() }
     }
 
-    /// Rows resolve their app name one by one, off-main. Each would re-index the section, and re-run an active
-    /// search, so the requests of one main-loop turn share a single refresh.
     private static func scheduleSearchContentRefresh() {
         guard !searchContentRefreshScheduled else { return }
         searchContentRefreshScheduled = true
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak list] in
+            guard list === Self.list else { return }
             searchContentRefreshScheduled = false
-            SettingsWindow.shared?.refreshSectionSearchContent("exceptions")
+            SettingsWindow.shared?.refreshSectionSearchContent(.exceptions)
         }
     }
 
@@ -276,7 +266,6 @@ class ExceptionsTab {
                 if let i = ExceptionsTab.rows.firstIndex(where: { $0 === row }) {
                     ExceptionsTab.selectIndex(i)
                 }
-                // Make the sidebar first responder so subsequent up/down arrows move selection.
                 if let section = ExceptionsTab.sidebarSection {
                     section.window?.makeFirstResponder(section)
                 }
@@ -301,63 +290,50 @@ class ExceptionsTab {
 
     private static func applyContent(_ row: SidebarListRow, index: Int) {
         let entry = items[index]
-        let bundleId = entry.bundleIdentifier
-        let summary = summaryString(for: entry)
-        // Already resolved for this bundle ID: just refresh the summary, leave icon/title alone.
-        // Avoids the placeholder-then-resolve flash on edits that don't change app identity.
-        if row.resolvedToken == bundleId {
-            row.setSummary(summary)
-            scheduleSearchContentRefresh()
-            return
-        }
-        // BundleId changed (or first paint): show a synchronous placeholder, then resolve async.
-        row.setIcon(AppDisplayInfo.genericIcon, size: iconSize)
-        row.setContent(bundleId, summary)
-        DispatchQueue.global(qos: .userInitiated).async { [weak row] in
-            let info = AppDisplayInfo.resolve(bundleId: bundleId)
+        let app = displayInfo(for: entry)
+        row.setIcon(app.icon, size: iconSize)
+        row.setContent(app.name, summaryString(for: entry))
+        if selectedIndex == index { editorView?.display(app) }
+        scheduleSearchContentRefresh()
+        guard let id = list.requestDisplay(at: index) else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak list] in
+            let info = AppDisplayInfo.resolve(bundleId: id)
             DispatchQueue.main.async {
-                guard let row else { return }
-                guard let currentIndex = rows.firstIndex(where: { $0 === row }),
-                      currentIndex < items.count,
-                      items[currentIndex].bundleIdentifier == bundleId else { return }
-                row.setIcon(info.icon, size: iconSize)
-                row.setContent(info.name, summaryString(for: items[currentIndex]))
-                row.markResolved(token: bundleId)
-                scheduleSearchContentRefresh()
+                guard let list, list === Self.list else { return }
+                for index in list.finishDisplay(info, for: id) where rows.indices.contains(index) {
+                    applyContent(rows[index], index: index)
+                }
             }
         }
     }
 
+    private static func displayInfo(for entry: ExceptionEntry) -> AppDisplayInfo {
+        list.display(for: entry.bundleIdentifier) ?? AppDisplayInfo(name: entry.bundleIdentifier, icon: AppDisplayInfo.genericIcon)
+    }
+
     private static func selectIndex(_ index: Int) {
-        guard index >= 0, index < items.count else { return }
-        selectedIndex = index
+        guard list.select(index) else { return }
         refreshSelection()
         refreshCountButtons()
-        if index < rows.count {
-            rows[index].scrollToVisible(rows[index].bounds)
-        }
+        if rows.indices.contains(index) { rows[index].scrollToVisible(rows[index].bounds) }
     }
 
     private static func refreshSelection() {
         rows.enumerated().forEach { $1.setSelected($0 == selectedIndex) }
-        if selectedIndex >= 0, selectedIndex < items.count {
-            editorView.bind(to: items[selectedIndex]) { [weak rowsStack] updated in
-                _ = rowsStack
-                guard ExceptionsTab.selectedIndex >= 0, ExceptionsTab.selectedIndex < ExceptionsTab.items.count else { return }
-                ExceptionsTab.items[ExceptionsTab.selectedIndex] = updated
-                ExceptionsTab.savePreferences()
-                if ExceptionsTab.selectedIndex < ExceptionsTab.rows.count {
-                    ExceptionsTab.applyContent(ExceptionsTab.rows[ExceptionsTab.selectedIndex], index: ExceptionsTab.selectedIndex)
-                }
-            }
-        } else {
-            editorView.clear()
+        guard let editorView else { return }
+        guard let selection = list.selected else { editorView.clear(); return }
+        let entry = items[selection.index]
+        editorView.display(displayInfo(for: entry))
+        editorView.bind(to: entry) { updated in
+            guard list.update(updated, for: selection) else { return }
+            savePreferences()
+            if rows.indices.contains(selection.index) { applyContent(rows[selection.index], index: selection.index) }
         }
     }
 
     private static func refreshCountButtons() {
         countButtons?.setEnabled(true, forSegment: 0)
-        countButtons?.setEnabled(selectedIndex >= 0 && selectedIndex < items.count, forSegment: 1)
+        countButtons?.setEnabled(selectedIndex != nil, forSegment: 1)
     }
 
     private static func summaryString(for entry: ExceptionEntry) -> String {
@@ -427,9 +403,6 @@ struct AppDisplayInfo {
         return AppDisplayInfo(name: name, icon: icon)
     }
 
-    // Cached on first access. Enumerates .app bundles in standard app directories.
-    // .skipsPackageDescendants stops the enumerator from descending into .app packages but still
-    // yields the .app URL itself, so nested apps (e.g. /Applications/Parallels/*.app) are found.
     private static let installedApps: [(bundleId: String, url: URL)] = {
         var apps: [(String, URL)] = []
         let dirs = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]

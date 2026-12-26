@@ -1,12 +1,10 @@
 import Cocoa
 
 final class PermissionIllustrationView: NSView {
-    enum Kind { case accessibility, screenRecording }
-
-    init(_ kind: Kind) {
+    init(_ step: PermissionFlow.Step) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let artwork = LocalizedIllustrationView(kind == .accessibility ? "permission-accessibility" : "permission-recording")
+        let artwork = LocalizedIllustrationView(step == .accessibility ? "permission-accessibility" : "permission-recording")
         addSubview(artwork)
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: 378),
@@ -19,5 +17,5 @@ final class PermissionIllustrationView: NSView {
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("Class only supports programmatic initialization") }
+    required init?(coder: NSCoder) { nil }
 }

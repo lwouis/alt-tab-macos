@@ -1,22 +1,18 @@
 import Cocoa
 
-/// One burst of confetti out of a circle on screen, flying up then raining down. It plays in a
-/// click-through window of its own, attached above `parent`, so the pieces can fly past the parent's
-/// edges. The window goes away once the pieces have faded.
 enum ConfettiBurst {
     private static let colors: [NSColor] = [.systemPink, .systemOrange, .systemYellow, .systemGreen, .systemTeal, .systemBlue, .systemPurple]
     private static let emissionDuration = 0.14
     private static let lifetime = Float(1.8)
-    /// Room around the circle for the pieces to fly into. Only the fastest reach its edges, and by
-    /// then they have mostly faded.
     private static let reach = NSSize(width: 640, height: 600)
 
     static func fire(around circle: NSRect, above parent: NSWindow) {
         guard let screen = parent.screen else { return }
         let window = makeWindow(NSRect(x: circle.midX - reach.width, y: circle.midY - reach.height,
             width: 2 * reach.width, height: reach.height + screen.frame.maxY - circle.midY))
+        guard let layer = window.contentView?.layer else { return }
         let emitter = makeEmitter(around: circle.offsetBy(dx: -window.frame.minX, dy: -window.frame.minY))
-        window.contentView!.layer!.addSublayer(emitter)
+        layer.addSublayer(emitter)
         emitter.add(fadeOut(), forKey: nil)
         window.level = parent.level
         parent.addChildWindow(window, ordered: .above)
@@ -35,7 +31,7 @@ enum ConfettiBurst {
         window.ignoresMouseEvents = true
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
-        window.contentView!.wantsLayer = true
+        window.contentView?.wantsLayer = true
         return window
     }
 
@@ -47,12 +43,11 @@ enum ConfettiBurst {
         emitter.emitterSize = circle.insetBy(dx: -circle.width * 0.15, dy: -circle.height * 0.15).size
         emitter.beginTime = CACurrentMediaTime()
         let shapes = [piece(NSSize(width: 8, height: 4), oval: false), piece(NSSize(width: 5, height: 5), oval: true), piece(NSSize(width: 10, height: 3), oval: false)]
-        emitter.emitterCells = colors.flatMap { color in shapes.map { cell($0, color) } }
+        let available = shapes.compactMap { $0 }
+        emitter.emitterCells = colors.flatMap { color in available.map { cell($0, color) } }
         return emitter
     }
 
-    /// On the whole layer rather than per piece: they are all thrown at once, and per-piece fading
-    /// would start at birth.
     private static func fadeOut() -> CAAnimation {
         let fade = CAKeyframeAnimation(keyPath: "opacity")
         fade.values = [1, 1, 0]
@@ -80,12 +75,12 @@ enum ConfettiBurst {
         return cell
     }
 
-    private static func piece(_ size: NSSize, oval: Bool) -> CGImage {
+    private static func piece(_ size: NSSize, oval: Bool) -> CGImage? {
         let image = NSImage(size: size, flipped: false) {
             NSColor.white.setFill()
             (oval ? NSBezierPath(ovalIn: $0) : NSBezierPath(roundedRect: $0, xRadius: 1, yRadius: 1)).fill()
             return true
         }
-        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 }

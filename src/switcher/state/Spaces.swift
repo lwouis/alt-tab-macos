@@ -1,95 +1,58 @@
 import Cocoa
 
-class Spaces {
-    static var currentSpaceId = CGSSpaceID(1)
-    static var currentSpaceIndex = SpaceIndex(1)
-    static var visibleSpaces = [CGSSpaceID]()
-    static var screenSpacesMap = [ScreenUuid: [CGSSpaceID]]()
-    static var idsAndIndexes = [(CGSSpaceID, SpaceIndex)]()
-    private static var queryOrder = QueryIssueOrder()
+enum Spaces {
+    private(set) static var currentSpaceId = CGSSpaceID(1)
+    private(set) static var currentSpaceIndex = SpaceIndex(1)
+    private(set) static var visibleSpaces = [CGSSpaceID]()
+    private(set) static var screenSpacesMap = [ScreenUuid: [CGSSpaceID]]()
+    private(set) static var idsAndIndexes = [(CGSSpaceID, SpaceIndex)]()
+    private(set) static var indexById = [CGSSpaceID: SpaceIndex]()
+    private static var queryOrder = SpaceQueryOrder()
 
-    static func isSingleSpace() -> Bool {
-        return idsAndIndexes.count == 1
-    }
+    static func isSingleSpace() -> Bool { idsAndIndexes.count == 1 }
 
-    /// A point-in-time read of the Space layout + (optionally) per-window membership, gathered entirely
-    /// from SkyLight. `query` does all the blocking CGS IPC and touches no main-only state, so it can run
-    /// OFF the main thread; `applyTopology` writes the statics on the main thread. `mainScreenUuid` is
-    /// captured on main first (`NSScreen.main` is main-only) and threaded through. See #5721: this is what
-    /// lets the expensive Space refresh run off the switcher's render path.
     struct Snapshot {
-        let managedDisplaySpaces: [NSDictionary]
+        let topology: SpaceTopology
         let currentSpaceId: CGSSpaceID?
         let windowToSpacesMap: [CGWindowID: [CGSSpaceID]]
-        let mainScreenUuid: ScreenUuid?
     }
 
-    static func mainScreenUuid() -> ScreenUuid? {
-        return NSScreen.main?.uuid()
+    static func mainScreenUuid() -> String? { NSScreen.main?.uuid() as String? }
+
+    static func query(_ mainScreenUuid: String?, spacesByWindow: ([CGSSpaceID]) -> [CGWindowID: [CGSSpaceID]]?) -> Snapshot? {
+        guard let rows = CGSCopyManagedDisplaySpaces(CGS_CONNECTION) as? [[String: Any]],
+              let topology = SpaceTopology(displays: rows, main: mainScreenUuid) else { return nil }
+        let current = mainScreenUuid.map { CGSManagedDisplayGetCurrentSpace(CGS_CONNECTION, $0 as CFString) }
+        guard let map = spacesByWindow(topology.all) else { return nil }
+        return Snapshot(topology: topology, currentSpaceId: current, windowToSpacesMap: map)
     }
 
-    /// OFF-MAIN safe: only CGS calls + pure parsing of their results. `includeWindowMap` adds the per-Space
-    /// `windowsInSpaces` fan-out (only the per-window membership refresh needs it).
-    static func query(_ mainScreenUuid: ScreenUuid?, includeWindowMap: Bool) -> Snapshot {
-        let raw = CGSCopyManagedDisplaySpaces(CGS_CONNECTION) as! [NSDictionary]
-        // rare scenario: NSScreen.main is nil → no uuid → keep the previous current Space (nil here)
-        let current = mainScreenUuid.map { uuid in
-            CGSManagedDisplayGetCurrentSpace(CGS_CONNECTION, uuid)
-        }
-        var map = [CGWindowID: [CGSSpaceID]]()
-        if includeWindowMap {
-            // one query per Space, inverted, so N per-window CGSCopySpacesForWindows calls become M per-Space calls
-            let allSpaceIds = raw.flatMap { ($0["Spaces"] as! [NSDictionary]).map { $0["id64"] as! CGSSpaceID } }
-            for spaceId in allSpaceIds {
-                for wid in CGSCallScheduler.windowsInSpaces([spaceId]) {
-                    map[wid, default: []].append(spaceId)
-                }
-            }
-        }
-        return Snapshot(managedDisplaySpaces: raw, currentSpaceId: current, windowToSpacesMap: map, mainScreenUuid: mainScreenUuid)
-    }
+    static func beginQuery() -> SpaceQueryOrder.Request { queryOrder.begin() }
 
-    /// MAIN-thread: write the statics from a snapshot. Returns whether topology / visible Spaces / current
-    /// Space changed, so callers can skip a re-render when nothing moved.
+    static func invalidate(_ wid: CGWindowID) { queryOrder.invalidate(wid) }
+
     @discardableResult
-    static func beginQuery() -> UInt64 {
-        queryOrder.issue()
+    static func applyTopology(_ snapshot: Snapshot?, request: SpaceQueryOrder.Request)
+        -> (changed: Bool, stale: Set<CGWindowID>)? {
+        guard let stale = queryOrder.finish(request), let snapshot else { return nil }
+        let next = snapshot.topology
+        let visible = next.displays.map(\.current)
+        let current = snapshot.currentSpaceId.flatMap { next.index[$0] == nil ? nil : $0 } ?? currentSpaceId
+        let changed = idsAndIndexes.map { $0.0 } != next.all || visibleSpaces != visible || currentSpaceId != current
+        var screens = [ScreenUuid: [CGSSpaceID]]()
+        for display in next.displays { screens[display.identifier as CFString, default: []] += display.spaces }
+        screenSpacesMap = screens
+        indexById = next.index
+        idsAndIndexes = next.all.enumerated().map { ($0.element, $0.offset + 1) }
+        visibleSpaces = visible
+        currentSpaceId = current
+        currentSpaceIndex = next.index[current] ?? 1
+        return (changed, stale)
     }
 
-    static func applyTopology(_ s: Snapshot, issuedAt: UInt64) -> Bool? {
-        guard queryOrder.accepts(issuedAt) else { return nil }
-        let beforeIds = idsAndIndexes.map { $0.0 }
-        let beforeVisible = visibleSpaces
-        let beforeCurrent = currentSpaceId
-        idsAndIndexes.removeAll()
-        screenSpacesMap.removeAll()
-        visibleSpaces.removeAll()
-        var spaceIndex = SpaceIndex(1)
-        s.managedDisplaySpaces.forEach { (screen: NSDictionary) in
-            var display = screen["Display Identifier"] as! ScreenUuid
-            if display as String == "Main", let mainUuid = s.mainScreenUuid {
-                display = mainUuid
-            }
-            (screen["Spaces"] as! [NSDictionary]).forEach { (space: NSDictionary) in
-                let spaceId = space["id64"] as! CGSSpaceID
-                idsAndIndexes.append((spaceId, spaceIndex))
-                screenSpacesMap[display, default: []].append(spaceId)
-                spaceIndex += 1
-            }
-            visibleSpaces.append((screen["Current Space"] as! NSDictionary)["id64"] as! CGSSpaceID)
-        }
-        if let current = s.currentSpaceId {
-            currentSpaceId = current
-        }
-        currentSpaceIndex = idsAndIndexes.first { $0.0 == currentSpaceId }?.1 ?? SpaceIndex(1)
-        return beforeIds != idsAndIndexes.map { $0.0 } || beforeVisible != visibleSpaces || beforeCurrent != currentSpaceId
-    }
-
-    /// MAIN-thread synchronous refresh for the rare reactive callers (Space switch, screen change, launch).
-    /// Topology only — the per-window map is refreshed off-main in `Applications.syncSpacesState`.
     static func refresh() {
-        let issuedAt = beginQuery()
-        _ = applyTopology(query(mainScreenUuid(), includeWindowMap: false), issuedAt: issuedAt)
+        let request = beginQuery()
+        applyTopology(query(mainScreenUuid()) { _ in [:] }, request: request)
     }
 }
 

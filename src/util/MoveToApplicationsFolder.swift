@@ -1,29 +1,12 @@
 import AppKit
 import Darwin
 
-// Replacement for the LetsMove pod (~600 lines of Obj-C, 436 KB framework).
-// Preserves the user-visible behaviour:
-//  - Skip if user opted out previously (same UserDefaults key for cross-version continuity)
-//  - Skip if already in any Applications folder (and not nested in another .app)
-//  - Detect running instance at destination → switch to it and quit self
-//  - NSAlert with suppression checkbox
-//  - Copy bundle, strip com.apple.quarantine xattr, relaunch
-//  - If launched from a disk image: detach DMG after relaunch
-// Intentionally drops:
-//  - AuthorizationExecuteWithPrivileges path (deprecated since 10.7; alt-tab users
-//    drag from DMG → /Applications is writable in the common case)
-//  - AppleScript trash fallback (alt-tab is not subject to app translocation since it
-//    requires Accessibility permission, which can't be granted to translocated apps)
 enum MoveToApplicationsFolder {
     // Same key as LetsMove so users who already opted out stay opted out across the migration.
     private static let suppressKey = "moveToApplicationsFolderAlertSuppress"
     private(set) static var inProgress = false
 
     static func promptIfNeeded() {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { promptIfNeeded() }
-            return
-        }
         if UserDefaults.standard.bool(forKey: suppressKey) { return }
         let bundlePath = Bundle.main.bundlePath
         let nested = isNestedInAnotherApp(bundlePath)

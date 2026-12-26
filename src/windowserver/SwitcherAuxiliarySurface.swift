@@ -1,6 +1,5 @@
 import Cocoa
 
-/// Owned presentation surfaces that can never be a destination, even when AppKit gives them a title.
 protocol SwitcherAuxiliarySurface: AnyObject {}
 
 final class SwitcherDecorationWindow: NSWindow, SwitcherAuxiliarySurface {}
@@ -19,7 +18,7 @@ enum LocalWindowTracking {
         return NSApp.window(withWindowNumber: Int(wid))
     }
 
-    /// AppKit can briefly report a newly opened popover at normal window level.
+    // AppKit can briefly report a newly opened popover at normal window level.
     static func isTransient(_ window: NSWindow) -> Bool {
         window is SwitcherAuxiliarySurface || !window.styleMask.contains(.titled)
     }

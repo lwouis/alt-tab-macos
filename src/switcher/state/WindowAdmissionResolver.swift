@@ -1,10 +1,7 @@
 import Cocoa
 
-/// WindowServer-owned facts about one painted surface. A surface is not necessarily something the switcher
-/// should offer: sheets, children, panels and menus are surfaces too.
 struct PhysicalSurface: Equatable {
     let wid: CGWindowID
-    // periphery:ignore - read by the synthesized Equatable
     let pid: pid_t
     let bounds: CGRect
     let level: CGWindowLevel
@@ -37,13 +34,30 @@ struct PhysicalSurface: Equatable {
     }
 
     var isSubstantial: Bool {
-        bounds.width >= WindowAdmissionResolver.minimumWidth &&
+        bounds.isUsableWindowFrame && bounds.width >= WindowAdmissionResolver.minimumWidth &&
             bounds.height >= WindowAdmissionResolver.minimumHeight
     }
 }
 
-/// Accessibility-owned meaning for a physical surface. Nil fields are evidence too: broken/custom toolkits
-/// often expose a real AXWindow root while omitting the conventional subrole.
+struct SemanticReading: Equatable {
+    let title: Lookup<String>
+    let subrole: Lookup<String>
+    let role: Lookup<String>
+    let main: Lookup<Bool>
+
+    func atDelivery(_ latest: WindowTitleEvidence?, since revision: UInt64) -> Self {
+        guard let latest, latest.revision != revision, latest.read.isKnown else { return self }
+        return Self(title: latest.read, subrole: subrole, role: role, main: main)
+    }
+
+    func applying(to previous: SemanticSurface?) -> SemanticSurface {
+        SemanticSurface(title: title.preserving(previous?.title),
+                        subrole: subrole.preserving(previous?.subrole),
+                        role: role.preserving(previous?.role),
+                        isMain: main.preserving(previous?.isMain))
+    }
+}
+
 struct SemanticSurface: Equatable {
     let title: String?
     let subrole: String?
@@ -52,6 +66,9 @@ struct SemanticSurface: Equatable {
 
     var hasTitle: Bool { !(title ?? "").isEmpty }
     var isWindowRole: Bool { role == kAXWindowRole }
+    var mayAttachAfterOrderIn: Bool {
+        isWindowRole && isMain != true && subrole != kAXStandardWindowSubrole && subrole != kAXDialogSubrole
+    }
 }
 
 enum WindowAdmissionEvidence: Equatable {
@@ -59,34 +76,23 @@ enum WindowAdmissionEvidence: Equatable {
     case attention
 }
 
-enum WindowAdmissionReason: String, Equatable {
-    case invalidWindowId
-    case attachedSurface
-    case fullscreenChrome
-    case exactAttention
-    case awaitingAccessibility
-    case conventionalWindow
-    case mainWindow
-    case customWindowRoot
-    case auxiliarySurface
-    case untitledDialog
-    case undersizedCustomSurface
-    case nonWindowRole
-    case unsupportedSemantics
-}
-
-/// The user-facing result is deliberately richer than a Boolean. A painted surface may itself be a switch
-/// destination, represent another destination, need more evidence, or be known not to be one.
 enum SwitchDestinationDecision: Equatable {
-    case destination(WindowAdmissionReason)
-    case represent(parentWid: CGWindowID, WindowAdmissionReason)
-    case latent(WindowAdmissionReason)
-    case reject(WindowAdmissionReason)
+    enum Destination: String { case exactAttention, conventionalWindow, mainWindow, customWindowRoot }
+    enum Representation: String { case attachedSurface, fullscreenChrome }
+    enum Pending: String { case awaitingAccessibility, untitledDialog, undersizedCustomSurface, unsupportedSemantics }
+    enum Rejection: String { case invalidWindowId, auxiliarySurface, nonWindowRole }
 
-    var reason: WindowAdmissionReason {
+    case destination(Destination)
+    case represent(parentWid: CGWindowID, Representation)
+    case latent(Pending)
+    case reject(Rejection)
+
+    var reason: String {
         switch self {
-        case let .destination(reason), let .represent(_, reason), let .latent(reason), let .reject(reason):
-            return reason
+        case .destination(let cause): cause.rawValue
+        case .represent(_, let cause): cause.rawValue
+        case .latent(let cause): cause.rawValue
+        case .reject(let cause): cause.rawValue
         }
     }
 
@@ -96,25 +102,21 @@ enum SwitchDestinationDecision: Equatable {
     }
 }
 
-/// Resolves physical, semantic and behavioral evidence into a switch destination. Rules are ordered by
-/// authority rather than scored: exact relationships beat behavioral evidence, which beats conventions,
-/// which beat coarse size/level priors.
 enum WindowAdmissionResolver {
     static let minimumWidth: CGFloat = 100
     static let minimumHeight: CGFloat = 50
     static let normalLevel: CGWindowLevel = 0
 
-    /// Root surfaces whose level or size warrants discovery. Callers can also observe them for physical
-    /// changes, and exact attention bypasses this size check.
     static func shouldAcquireSemantics(_ physical: PhysicalSurface) -> Bool {
-        physical.wid != 0 && physical.parentWid == 0 &&
+        WindowNumber.isValid(physical.wid) && physical.parentWid == 0 &&
             (physical.level == normalLevel || physical.isSubstantial)
     }
 
     static func resolve(_ physical: PhysicalSurface, _ semantic: SemanticSurface?,
                         evidence: WindowAdmissionEvidence = .discovery,
                         describedSiblings: [PhysicalSurface] = []) -> SwitchDestinationDecision {
-        guard physical.wid != 0 else { return .reject(.invalidWindowId) }
+        guard WindowNumber.isValid(physical.wid), physical.parentWid != .max,
+              physical.wid != physical.parentWid else { return .reject(.invalidWindowId) }
         guard physical.parentWid == 0 else { return .represent(parentWid: physical.parentWid, .attachedSurface) }
         // Bridge 17.0.2 on macOS 27.3 calls its document a floating layout area, even when
         // minimized. It never sets AXMain and drops AXFocusedWindow on minimization (WL-36).
@@ -143,50 +145,13 @@ enum WindowAdmissionResolver {
         subrole == kAXFloatingWindowSubrole || subrole == "AXSystemDialog"
     }
 
-    /// **Above the ordinary window level, a subrole is not authority; `kAXMain` is.** A surface an app places
-    /// over its own document windows is a HUD, a panel, an overlay or a presentation, and only the last of
-    /// those is somewhere to switch to. AppKit reserves `kAXMain` for the one window an app would restore the
-    /// user to, and it survives the app going to the background (measured across Chrome, TextEdit and
-    /// ChatGPT, all reporting `AXMain` true for a background window), so it is a fact about the surface
-    /// rather than about who is in front.
-    ///
-    /// The subrole cannot do this job. ChatGPT's dictation strip is a 720x84 bar at level 3 that Chromium
-    /// describes as a titled `AXDialog`, and its floating sidebar as `AXStandardWindow`; the same two
-    /// subroles name the ordinary windows of every AppKit app. Gating them by placement is what separates
-    /// them, and it is why this is one rule over every subrole instead of a list of the ones caught so far
-    /// (#5565).
-    ///
-    /// Covering the screen is the other positive vouch: a fullscreen surface is where the user already is,
-    /// whatever level the WindowServer parks it at.
-    ///
-    /// **Below the ordinary level, nothing vouches.** That is the desktop's layer: the wallpaper and the
-    /// desktop icons. QSpace Pro 7.0.4 draws its own desktop there, a screen-sized `AXWindow` with subrole
-    /// `AXUnknown` and no title at the desktop level, and once an icon on it is selected and no other
-    /// QSpace window is open, AppKit makes it the app's main window: `AXMain` true (measured on macOS 27,
-    /// #6125). A replacement desktop is not somewhere to switch to.
+    // AXMain survives deactivation in Chrome, TextEdit and ChatGPT. QSpace’s replacement desktop can also be main below normal level (#6125).
     private static func admissiblePlacement(_ physical: PhysicalSurface, _ semantic: SemanticSurface?) -> Bool {
         guard physical.level >= normalLevel else { return false }
         return physical.level == normalLevel || physical.isFullscreen || semantic?.isMain == true
     }
 
-    /// **Exact attention fills a silence; it does not overrule an answer.** Both channels that reach here read
-    /// `kAXFocusedWindow`, the app's own focus notification and the activation read, and that attribute names
-    /// floating panels and borderless HUDs where `kAXMain` names neither, measured across ~100 installed apps
-    /// in #5983. So attention is evidence about where focus went, never about what the surface IS.
-    ///
-    /// Which is why `admissiblePlacement` binds here too, and it is the whole reason the gate holds. An app
-    /// that key-focuses its own HUD reaches attention exactly as a real window does — ChatGPT's dictation
-    /// strip takes focus the moment it appears — so a placement rule that discovery applied and attention did
-    /// not would only delay the surface by one focus event.
-    ///
-    /// What attention does buy is the benefit of the doubt on meaning. A non-window role still needs
-    /// independent evidence from discovery. A role it FAILED to read is not that refusal — a
-    /// nil role is the absence of an answer, and reading absence as a verdict is the mistake
-    /// `WindowElementAcquisition` exists to prevent.
-    ///
-    /// Attention never refuses what discovery admits. Emacs 29.4 (emacsformacosx.com) reports its frames as
-    /// role `AXTextField`, subrole `AXStandardWindow`, and discovery accepts them on the subrole
-    /// (`testExactAttentionKeepsAStandardWindowWithATextFieldRole`).
+    // ChatGPT’s dictation strip takes keyboard focus and reports AXDialog. Emacs 29.4 reports AXTextField for real AXStandardWindow frames.
     private static func attentionDecision(_ physical: PhysicalSurface, _ semantic: SemanticSurface?,
                                           _ describedSiblings: [PhysicalSurface]) -> SwitchDestinationDecision {
         guard admissiblePlacement(physical, semantic) else { return .reject(.auxiliarySurface) }
@@ -198,25 +163,13 @@ enum WindowAdmissionResolver {
         return discovery.isDestination ? discovery : .reject(.nonWindowRole)
     }
 
-    /// **A fullscreen window's toolbar is a window of its own, and accessibility does not list it.** AppKit
-    /// hosts the toolbar of a fullscreen window in a separate `NSToolbarFullScreenWindow` at the top of the
-    /// screen, overlapping the content window, absent from `kAXWindows` (measured on Terminal and TextEdit).
-    /// Chrome's fullscreen toolbar has the same shape: a level-0, parentless 2560x158 strip at y=0 over its
-    /// 2560x1318 content window at y=122, which accessibility could not describe, and which attention named
-    /// (#6094). Admitted on attention, it showed as a second Chrome tile until the acquisition sweep gave up
-    /// on it.
-    ///
-    /// It is recognized by where it sits: ordered in, overlapping a described fullscreen window of the same
-    /// app that is on a Space a display is showing. Its own Space type is not asked for: a surface ordered in
-    /// over a shown fullscreen window can only be on that Space, and a window AppKit lets onto a fullscreen
-    /// Space reads mask 0x40 there, not the 0x20 its fullscreen window does (measured on the QA rig's strip,
-    /// macOS 27). A native tab of that window shares its frame exactly, and a window beside it in Split View
-    /// does not overlap it, so neither is taken for its toolbar.
+    // AppKit hosts fullscreen toolbars outside kAXWindows. Chrome’s toolbar can overlap its document while reporting a different Space mask (#6094).
     private static func fullscreenChromeOwner(_ physical: PhysicalSurface,
                                               _ describedSiblings: [PhysicalSurface]) -> CGWindowID? {
-        guard physical.isVisible else { return nil }
+        guard physical.isVisible, physical.bounds.isUsableWindowFrame else { return nil }
         return describedSiblings.first {
-            $0.wid != physical.wid && $0.isFullscreen && $0.isVisible && $0.bounds != physical.bounds &&
+            $0.pid == physical.pid && $0.wid != physical.wid && WindowNumber.isValid($0.wid) &&
+                $0.isFullscreen && $0.isVisible && $0.bounds.isUsableWindowFrame && $0.bounds != physical.bounds &&
                 !$0.bounds.intersection(physical.bounds).isEmpty
         }?.wid
     }

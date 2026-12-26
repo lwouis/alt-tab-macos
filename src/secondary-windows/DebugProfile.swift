@@ -8,36 +8,27 @@ class DebugProfile {
     static let bulletPoint = "* "
     static let nestedSeparator = "\n  " + bulletPoint
 
-    /// Must be called on the main thread: it reads TIS/AppKit/model state that's main-thread-only. The
-    /// riskiest is `Preferences.all`, whose first access lazily inits `defaultValues` → `defaultShortcut(...)`
-    /// → ShortcutRecorder → `TISCopyCurrentASCIICapableKeyboardLayoutInputSource`, and TIS trips a libdispatch
-    /// main-queue precondition (SIGTRAP) off-main on macOS 26. The feedback submit path calls us on main; the
-    /// crash-report `attachments` delegate hops to main at its call site.
+    // On macOS 26, resolving a default shortcut can call TIS and trap off the main queue.
     static func make() -> String {
         let tuples: [(String, String)] = [
-            // identity — kept first so the backend can extract these lines if it wants to
-            // surface them outside the collapsible <details> section.
+            // The backend extracts the first three fields before the collapsible details.
             ("App", "\(App.name) v\(App.version)"),
             ("macOS", ProcessInfo.processInfo.operatingSystemVersionString),
             ("License", LicenseManager.shared.state.debugProfileLabel),
-            // app
             ("App preferences", appPreferences()),
             ("Applications", String(Applications.list.count)),
             ("App icons", appIcons()),
             ("Windows", String(Windows.list.count)),
-            // os
             ("OS architecture", Sysctl.run("hw.machine")),
             ("Locale", Locale.current.debugDescription),
             ("InputSource", inputSource()),
             ("Spaces", String(Spaces.idsAndIndexes.count)),
             ("Dark mode", UserDefaults.standard.string(forKey: "AppleInterfaceStyle") ?? "Light"),
             ("\"Displays have separate Spaces\"", NSScreen.screensHaveSeparateSpaces ? "checked" : "unchecked"),
-            // hardware
             ("Hardware model", Sysctl.run("hw.model")),
             ("Screens", listLevel2(NSScreen.screens, screen)),
             ("CPU model", Sysctl.run("machdep.cpu.brand_string")),
             ("Memory size", ByteCountFormatter.string(fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .file)),
-            // hardware utilization
             ("Active CPU count", Sysctl.run("hw.activecpu", UInt.self).flatMap { (cpu: UInt) -> String in String(cpu) } ?? "nil"),
             ("Current CPU frequency", Sysctl.run("hw.cpufrequency", Int.self).map { (frequency: Int) -> String in String(format: "%.1f", Double(frequency) / Double(1_000_000_000)) + " Ghz" } ?? "nil"),
             ("Resource utilization", resourcesUtilization()),
@@ -45,19 +36,21 @@ class DebugProfile {
         return listLevel1(tuples)
     }
 
-    /// Blurry app icons are always a resolution mismatch somewhere in the chain
-    /// `NSImage rep -> rasterized bitmap -> layer size in points -> device pixels`. Printing the whole
-    /// chain tells us in one line which link is short: `bitmap` below `displayed * scale` means
-    /// `maxPossibleAppIconSize` was computed too small, while a low `sources` means `NSImage` only had
-    /// small representations and we upscaled them.
+    // Compare bitmap pixels with displayed points × scale to distinguish a small bitmap from a small source.
     private static func appIcons() -> String {
-        let displayed = TileView.iconSize().width
-        let scale = NSScreen.preferred.backingScaleFactor
-        let sources = Applications.list.compactMap { $0.iconSourcePixels }.sorted()
+        let displayed = TilesView.layoutCache.geometry.iconSize.width
+        let scale = NSScreen.preferred?.backingScaleFactor ?? 1
+        let sources = Applications.list.lazy.compactMap { $0.iconSourcePixels }
+        let sourceSizes: String
+        if let smallest = sources.min(), let largest = sources.max() {
+            sourceSizes = "min \(smallest)px, max \(largest)px"
+        } else {
+            sourceSizes = "none"
+        }
         return listLevel3([
-            ("bitmap", "\(Int(TilesPanel.maxPossibleAppIconSize.width))px"),
+            ("bitmap", "\(Int(TilesPanel.appIconPixels))px"),
             ("displayed", "\(Int(displayed))pt @\(String(format: "%.2f", scale))x = \(Int(displayed * scale))px"),
-            ("sources", sources.isEmpty ? "none" : "min \(sources.first!)px, max \(sources.last!)px"),
+            ("sources", sourceSizes),
         ])
     }
 
@@ -102,10 +95,7 @@ class DebugProfile {
     }
 
     private static func dpi(of screen: NSScreen) -> String? {
-        // `physicalSize()` (mm) is from the NSScreen extension in Screens.swift; it can return
-        // nil when CGDisplayScreenSize reports zero (mirrored displays, some VMs). Combine
-        // with the pixel width (logical width × backingScaleFactor) to get dots-per-inch.
-        guard let physicalMm = screen.physicalSize(), physicalMm.width > 0 else { return nil }
+        guard let physicalMm = screen.measurements()?.physicalSize else { return nil }
         let pixelWidth = screen.frame.width * screen.backingScaleFactor
         let widthInches = physicalMm.width / 25.4
         return String(format: "%.0f", pixelWidth / widthInches)
@@ -125,7 +115,6 @@ class DebugProfile {
     }
 
     static func inputSource() -> String {
-        // `currentInputSource()`'s TIS APIs require the main thread; `make()` guarantees we're on it.
         return InputSourceEvents.currentInputSource()
     }
 }

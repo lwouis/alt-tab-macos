@@ -1,65 +1,46 @@
 import Cocoa
 
-/// Classic keyboard shortcuts like copy-and-paste are missing without a MainMenu
-/// see https://stackoverflow.com/a/3746058/2249756
-class MainMenu {
-    private static var mainMenu: NSMenu!
-    private static var menuItemsWithShortcut = [NSMenuItem: String]()
-    private static var editMenuItems = Set<NSMenuItem>()
-    private static var toggleState = true
-    private static var editToggleState = true
+// AppKit routes standard shortcuts such as Paste through the application's main menu.
+enum MainMenu {
+    private static var bindings = [(item: NSMenuItem, key: String, edit: Bool)]()
+    private static var scope = MenuShortcutScope.application
 
     static func create() {
-        mainMenu = NSMenu(title: "Main Menu")
-        mainMenu.addItem(appMenuItem())
-        mainMenu.addItem(fileMenuItem())
-        mainMenu.addItem(editMenuItem())
-        mainMenu.addItem(formatMenuItem())
-        mainMenu.addItem(windowMenuItem())
-        mainMenu.addItem(helpMenuItem())
-        App.shared.mainMenu = mainMenu
-        rememberMenuItemsWithShortcut()
-    }
-
-    static func toggle(_ enabled: Bool) {
-        guard toggleState != enabled else { return }
-        toggleState = enabled
-        for (item, keyEquivalent) in menuItemsWithShortcut {
-            item.keyEquivalent = enabled ? keyEquivalent : ""
+        let menu = NSMenu(title: "Main Menu")
+        let edit = editMenuItem()
+        for item in [appMenuItem(), fileMenuItem(), edit, formatMenuItem(), windowMenuItem(), helpMenuItem()] {
+            menu.addItem(item)
         }
-        // toggle() also touches Edit items; keep editToggleState in sync so a
-        // following toggleEditMenu(true) doesn't no-op and leave them disabled.
-        editToggleState = enabled
+        App.shared.mainMenu = menu
+        scope = .application
+        bindings.removeAll(keepingCapacity: true)
+        rememberShortcuts(in: menu, editing: edit.submenu)
     }
 
-    static func toggleEditMenu(_ enabled: Bool) {
-        guard editToggleState != enabled else { return }
-        editToggleState = enabled
-        for item in editMenuItems {
-            guard let keyEquivalent = menuItemsWithShortcut[item] else { continue }
-            item.keyEquivalent = enabled ? keyEquivalent : ""
+    private static func rememberShortcuts(in menu: NSMenu, editing: NSMenu?, isEdit: Bool = false) {
+        let edit = isEdit || menu === editing
+        for item in menu.items {
+            if !item.keyEquivalent.isEmpty { bindings.append((item, item.keyEquivalent, edit)) }
+            if let submenu = item.submenu { rememberShortcuts(in: submenu, editing: editing, isEdit: edit) }
         }
     }
 
-    private static func rememberMenuItemsWithShortcut() {
-        guard let items = mainMenu?.items else { return }
-        let editSubmenu = items.first { $0.submenu?.title == "Edit" }?.submenu
-        var stack: [(NSMenu, Bool)] = [(mainMenu, false)]
-        while let (menu, isEdit) = stack.popLast() {
-            let isEditMenu = isEdit || menu === editSubmenu
-            for item in menu.items {
-                if !item.keyEquivalent.isEmpty {
-                    menuItemsWithShortcut[item] = item.keyEquivalent
-                    if isEditMenu { editMenuItems.insert(item) }
-                }
-                if let submenu = item.submenu {
-                    stack.append((submenu, isEditMenu))
-                }
+    static func searchChanged(_ mode: SearchMode) { use(scope.changingSearch(to: mode)) }
+
+    static func use(_ next: MenuShortcutScope) {
+        let previous = scope
+        guard next != previous else { return }
+        scope = next
+        for binding in bindings {
+            if binding.edit {
+                guard previous.allowsEditing != next.allowsEditing else { continue }
+                binding.item.keyEquivalent = next.allowsEditing ? binding.key : ""
+            } else {
+                guard previous.allowsCommands != next.allowsCommands else { continue }
+                binding.item.keyEquivalent = next.allowsCommands ? binding.key : ""
             }
         }
     }
-
-    // MARK: - Menu builders
 
     private static func appMenuItem() -> NSMenuItem {
         let menu = NSMenu(title: "AltTab")

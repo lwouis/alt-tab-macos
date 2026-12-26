@@ -1,16 +1,15 @@
 import Cocoa
 
 class ShortcutsWhenActiveSheet: SheetWindow {
-    private static let title = NSLocalizedString("Shortcuts when active", comment: "")
-    private static let commands = Preferences.staticShortcutKeys.map { (key: $0, label: ControlsTab.staticShortcutLabels[$0]!) }
+    static let title = NSLocalizedString("Shortcuts when active", comment: "")
+    private static let commands = LocalShortcut.allCases.map { (key: $0.rawValue, label: $0.label) }
     static let searchableStrings = [title] + commands.map { $0.label } + [ProBadgeView.proLabel]
 
     override func makeContentView() -> NSView {
         let table = TableGroupView(title: Self.title, width: SheetWindow.width)
         for (key, label) in Self.commands {
             let input = CustomRecorderControl(Preferences.shortcut(key), true, key)
-            _ = LabelAndControl.setupControl(input, key, extraAction: ControlsTab.shortcutChangedCallback)
-            ControlsTab.shortcutChangedCallback(input)
+            _ = LabelAndControl.setupControl(input, key)
             ControlsTab.shortcutControls[key] = (input, label)
             let row = table.addRow(leftText: label, rightViews: input)
             if key == "searchShortcut" { addProBadgeToLeftLabel(row) }

@@ -14,19 +14,25 @@ final class PermissionGuide {
     private var listFrame: CGRect?
     private var sawPaneTitle = false
     private var screenObserver: NSObjectProtocol?
-    private var reading = false
-    private var readAgain = false
+    private var checks = PermissionChecks.idle
     private var stages = PermissionGuideStages()
-    private var settledActivation: DispatchWorkItem?
-    private var discovery: DispatchWorkItem?
+    private var settledActivation: MainQueueAction?
+    private var discovery: MainQueueAction?
     private var discoveryAttempt = 0
     private var mainWindow: CGWindowID?
     private var watchedPID: pid_t?
     private var watchedWindows = Set<CGWindowID>()
-    private var grantAlert: CGWindowID?
-    private var grantTimeout: DispatchWorkItem?
-    private var lastBounds: CGRect?
-    private var lastWindow: CGWindowID?
+    private enum Grant {
+        case waiting(MainQueueAction)
+        case alert(CGWindowID)
+
+        func cancelTimeout() {
+            if case .waiting(let timeout) = self { timeout.cancel() }
+        }
+    }
+
+    private var grant: Grant?
+    private var lastWindow: (id: CGWindowID, bounds: CGRect)?
 
     static let permissionName = NSLocalizedString("System & App Protection Override", comment: "macOS 27.3 permission pane")
     static let overrideButton = systemLabel("ACCESSIBILITY_ADD_BYPASS", NSLocalizedString("Override System Protections", comment: "macOS 27.3 permission choice"))
@@ -63,9 +69,10 @@ final class PermissionGuide {
     }
 
     static func begin(_ step: PermissionFlow.Step) {
-        guard #available(macOS 27.3, *), let window = PermissionsWindow.shared, window.windowNumber > 0 else { return }
+        guard #available(macOS 27.3, *), let window = PermissionsWindow.shared,
+              let id = CGWindowID(exactly: window.windowNumber), WindowNumber.isValid(id) else { return }
         stop()
-        let guide = PermissionGuide(step: step, seed: CGWindowID(window.windowNumber))
+        let guide = PermissionGuide(step: step, seed: id)
         active = guide
         #if DEBUG
         if QaLifecycle.enabled { guide.refresh(); return }
@@ -91,13 +98,13 @@ final class PermissionGuide {
     // Leave the guide attached through that transition without delaying AltTab startup.
     static func keepRecordingGuideAfterGrant() -> Bool {
         guard let guide = active, guide.step == .screenRecording, ScreenRecordingPermission.status == .granted else { return false }
-        if guide.grantTimeout == nil && guide.grantAlert == nil {
-            let timeout = DispatchWorkItem { [weak guide] in
-                guard let guide, active === guide else { return }
+        if guide.grant == nil {
+            let timeout = MainQueueAction { [weak guide] in
+                guard let guide, active === guide, case .waiting = guide.grant else { return }
                 stop()
             }
-            guide.grantTimeout = timeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
+            guide.grant = .waiting(timeout)
+            timeout.schedule(at: .now() + 5)
             guide.refreshAfterActivation()
         }
         return true
@@ -108,7 +115,7 @@ final class PermissionGuide {
         active = nil
         guide.settledActivation?.cancel()
         guide.discovery?.cancel()
-        guide.grantTimeout?.cancel()
+        guide.grant?.cancelTimeout()
         if let monitor = guide.layoutMonitor { NSEvent.removeMonitor(monitor) }
         if let monitor = guide.navigationMonitor { NSEvent.removeMonitor(monitor) }
         guide.panel.orderOut(nil)
@@ -133,21 +140,22 @@ final class PermissionGuide {
                      NSWorkspace.didUnhideApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
                      NSWorkspace.didHideApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
             workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                   app.bundleIdentifier == "com.apple.systempreferences" {
-                    if name == NSWorkspace.didTerminateApplicationNotification, self?.watchedPID == app.processIdentifier {
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                assert(Thread.isMainThread)
+                guard let self, Self.active === self else { return }
+                if let app, app.bundleIdentifier == "com.apple.systempreferences" {
+                    if name == NSWorkspace.didTerminateApplicationNotification, self.watchedPID == app.processIdentifier {
                         PermissionGuide.stop()
                         return
                     }
-                    if name != NSWorkspace.didHideApplicationNotification { self?.resetDiscovery() }
+                    if name != NSWorkspace.didHideApplicationNotification { self.resetDiscovery() }
                 }
-                self?.refreshAfterActivation()
+                self.refreshAfterActivation()
             })
         }
-        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.refresh() }
+        screenObserver = NotificationCenter.default.observeOnMain(NSApplication.didChangeScreenParametersNotification) { [weak self] in self?.refresh() }
         navigationMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .otherMouseDown, .swipe]) { [weak self] event in
-            guard let self, let frame = self.listFrame,
+            guard let self, Self.active === self, let frame = self.listFrame,
                   NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences" else { return }
             let point = NSEvent.mouseLocation
             let menuBar = NSScreen.screens.contains { $0.frame.contains(point) && point.y >= $0.visibleFrame.maxY }
@@ -167,8 +175,7 @@ final class PermissionGuide {
         refreshAfterActivation()
     }
 
-    /// The activation notification can arrive before Settings has ordered an already-open window
-    /// to the front. That window doesn't emit a creation event at the end of the animation.
+    // Settings can activate before its existing window comes forward.
     private func refreshAfterActivation() {
         refresh()
         refreshAfterTransition()
@@ -186,20 +193,20 @@ final class PermissionGuide {
     private func discoverIfNeeded(waitingForPane: Bool = false) {
         let delays = [0.2, 0.5, 1, 2, 4, 8]
         guard lastWindow == nil || waitingForPane, discovery == nil, discoveryAttempt < delays.count else { return }
-        let work = DispatchWorkItem { [weak self] in
+        let work = MainQueueAction { [weak self] in
             self?.discovery = nil
             self?.refresh()
         }
         discovery = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delays[discoveryAttempt], execute: work)
+        work.schedule(at: .now() + delays[discoveryAttempt])
         discoveryAttempt += 1
     }
 
     private func refreshAfterTransition() {
         settledActivation?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.refresh() }
+        let work = MainQueueAction { [weak self] in self?.refresh() }
         settledActivation = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        work.schedule(at: .now() + 0.5)
     }
 
     private func refresh() {
@@ -207,22 +214,26 @@ final class PermissionGuide {
         #if DEBUG
         if QaLifecycle.enabled { present(Self.sceneForQA ?? Snapshot()); return }
         #endif
-        guard !reading else { readAgain = true; return }
-        reading = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            var windows = Self.settingsWindows()
-            if self.step == .screenRecording, windows.settingsInFront, windows.surfaces.count == 1,
-               let top = windows.surfaces.first, let pid = windows.pid {
-                windows.recordingSwitch = PermissionRecordingRow.switchFrame(pid: pid, windowID: top.id, bounds: top.bounds, pane: Self.recordingPane)
-            }
-            DispatchQueue.main.async {
-                guard Self.active === self else { return }
-                self.reading = false
-                self.present(windows)
-                if self.readAgain {
-                    self.readAgain = false
-                    self.refresh()
+        if checks.request() { readSettings() }
+    }
+
+    private func readSettings() {
+        let pane = step == .screenRecording ? Self.recordingPane : nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let snapshot = Self.settingsWindows(recordingPane: pane)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, Self.active === self else { return }
+                switch self.checks.finish() {
+                case .ignore: return
+                case .readAgain: return self.readSettings()
+                case .publish: break
                 }
+                guard let snapshot else {
+                    self.panel.orderOut(nil)
+                    self.discoverIfNeeded(waitingForPane: true)
+                    return
+                }
+                self.present(snapshot)
             }
         }
     }
@@ -248,25 +259,28 @@ final class PermissionGuide {
         var pid: pid_t?
     }
 
-    private static func settingsWindows() -> Snapshot {
+    private static func settingsWindows(recordingPane: String?) -> Snapshot? {
         var snapshot = Snapshot()
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first,
-              let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]]
-        else { return snapshot }
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first else { return snapshot }
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return nil }
         snapshot.pid = app.processIdentifier
         snapshot.settingsInFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier && !IsSecureEventInputEnabled()
         var covering = [CGRect]()
         for row in rows {
             guard let layer = row[kCGWindowLayer as String] as? Int, layer == 0 || layer == NSWindow.Level.modalPanel.rawValue,
                   let pid = row[kCGWindowOwnerPID as String] as? pid_t, let rect = row[kCGWindowBounds as String] as? NSDictionary,
-                  let bounds = CGRect(dictionaryRepresentation: rect), !bounds.isEmpty else { continue }
+                  let bounds = CGRect(dictionaryRepresentation: rect), bounds.isUsableWindowFrame else { continue }
             guard pid == app.processIdentifier else {
                 if snapshot.surfaces.isEmpty, pid != getpid() { covering.append(bounds) }
                 continue
             }
-            guard let id = row[kCGWindowNumber as String] as? CGWindowID else { continue }
+            guard let id = row[kCGWindowNumber as String] as? CGWindowID, WindowNumber.isValid(id) else { continue }
             if snapshot.surfaces.isEmpty, covering.contains(where: { $0.intersects(bounds) }) { snapshot.settingsInFront = false }
             snapshot.surfaces.append(Surface(id: id, bounds: bounds, layer: layer, title: row[kCGWindowName as String] as? String))
+        }
+        if let recordingPane, snapshot.settingsInFront, snapshot.surfaces.count == 1, let top = snapshot.surfaces.first {
+            snapshot.recordingSwitch = PermissionRecordingRow.switchFrame(pid: app.processIdentifier, windowID: top.id,
+                bounds: top.bounds, pane: recordingPane)
         }
         return snapshot
     }
@@ -275,6 +289,7 @@ final class PermissionGuide {
         let returningToList = listFrame == nil
         listFrame = nil
         let surfaces = snapshot.surfaces
+        if let watchedPID, let pid = snapshot.pid, watchedPID != pid, mainWindow != nil { return Self.stop() }
         // Minimized windows disappear from the on-screen list. Keep the last subscription
         // until restoration or process exit so an order-in can reattach the native popover.
         if watchedPID != snapshot.pid || !surfaces.isEmpty {
@@ -282,7 +297,7 @@ final class PermissionGuide {
             watchedPID = snapshot.pid
         }
         watchWindows(watchedWindows.union([seed]))
-        if snapshot.settingsInFront, let grantAlert, !surfaces.contains(where: { $0.id == grantAlert }) {
+        if snapshot.settingsInFront, case .alert(let grantAlert) = grant, !surfaces.contains(where: { $0.id == grantAlert }) {
             Self.stop()
             return
         }
@@ -301,9 +316,8 @@ final class PermissionGuide {
             return
         }
         // The first bounds of a newly ordered sheet can describe an intermediate animation frame.
-        if lastWindow != top.id || lastBounds != top.bounds {
-            lastWindow = top.id
-            lastBounds = top.bounds
+        if lastWindow?.id != top.id || lastWindow?.bounds != top.bounds {
+            lastWindow = (top.id, top.bounds)
             refreshAfterTransition()
         }
         let window = PermissionGuideLayout.appKitFrame(top.bounds, primaryTop: primary.frame.maxY)
@@ -325,9 +339,8 @@ final class PermissionGuide {
         }
         if mainWindow == nil { mainWindow = surfaces.last?.id }
         if stage == .later {
-            grantAlert = top.id
-            grantTimeout?.cancel()
-            grantTimeout = nil
+            grant?.cancelTimeout()
+            grant = .alert(top.id)
         }
         if stage == .recording, snapshot.recordingSwitch == nil || ScreenRecordingPermission.status == .granted {
             panel.orderOut(nil)

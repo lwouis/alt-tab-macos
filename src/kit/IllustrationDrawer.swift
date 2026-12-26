@@ -11,91 +11,176 @@ final class IllustrationDrawer {
     }
     struct Scene: Decodable {
         let root: Int
-        let size: [CGFloat]
+        let size: CGSize
     }
+
+    struct Color: Decodable {
+        let value: CGColor?
+
+        init(from decoder: Decoder) throws {
+            let rgba = try [CGFloat](from: decoder)
+            guard !rgba.isEmpty else { value = nil; return }
+            guard rgba.count == 4, rgba.allSatisfy(\.isFinite),
+                  let color = CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: rgba) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            value = color
+        }
+    }
+
     struct Shape: Decodable {
-        var path: Int?
-        var rect: [CGFloat]?
-        var ellipse: [CGFloat]?
+        let path: Int?
+        let rect: [CGFloat]?
+        let ellipse: [CGFloat]?
+
+        func makePath(_ paths: [CGPath]) throws -> CGPath {
+            switch (path, rect, ellipse) {
+            case (let index?, nil, nil) where paths.indices.contains(index):
+                return paths[index]
+            case (nil, nil, let r?) where r.count == 4 && r.allSatisfy(\.isFinite):
+                return CGPath(ellipseIn: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), transform: nil)
+            case (nil, let r?, nil) where r.count == 6 && r.allSatisfy(\.isFinite):
+                let bounds = CGRect(x: r[0], y: r[1], width: r[2], height: r[3])
+                return CGPath(roundedRect: bounds, cornerWidth: min(r[4], r[2] / 2), cornerHeight: min(r[5], r[3] / 2), transform: nil)
+            default: throw CocoaError(.fileReadCorruptFile)
+            }
+        }
     }
+
+    struct Placement: Decodable {
+        let transform: CGAffineTransform
+
+        init(from decoder: Decoder) throws {
+            let t = try [CGFloat](from: decoder)
+            guard t.count == 6, t.allSatisfy(\.isFinite) else { throw CocoaError(.fileReadCorruptFile) }
+            transform = CGAffineTransform(a: t[0], b: t[1], c: t[2], d: t[3], tx: t[4], ty: t[5])
+        }
+    }
+
     struct Node: Decodable {
-        var transforms: [[CGFloat]]?
-        var rtlTransforms: [[CGFloat]]?
-        var clip: Shape?
-        var opacity: CGFloat?
-        var children: [Int]?
-        var path: Int?
-        var rect: [CGFloat]?
-        var ellipse: [CGFloat]?
-        var image: String?
-        var text: String?
-        var x: CGFloat?
-        var y: CGFloat?
-        var font: String?
-        var fontSize: CGFloat?
-        var bold: Bool?
-        var anchor: String?
-        var localization: String?
-        var darkFill: [CGFloat]?
-        var maxWidth: CGFloat?
-        var minimumSize: CGFloat?
-        var highlightQuery: String?
-        var highlightLocalization: String?
-        var highlightFill: [CGFloat]?
-        var highlightTextFill: [CGFloat]?
-        var highlightLayout: [CGFloat]?
-        var fill: [CGFloat]?
-        var gradient: Int?
-        var fillAlpha: CGFloat?
-        var stroke: [CGFloat]?
-        var strokeWidth: CGFloat?
-        var roundCap: Bool?
-        var roundJoin: Bool?
+        let transforms: [Placement]?
+        let rtlTransforms: [Placement]?
+        let clip: Shape?
+        let opacity: CGFloat?
+        let children: [Int]?
+        let path: Int?
+        let rect: [CGFloat]?
+        let ellipse: [CGFloat]?
+        let image: String?
+        let text: String?
+        let x: CGFloat?
+        let y: CGFloat?
+        let fontSize: CGFloat?
+        let bold: Bool?
+        let anchor: String?
+        let localization: String?
+        let darkFill: Color?
+        let maxWidth: CGFloat?
+        let minimumSize: CGFloat?
+        let highlightQuery: String?
+        let highlightLocalization: String?
+        let highlightFill: Color?
+        let highlightTextFill: Color?
+        let highlightLayout: [CGFloat]?
+        let fill: Color?
+        let gradient: Int?
+        let fillAlpha: CGFloat?
+        let stroke: Color?
+        let strokeWidth: CGFloat?
+        let roundCap: Bool?
+        let roundJoin: Bool?
     }
     struct Gradient: Decodable {
-        let stops: [[CGFloat]]
-        let radial: Bool
-        let points: [CGFloat]
+        enum Axis {
+            case radial(CGPoint, CGFloat)
+            case linear(CGPoint, CGPoint)
+        }
+
+        let axis: Axis
+        let gradient: CGGradient
+
+        init(from decoder: Decoder) throws {
+            struct Source: Decodable {
+                let stops: [[CGFloat]]
+                let radial: Bool
+                let points: [CGFloat]
+            }
+            let source = try Source(from: decoder)
+            let p = source.points
+            guard p.count == (source.radial ? 3 : 4), p.allSatisfy(\.isFinite), !source.stops.isEmpty,
+                  source.stops.allSatisfy({ $0.count == 5 && $0.allSatisfy(\.isFinite) }) else { throw CocoaError(.fileReadCorruptFile) }
+            let start = CGPoint(x: p[0], y: p[1])
+            axis = source.radial ? .radial(start, p[2]) : .linear(start, CGPoint(x: p[2], y: p[3]))
+            let rgba = source.stops.flatMap { $0.dropFirst() }
+            let locations = source.stops.map { $0[0] }
+            guard let gradient = CGGradient(colorSpace: CGColorSpaceCreateDeviceRGB(), colorComponents: rgba,
+                                                   locations: locations, count: locations.count) else { throw CocoaError(.fileReadCorruptFile) }
+            self.gradient = gradient
+        }
     }
+
+    private enum Drawing {
+        case group([Int])
+        case bitmap(CGImage, CGRect)
+        case text(String, CGPoint, CGFloat)
+        case vector(CGPath, Gradient?)
+    }
+
     let archive: Archive
-    let directory: URL
-    private let paths: [CGPath]
-    private let gradients: [CGGradient]
-    private var shapes = [CGPath?]()
-    private var clips = [CGPath?]()
-    private var bitmaps = [String: CGImage]()
-    private let space = CGColorSpaceCreateDeviceRGB()
+    private let drawings: [Drawing]
+    private let clips: [CGPath?]
 
     init(directory: URL) throws {
-        self.directory = directory
-        archive = try PropertyListDecoder().decode(Archive.self, from: Data(contentsOf: directory.appendingPathComponent("scenes.plist")))
-        guard archive.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
-        paths = archive.paths.map { commands in
+        let data = try Data(contentsOf: directory.appendingPathComponent("scenes.plist"))
+        let archive = try PropertyListDecoder().decode(Archive.self, from: data)
+        guard archive.version == 1, archive.scenes.values.allSatisfy({
+            archive.nodes.indices.contains($0.root) && $0.size.width.isFinite && $0.size.height.isFinite && $0.size.width > 0 && $0.size.height > 0
+        }) else { throw CocoaError(.fileReadCorruptFile) }
+        self.archive = archive
+        let paths: [CGPath] = try archive.paths.map { commands in
             let path = CGMutablePath()
             for c in commands {
-                switch c[0] {
-                case 0: path.move(to: CGPoint(x: c[1], y: c[2]))
-                case 1: path.addLine(to: CGPoint(x: c[1], y: c[2]))
-                case 2: path.addCurve(to: CGPoint(x: c[5], y: c[6]), control1: CGPoint(x: c[1], y: c[2]), control2: CGPoint(x: c[3], y: c[4]))
-                default: path.closeSubpath()
+                guard c.allSatisfy(\.isFinite) else { throw CocoaError(.fileReadCorruptFile) }
+                switch (c.first, c.count) {
+                case (0, 3): path.move(to: CGPoint(x: c[1], y: c[2]))
+                case (1, 3): path.addLine(to: CGPoint(x: c[1], y: c[2]))
+                case (2, 7): path.addCurve(to: CGPoint(x: c[5], y: c[6]), control1: CGPoint(x: c[1], y: c[2]), control2: CGPoint(x: c[3], y: c[4]))
+                case (3, 1): path.closeSubpath()
+                default: throw CocoaError(.fileReadCorruptFile)
                 }
             }
             return path
         }
-        gradients = archive.gradients.map { gradient in
-            CGGradient(colorSpace: CGColorSpaceCreateDeviceRGB(), colorComponents: gradient.stops.flatMap { Array($0.dropFirst()) }, locations: gradient.stops.map { $0[0] }, count: gradient.stops.count)!
-        }
-        shapes = archive.nodes.map { node in
-            node.image == nil && (node.path != nil || node.rect != nil || node.ellipse != nil)
-                ? shape(Shape(path: node.path, rect: node.rect, ellipse: node.ellipse)) : nil
-        }
-        clips = archive.nodes.map { $0.clip.map(shape) }
-        for node in archive.nodes {
-            guard let name = node.image, bitmaps[name] == nil else { continue }
-            let data = try Data(contentsOf: directory.appendingPathComponent(name))
-            guard let provider = CGDataProvider(data: data as CFData),
-                let bitmap = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { throw CocoaError(.fileReadCorruptFile) }
-            bitmaps[name] = bitmap
+        clips = try archive.nodes.map { try $0.clip?.makePath(paths) }
+        var bitmaps = [String: CGImage]()
+        drawings = try archive.nodes.enumerated().map { index, node in
+            switch (node.children, node.image, node.text) {
+            case (let children?, nil, nil):
+                guard children.allSatisfy({ (0..<index).contains($0) }) else { throw CocoaError(.fileReadCorruptFile) }
+                return .group(children)
+            case (nil, let name?, nil):
+                guard let r = node.rect, r.count == 4, r.allSatisfy(\.isFinite), name.hasSuffix(".jpg"),
+                      !name.contains("/") else { throw CocoaError(.fileReadCorruptFile) }
+                let rect = CGRect(x: r[0], y: r[1], width: r[2], height: r[3])
+                if let bitmap = bitmaps[name] { return .bitmap(bitmap, rect) }
+                let data = try Data(contentsOf: directory.appendingPathComponent(name))
+                guard let provider = CGDataProvider(data: data as CFData),
+                      let bitmap = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+                else { throw CocoaError(.fileReadCorruptFile) }
+                bitmaps[name] = bitmap
+                return .bitmap(bitmap, rect)
+            case (nil, nil, let text?):
+                guard let size = node.fontSize, size.isFinite, size > 0, let x = node.x, x.isFinite, let y = node.y, y.isFinite,
+                      node.highlightQuery == nil || node.highlightLocalization != nil,
+                      node.highlightLayout.map({ $0.count == 4 && $0.allSatisfy(\.isFinite) }) ?? true else { throw CocoaError(.fileReadCorruptFile) }
+                return .text(text, CGPoint(x: x, y: y), size)
+            case (nil, nil, nil):
+                let path = try Shape(path: node.path, rect: node.rect, ellipse: node.ellipse).makePath(paths)
+                guard let index = node.gradient else { return .vector(path, nil) }
+                guard archive.gradients.indices.contains(index) else { throw CocoaError(.fileReadCorruptFile) }
+                return .vector(path, archive.gradients[index])
+            default: throw CocoaError(.fileReadCorruptFile)
+            }
         }
     }
 
@@ -110,7 +195,7 @@ final class IllustrationDrawer {
     func image(_ name: String, dark: Bool = false, rightToLeft: Bool = false,
                localize: (String, String) -> String = { _, english in english }) -> NSImage? {
         guard let scene = archive.scenes[name] else { return nil }
-        let size = NSSize(width: scene.size[0], height: scene.size[1])
+        let size = scene.size
         var text = [Int: PreparedText]()
         var pending = [scene.root]
         var visited = Set<Int>()
@@ -118,10 +203,10 @@ final class IllustrationDrawer {
             guard visited.insert(index).inserted else { continue }
             let node = archive.nodes[index]
             pending.append(contentsOf: node.children ?? [])
-            guard let english = node.text else { continue }
+            guard case .text(let english, let position, let fontSize) = drawings[index] else { continue }
             let value = node.localization.map { localize($0, english) } ?? english
-            let query = node.highlightQuery.map { localize(node.highlightLocalization!, $0) }
-            text[index] = prepareText(node, value: value, query: query, dark: dark)
+            let query = node.highlightQuery.flatMap { english in node.highlightLocalization.map { localize($0, english) } }
+            text[index] = prepareText(node, position, fontSize, value: value, query: query, dark: dark)
         }
         let prepared = text
         let image = NSImage(size: size, flipped: true) { rect in
@@ -136,30 +221,24 @@ final class IllustrationDrawer {
         return image
     }
 
-    private func shape(_ shape: Shape) -> CGPath {
-        if let index = shape.path { return paths[index] }
-        if let r = shape.ellipse { return CGPath(ellipseIn: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), transform: nil) }
-        let r = shape.rect!
-        let rect = CGRect(x: r[0], y: r[1], width: r[2], height: r[3])
-        return CGPath(roundedRect: rect, cornerWidth: min(r[4], r[2] / 2), cornerHeight: min(r[5], r[3] / 2), transform: nil)
-    }
-
     private func draw(_ index: Int, in context: CGContext, rtl: Bool, text: [Int: PreparedText]) {
         let node = archive.nodes[index]
         context.saveGState()
         for t in (rtl ? node.rtlTransforms ?? node.transforms : node.transforms) ?? [] {
-            context.concatenate(CGAffineTransform(a: t[0], b: t[1], c: t[2], d: t[3], tx: t[4], ty: t[5]))
+            context.concatenate(t.transform)
         }
         if let clip = clips[index] { context.addPath(clip); context.clip() }
         if let alpha = node.opacity { context.setAlpha(alpha); context.beginTransparencyLayer(auxiliaryInfo: nil) }
-        if let children = node.children {
+        switch drawings[index] {
+        case .group(let children):
             for child in children { draw(child, in: context, rtl: rtl, text: text) }
-        } else if let bitmap = node.image.flatMap({ bitmaps[$0] }), let r = node.rect {
-            context.translateBy(x: r[0], y: r[1] + r[3])
+        case .bitmap(let bitmap, let rect):
+            context.translateBy(x: rect.origin.x, y: rect.origin.y + rect.height)
             context.scaleBy(x: 1, y: -1)
             context.interpolationQuality = .high
-            context.draw(bitmap, in: CGRect(x: 0, y: 0, width: r[2], height: r[3]))
-        } else if let prepared = text[index] {
+            context.draw(bitmap, in: CGRect(origin: .zero, size: rect.size))
+        case .text:
+            guard let prepared = text[index] else { break }
             context.translateBy(x: prepared.position.x, y: prepared.position.y)
             context.scaleBy(x: 1, y: -1)
             context.textMatrix = .identity
@@ -173,8 +252,8 @@ final class IllustrationDrawer {
                 }
             }
             CTLineDraw(prepared.line, context)
-        } else if let path = shapes[index] {
-            if let index = node.gradient {
+        case .vector(let path, let gradient):
+            if let gradient {
                 context.saveGState()
                 context.addPath(path)
                 context.clip()
@@ -182,21 +261,21 @@ final class IllustrationDrawer {
                 context.translateBy(x: bounds.minX, y: bounds.minY)
                 context.scaleBy(x: bounds.width, y: bounds.height)
                 context.setAlpha(node.fillAlpha ?? 1)
-                let gradient = archive.gradients[index]
-                let p = gradient.points
-                if gradient.radial {
-                    context.drawRadialGradient(gradients[index], startCenter: CGPoint(x: p[0], y: p[1]), startRadius: 0, endCenter: CGPoint(x: p[0], y: p[1]), endRadius: p[2], options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-                } else {
-                    context.drawLinearGradient(gradients[index], start: CGPoint(x: p[0], y: p[1]), end: CGPoint(x: p[2], y: p[3]), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                switch gradient.axis {
+                case .radial(let center, let radius):
+                    context.drawRadialGradient(gradient.gradient, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius,
+                                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                case .linear(let start, let end):
+                    context.drawLinearGradient(gradient.gradient, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
                 }
                 context.restoreGState()
-            } else if let fill = node.fill, fill.count == 4 {
-                context.setFillColor(CGColor(colorSpace: space, components: fill)!)
+            } else if let fill = node.fill?.value {
+                context.setFillColor(fill)
                 context.addPath(path)
                 context.fillPath()
             }
-            if let stroke = node.stroke, stroke.count == 4 {
-                context.setStrokeColor(CGColor(colorSpace: space, components: stroke)!)
+            if let stroke = node.stroke?.value {
+                context.setStrokeColor(stroke)
                 context.setLineWidth(node.strokeWidth ?? 1)
                 context.setLineCap(node.roundCap == true ? .round : .butt)
                 context.setLineJoin(node.roundJoin == true ? .round : .miter)
@@ -208,37 +287,37 @@ final class IllustrationDrawer {
         context.restoreGState()
     }
 
-    private func prepareText(_ node: Node, value: String, query: String?, dark: Bool) -> PreparedText {
-        let fitted = Self.fit(value, size: node.fontSize!, minimum: node.minimumSize,
+    private func prepareText(_ node: Node, _ position: CGPoint, _ fontSize: CGFloat, value: String, query: String?, dark: Bool) -> PreparedText {
+        let fitted = Self.fit(value, size: fontSize, minimum: node.minimumSize,
             maximum: node.maxWidth, bold: node.bold == true)
-        let fill = (dark ? node.darkFill ?? node.fill : node.fill) ?? [0, 0, 0, 1]
-        let color = NSColor(cgColor: CGColor(colorSpace: space, components: fill)!)!
+        let fill = dark ? node.darkFill?.value ?? node.fill?.value : node.fill?.value
+        let color = fill.flatMap(NSColor.init(cgColor:)) ?? .black
         let attributed = NSMutableAttributedString(string: fitted.text,
             attributes: [.font: Self.font(fitted.size, bold: node.bold == true), .kern: 0, .foregroundColor: color])
         let range = query.map { (fitted.text as NSString).range(of: $0) } ?? NSRange(location: NSNotFound, length: 0)
-        if range.location != NSNotFound, let fill = node.highlightTextFill {
-            attributed.addAttribute(.foregroundColor, value: NSColor(cgColor: CGColor(colorSpace: space, components: fill)!)!, range: range)
+        if range.location != NSNotFound, let highlight = node.highlightTextFill?.value, let color = NSColor(cgColor: highlight) {
+            attributed.addAttribute(.foregroundColor, value: color, range: range)
         }
         let line = CTLineCreateWithAttributedString(attributed)
         // Match the approved SVG captures: no kerning, and glyph-outline anchor offsets
         // truncated to whole scene units. Typographic advances shift centered labels.
         let width = CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds]).width
         let offset = node.anchor == "middle" ? floor(width / 2) : node.anchor == "end" ? floor(width) : 0
-        let scale = fitted.size / node.fontSize!
+        let scale = fitted.size / fontSize
         let layout = node.highlightLayout ?? [0, 0, 0, 0]
         let highlights = Self.highlightBounds(line, range: range).map {
             CGRect(x: $0.minX - layout[2] * scale, y: -(layout[0] + layout[1]) * scale,
                 width: $0.width + 2 * layout[2] * scale, height: layout[1] * scale)
         }
-        return PreparedText(line: line, position: CGPoint(x: node.x! - offset, y: node.y!), highlights: highlights,
-            highlightFill: node.highlightFill.flatMap { CGColor(colorSpace: space, components: $0) }, highlightRadius: layout[3] * scale)
+        return PreparedText(line: line, position: CGPoint(x: position.x - offset, y: position.y), highlights: highlights,
+            highlightFill: node.highlightFill?.value, highlightRadius: layout[3] * scale)
     }
 
-    /// Glyph bounds follow the shaped run, including RTL order and zero-width combining marks.
     static func highlightBounds(_ line: CTLine, range: NSRange) -> [CGRect] {
         guard range.location != NSNotFound, range.length > 0 else { return [] }
         var bounds = [CGRect]()
-        for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { return [] }
+        for run in runs {
             let count = CTRunGetGlyphCount(run)
             var indices = [CFIndex](repeating: 0, count: count)
             CTRunGetStringIndices(run, CFRange(location: 0, length: count), &indices)

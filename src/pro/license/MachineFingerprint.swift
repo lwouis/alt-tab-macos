@@ -4,18 +4,22 @@ import IOKit
 enum MachineFingerprint {
     private static let keychainAccount = "machineFingerprint"
 
-    /// IOKit-based UUID with a keychain fallback (so activation and subsequent revalidation
-    /// see the same id even if IOKit starts returning a different value for any reason).
-    static func get(keychain: Keychain) -> String {
-        // kIOMainPortDefault (macOS 12+) / kIOMasterPortDefault (pre-12) both equal 0; passing 0 avoids the deprecation.
-        let service = IOServiceGetMatchingService(0, IOServiceMatching("IOPlatformExpertDevice"))
-        defer { IOObjectRelease(service) }
-        if let uuid = IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String {
-            return uuid
-        }
-        if let stored = keychain.value(account: keychainAccount) { return stored }
+    static func get(keychain: Keychain, hardware: () -> String? = platformUUID) throws -> String {
+        if let identifier = hardware(), !identifier.isEmpty { return identifier }
+        if let stored = try keychain.read(account: keychainAccount) { return stored }
         let generated = UUID().uuidString
-        keychain.setValue(generated, account: keychainAccount)
+        let status = keychain.insertValue(generated, account: keychainAccount)
+        if status == errSecDuplicateItem, let existing = try keychain.read(account: keychainAccount) { return existing }
+        guard status == errSecSuccess else {
+            throw LicenseAPIError.keychainWriteFailed(account: keychainAccount, status: status)
+        }
         return generated
+    }
+
+    private static func platformUUID() -> String? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        return IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, nil, 0)?.takeRetainedValue() as? String
     }
 }

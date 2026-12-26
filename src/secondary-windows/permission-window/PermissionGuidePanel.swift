@@ -60,7 +60,6 @@ enum PermissionGuideControl: String {
     }
 }
 
-/// The popover illustrates controls in another window. Only its close button accepts input.
 final class PermissionIllustratedButton: NSButton {
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -70,7 +69,7 @@ final class PermissionIllustratedButton: NSButton {
         setAccessibilityElement(false)
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { nil }
 
     func showPrimary(minimumWidth: CGFloat) {
         sizeToFit()
@@ -79,7 +78,7 @@ final class PermissionIllustratedButton: NSButton {
         // cell accepts a dynamic background without registering Return in the popover.
         isBordered = false
         (cell as? NSButtonCell)?.backgroundColor = .controlAccentColor
-        attributedTitle = NSAttributedString(string: title, attributes: [.font: font!, .foregroundColor: NSColor.selectedMenuItemTextColor])
+        attributedTitle = NSAttributedString(string: title, attributes: [.font: illustrationFont, .foregroundColor: NSColor.selectedMenuItemTextColor])
         wantsLayer = true
         layer?.cornerRadius = 6
         layer?.masksToBounds = true
@@ -88,8 +87,10 @@ final class PermissionIllustratedButton: NSButton {
     func showAction(_ text: String, destructive: Bool) {
         hasDestructiveAction = destructive
         let color: NSColor = isEnabled ? (destructive ? .systemRed : .labelColor) : .disabledControlTextColor
-        attributedTitle = NSAttributedString(string: text, attributes: [.font: font!, .foregroundColor: color])
+        attributedTitle = NSAttributedString(string: text, attributes: [.font: illustrationFont, .foregroundColor: color])
     }
+
+    private var illustrationFont: NSFont { font ?? .systemFont(ofSize: NSFont.systemFontSize) }
 
     override func accessibilityPerformPress() -> Bool { false }
 }
@@ -113,7 +114,7 @@ private final class GuideAppEntry: NSView {
         addSubviews([icon, name])
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { nil }
 
     override func draw(_ dirtyRect: NSRect) {
         let radius = bounds.height / 2
@@ -162,19 +163,20 @@ final class PermissionGuidePanel: NSPanel, SwitcherAuxiliarySurface {
         bubble.animates = false
         let controller = NSViewController()
         controller.view = content
-        appearanceObservation = NSApplication.shared.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] app, _ in
+        appearanceObservation = observeUI(NSApplication.shared, \.effectiveAppearance, initial: true) { [weak self] app in
             self?.bubble.appearance = app.effectiveAppearance
         }
         bubble.contentViewController = controller
         content.closeButton.target = self
         content.closeButton.action = #selector(closeGuide)
         content.hoverChanged = { [weak self] in self?.updateAppearance() }
-        displayOptions = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.updateAppearance() }
+        displayOptions = NSWorkspace.shared.notificationCenter.observeOnMain(NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) { [weak self] in self?.updateAppearance() }
     }
 
     deinit {
-        if let displayOptions { NSWorkspace.shared.notificationCenter.removeObserver(displayOptions) }
+        deliverOnMain { [displayOptions] in
+            if let displayOptions { NSWorkspace.shared.notificationCenter.removeObserver(displayOptions) }
+        }
     }
 
     override func orderOut(_ sender: Any?) {
@@ -326,24 +328,23 @@ private final class PermissionGuideContent: GuideHoverView {
         addSubviews([rabbit, instruction, example, closeButton])
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { nil }
 
     func configure(_ text: String, _ symbols: [PermissionGuideControl], _ showsExample: Bool) {
         guard template != text || controls != symbols || review != showsExample else { return }
         template = text
         controls = symbols
-        message = String(format: text, arguments: symbols.map(\.title))
+        let parsed = LocalizedInstruction(text, symbols)
+        message = parsed.message { $0.title }
         review = showsExample
         example.isHidden = !review
         samples.forEach { $0.view.removeFromSuperview() }
         samples.removeAll()
         naturalTextWidth = 0
-        // A Settings label can occur inside another label (e.g. Hebrew OK begins the final button’s title).
-        let marked = String(format: text, arguments: symbols.map { "{\($0.rawValue)}" })
         let attributed = NSMutableAttributedString(string: "")
-        for (i, line) in marked.components(separatedBy: "\n").enumerated() {
+        for (i, line) in parsed.lines.enumerated() {
             if i > 0 { attributed.append(NSAttributedString(string: "\n")) }
-            naturalTextWidth = max(naturalTextWidth, appendInstruction(line, symbols: symbols, to: attributed))
+            naturalTextWidth = max(naturalTextWidth, appendInstruction(line, to: attributed))
         }
         let paragraph = NSMutableParagraphStyle()
         paragraph.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
@@ -359,22 +360,20 @@ private final class PermissionGuideContent: GuideHoverView {
         needsLayout = true
     }
 
-    private func appendInstruction(_ line: String, symbols: [PermissionGuideControl], to output: NSMutableAttributedString) -> CGFloat {
-        let source = line as NSString
+    private func appendInstruction(_ line: [LocalizedInstruction<PermissionGuideControl>.Part],
+                                   to output: NSMutableAttributedString) -> CGFloat {
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.textColor]
-        var offset = 0
         var width: CGFloat = 0
-        func appendText(_ string: String) {
-            let text = NSAttributedString(string: string, attributes: attributes)
-            output.append(text)
-            width += text.size().width
-        }
-        let matches = symbols.compactMap { symbol -> (NSRange, PermissionGuideControl)? in
-            let range = source.range(of: "{\(symbol.rawValue)}")
-            return range.location == NSNotFound ? nil : (range, symbol)
-        }.sorted { $0.0.location < $1.0.location }
-        for (range, symbol) in matches {
-            appendText(source.substring(with: NSRange(location: offset, length: range.location - offset)))
+        for part in line {
+            let symbol: PermissionGuideControl
+            switch part {
+            case .text(let string):
+                let text = NSAttributedString(string: string, attributes: attributes)
+                output.append(text)
+                width += text.size().width
+                continue
+            case .control(let control): symbol = control
+            }
             let view = symbol.sample()
             let size = view.frame.size
             let attachment = NSTextAttachment()
@@ -395,9 +394,7 @@ private final class PermissionGuideContent: GuideHoverView {
             output.append(NSAttributedString(attachment: attachment))
             addSubview(view)
             width += size.width + 4
-            offset = NSMaxRange(range)
         }
-        appendText(source.substring(from: offset))
         return width
     }
 

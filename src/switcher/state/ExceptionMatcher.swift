@@ -1,69 +1,102 @@
 import Foundation
 
 struct FullscreenWindowEvidence: Equatable {
-    let pid: Int32
-    let wid: UInt32
+    let identity: WindowIdentity
     let isFullscreen: Bool
     let isOnCurrentSpace: Bool
 }
 
 enum ShortcutExceptionContextResolver {
-    static func isFullscreen(_ context: CurrentUserContext, appPid: Int32,
-                             activeWindowIsFullscreen: Bool,
-                             windows: [FullscreenWindowEvidence]) -> Bool {
-        if case .window(let identity) = context, identity.process.pid == appPid,
-           let window = windows.first(where: { $0.pid == appPid && $0.wid == identity.wid }) {
-            return window.isFullscreen
+    static func isFullscreen(_ context: CurrentUserContext, process: ProcessGeneration, activeWindowIsFullscreen: Bool,
+                             windows: some Sequence<FullscreenWindowEvidence>) -> Bool {
+        let focused: WindowIdentity?
+        if case .window(let identity) = context, identity.process == process {
+            focused = identity
+        } else {
+            focused = nil
         }
-        return activeWindowIsFullscreen
-            || windows.contains { $0.pid == appPid && $0.isFullscreen && $0.isOnCurrentSpace }
+        var fallback = activeWindowIsFullscreen
+        if focused == nil && fallback { return true }
+        for window in windows where window.identity.process == process {
+            if window.identity == focused { return window.isFullscreen }
+            if window.isFullscreen && window.isOnCurrentSpace {
+                if focused == nil { return true }
+                fallback = true
+            }
+        }
+        return fallback
     }
 }
 
-/// Matches windows/apps against the user's exception rules. Two independent, pure questions:
-///   • `hidesWindow` — should this window be hidden from the switcher? (the exception's `hide` rule)
-///   • `disablesShortcuts` — should AltTab's global shortcuts be turned off while this app is
-///     frontmost? (the exception's `ignore` rule)
-/// Both share a **bundle-id prefix gate**: an exception applies iff its `bundleIdentifier` is non-empty
-/// and the app's bundle id has it as a prefix. Operates on canonical `WindowState` / `ApplicationState`
-/// records — no `Window`/`Application` references, so it tests with plain data.
-enum ExceptionMatcher {
-    /// An exception applies to a window iff its bundle-id prefix matches the window's app and its
-    /// `hide` rule fires. nil bundle-id never matches.
-    ///
-    /// `activeAppOverride` is set when the filter is "Active app" and this window's app is the active
-    /// one (#5810): the user asked to see this app's windows, which is a stronger intent than the
-    /// Exceptions list, so the blanket `.always` / `.whenNoOpenWindow` hide rules are ignored. Title-based
-    /// rules still apply to individual windows.
-    static func hidesWindow(_ s: WindowState, _ app: ApplicationState, exceptions: [ExceptionEntry],
-                            activeAppOverride: Bool = false) -> Bool {
-        guard let id = app.bundleIdentifier else { return false }
-        return exceptions.contains { e in
-            !e.bundleIdentifier.isEmpty && id.hasPrefix(e.bundleIdentifier) && hideMatches(e, s, activeAppOverride: activeAppOverride)
+final class ExceptionMatcher {
+    struct HideRule {
+        private enum Mode {
+            case always, windowless
+            case title([String], matching: Bool)
         }
-    }
+        private let mode: Mode
 
-    static func hideMatches(_ e: ExceptionEntry, _ s: WindowState, activeAppOverride: Bool = false) -> Bool {
-        switch e.hide {
-            case .none: return false
-            case .always: return !activeAppOverride
-            case .whenNoOpenWindow: return !activeAppOverride && s.isWindowlessApp
+        init?(_ entry: ExceptionEntry) {
+            switch entry.hide {
+            case .none: return nil
+            case .always: mode = .always
+            case .whenNoOpenWindow: mode = .windowless
             case .windowTitleContains, .windowTitleDoesNotContain:
-                guard let patterns = e.windowTitleContains else { return false }
-                for pattern in patterns where !pattern.isEmpty && s.title.contains(pattern) {
-                    return e.hide == .windowTitleContains
-                }
-                return e.hide == .windowTitleDoesNotContain && patterns.contains { !$0.isEmpty }
+                guard let terms = entry.windowTitleContains?.filter({ !$0.isEmpty }), !terms.isEmpty else { return nil }
+                mode = .title(terms, matching: entry.hide == .windowTitleContains)
+            }
+        }
+
+        func hides(_ window: WindowState, explicitlyRequested: Bool) -> Bool {
+            switch mode {
+            case .always: !explicitlyRequested
+            case .windowless: !explicitlyRequested && window.isWindowlessApp
+            case .title(let terms, let matching): terms.contains(where: window.title.contains) == matching
+            }
         }
     }
 
-    /// Shortcuts are disabled while an app is frontmost iff a matching exception's `ignore` rule fires:
-    /// `.always`, or `.whenFullscreen` while the active window is fullscreen. nil bundle-id never matches.
-    static func disablesShortcuts(_ app: ApplicationState, isFullscreen: Bool, exceptions: [ExceptionEntry]) -> Bool {
-        guard let id = app.bundleIdentifier else { return false }
-        return exceptions.contains { e in
-            !e.bundleIdentifier.isEmpty && id.hasPrefix(e.bundleIdentifier) &&
-                (e.ignore == .always || (e.ignore == .whenFullscreen && isFullscreen))
+    struct Rules {
+        let entries: [ExceptionEntry]
+        fileprivate let hiding: [(prefix: String, rule: HideRule)]
+
+        init(_ entries: [ExceptionEntry]) {
+            self.entries = entries
+            hiding = entries.compactMap { entry in
+                guard !entry.bundleIdentifier.isEmpty, let rule = HideRule(entry) else { return nil }
+                return (entry.bundleIdentifier, rule)
+            }
         }
+    }
+
+    private let rules: [(prefix: String, rule: HideRule)]
+    private var byBundle = [String: [HideRule]]()
+
+    init(_ snapshot: Rules) { rules = snapshot.hiding }
+
+    func hidesWindow(_ window: WindowState, _ app: ApplicationState, activeAppOverride: Bool = false) -> Bool {
+        guard !rules.isEmpty, let id = app.bundleIdentifier else { return false }
+        // A dictionary costs more than a direct scan for the two default hide rules.
+        if rules.count <= 8 {
+            return rules.contains { id.hasPrefix($0.prefix) && $0.rule.hides(window, explicitlyRequested: activeAppOverride) }
+        }
+        let applicable: [HideRule]
+        if let known = byBundle[id] {
+            applicable = known
+        } else {
+            applicable = rules.compactMap { id.hasPrefix($0.prefix) ? $0.rule : nil }
+            byBundle[id] = applicable
+        }
+        return applicable.contains { $0.hides(window, explicitlyRequested: activeAppOverride) }
+    }
+
+    static func disablesShortcuts(_ app: ApplicationState, isFullscreen: @autoclosure () -> Bool, exceptions: [ExceptionEntry]) -> Bool {
+        guard let id = app.bundleIdentifier else { return false }
+        var checkFullscreen = false
+        for entry in exceptions where entry.ignore != .none && !entry.bundleIdentifier.isEmpty && id.hasPrefix(entry.bundleIdentifier) {
+            if entry.ignore == .always { return true }
+            checkFullscreen = true
+        }
+        return checkFullscreen && isFullscreen()
     }
 }

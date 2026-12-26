@@ -1,8 +1,51 @@
 import Foundation
 
-/// Owns the single timed wake-up for Welcome and the trial deadlines.
-/// The coordinator rechecks eligibility when this scheduler fires.
-class ProTransitionScheduler {
+final class PendingPresentation<Value> {
+    private enum Phase {
+        case waiting(Value)
+        case scheduled(Value, MainQueueAction)
+    }
+
+    private var phase: Phase?
+
+    var value: Value? {
+        get {
+            switch phase {
+            case .waiting(let value), .scheduled(let value, _): return value
+            case nil: return nil
+            }
+        }
+        set {
+            if case .scheduled(_, let item) = phase { item.cancel() }
+            phase = newValue.map(Phase.waiting)
+        }
+    }
+
+    var isScheduled: Bool {
+        if case .scheduled = phase { return true }
+        return false
+    }
+
+    func pause() {
+        guard case .scheduled(let value, let item) = phase else { return }
+        item.cancel()
+        phase = .waiting(value)
+    }
+
+    func schedule(using enqueue: (MainQueueAction) -> Void, deliver: @escaping (Value) -> Void) {
+        pause()
+        guard case .waiting(let value) = phase else { return }
+        let item = MainQueueAction { [weak self] in
+            guard let self, case .scheduled(let current, _) = self.phase else { return }
+            self.phase = nil
+            deliver(current)
+        }
+        phase = .scheduled(value, item)
+        enqueue(item)
+    }
+}
+
+final class ProTransitionScheduler {
     enum Wake { case welcome, trialDeadline }
 
     private struct ScheduledWake: Equatable {
@@ -14,8 +57,7 @@ class ProTransitionScheduler {
     private let licenseManager: LicenseManager
     private let state: ProTransitionState
     private let onFire: (Wake) -> Void
-    private var workItem: DispatchWorkItem?
-    private var scheduled: ScheduledWake?
+    private let wake = PendingPresentation<ScheduledWake>()
     private var attemptedWelcome = false
 
     private static let nextScheduledDateKey = "proTransition.nextScheduledDate"
@@ -28,31 +70,24 @@ class ProTransitionScheduler {
         self.onFire = onFire
     }
 
-    /// Fire now if a missed wake-up was persisted, then schedule the next one.
     func onAppLaunchComplete() {
-        guard licenseManager.state != .trialNotStarted, !state.onboardingInProgress else { cancel(); return }
-        let saved = defaults.double(forKey: Self.nextScheduledDateKey)
-        if saved > 0 && Date(timeIntervalSince1970: saved) <= licenseManager.clock.now {
+        guard !licenseManager.state.isPending, !state.onboardingInProgress else { cancel(); return }
+        if let saved = Lookup<Date>(unixSeconds: defaults.object(forKey: Self.nextScheduledDateKey)).value,
+           saved.timeIntervalSince1970 > 0, saved <= licenseManager.clock.now {
             fire(nextWake()?.reason ?? .trialDeadline)
         }
         scheduleNext()
     }
 
-    /// Cancel any pending work and clear the persisted date — e.g. when the user purchases Pro.
     func cancel() {
         defaults.removeObject(forKey: Self.nextScheduledDateKey)
-        workItem?.cancel()
-        workItem = nil
-        scheduled = nil
+        wake.value = nil
     }
 
-    /// Compute the next fire date and arm a single `DispatchWorkItem`. Reschedules itself after firing.
     func scheduleNext() {
         let next = nextWake()
-        if next == scheduled, workItem != nil { return }
-        workItem?.cancel()
-        workItem = nil
-        scheduled = next
+        if next == wake.value, wake.isScheduled { return }
+        wake.value = next
         guard let next else {
             if defaults.object(forKey: Self.nextScheduledDateKey) != nil {
                 defaults.removeObject(forKey: Self.nextScheduledDateKey)
@@ -61,17 +96,12 @@ class ProTransitionScheduler {
         }
         defaults.set(next.date.timeIntervalSince1970, forKey: Self.nextScheduledDateKey)
         let delay = max(0, next.date.timeIntervalSince(licenseManager.clock.now))
-        let item = DispatchWorkItem { [weak self] in
+        // A wall clock deadline still counts sleep. A monotonic deadline would extend the trial each night.
+        wake.schedule(using: { $0.schedule(wallDeadline: .now() + delay) }) { [weak self] current in
             guard let self else { return }
-            workItem = nil
-            scheduled = nil
-            fire(next.reason)
+            fire(current.reason)
             scheduleNext()
         }
-        workItem = item
-        // Wall time keeps counting while the Mac sleeps; `deadline:` would push the trial's end back by every
-        // night the Mac spent asleep. A wall deadline that passed during sleep fires on wake.
-        DispatchQueue.main.asyncAfter(wallDeadline: .now() + delay, execute: item)
     }
 
     private func fire(_ wake: Wake) {
@@ -91,12 +121,9 @@ class ProTransitionScheduler {
     }
 
     #if DEBUG
-    /// QA time jumps do not move GCD's wall clock. Preserve the saved deadline, but discard
-    /// its old real-time delay before the next explicit QA scheduling request.
+    // A QA clock jump does not advance GCD’s wall clock.
     func invalidateTimerForQa() {
-        workItem?.cancel()
-        workItem = nil
-        scheduled = nil
+        wake.value = nil
     }
 
     func resetForQa() {

@@ -1,16 +1,21 @@
 import Foundation
 
+enum SessionTapLifecycle: String {
+    case uninstalled, disabled, enabled
+}
+
+enum TileDump {
+    static func frame(size: CGSize?, origin: CGPoint?) -> String {
+        guard let size, let origin,
+              let width = Int(exactly: size.width.rounded(.towardZero)), width >= 0,
+              let height = Int(exactly: size.height.rounded(.towardZero)), height >= 0,
+              let x = Int(exactly: origin.x.rounded(.towardZero)),
+              let y = Int(exactly: origin.y.rounded(.towardZero)) else { return "-" }
+        return "\(width)x\(height)@\(x),\(y)"
+    }
+}
+
 #if DEBUG
-/// What every provider, decision and repair in the tracking pipeline reports about itself, as one value.
-///
-/// Two consumers, one schema: `--qa-state` reads `summary` (the current health of each provider), and
-/// `--qa-telemetry` drains `ring` for the timeline that explains a visible outcome. The record is FLAT and
-/// its fields are a closed set — a wid, a pid, a generation, a reason code, a count. There is deliberately
-/// no field a window title, a keystroke or a document name could be written into; `TrackingTelemetryTests`
-/// pins the encoded key set so a later field cannot smuggle one in.
-///
-/// Nothing here decides anything. It is written by the shell after a decision has already been made, so
-/// switching telemetry off can never change what AltTab does.
 struct TrackingTelemetryState: Equatable {
     static let schemaVersion = 1
 
@@ -18,15 +23,17 @@ struct TrackingTelemetryState: Equatable {
     var lastAttention: AttentionTelemetry?
     var sessionTap = SessionTapTelemetry()
     var axByPid = [Int32: AxProviderTelemetry]()
-    var ring = TelemetryRing()
+    private var ring: TelemetryRing
     private var nextSequence: UInt64 = 1
+
+    init(capacity: Int = 512) {
+        ring = TelemetryRing(capacity: capacity)
+    }
 
     mutating func bumpTrackingGeneration() {
         trackingGeneration += 1
     }
 
-    /// One committed attention decision, whoever made it. `source` is the provider that named the window and
-    /// `reason` the code that lets a disagreement be attributed to a specific rule rather than to "focus".
     mutating func recordAttention(pid: Int32, wid: UInt32?, processGeneration: UInt64?, source: TrackingProvider,
                                   reason: String, status: String, at: TimeInterval) {
         lastAttention = AttentionTelemetry(pid: pid, wid: wid, processGeneration: processGeneration,
@@ -41,9 +48,6 @@ struct TrackingTelemetryState: Equatable {
         }
     }
 
-    /// A provider named a window and the rules declined it. Recorded as its own event rather than through
-    /// `recordAttention`, because `lastAttention` must keep reporting the last COMMITTED decision: a reader
-    /// asking "where does the model think the user is" is not helped by the answer it just refused.
     mutating func recordAttentionRefused(pid: Int32, wid: UInt32, source: TrackingProvider, reason: String,
                                          at: TimeInterval) {
         append(kind: .attention, at: at) {
@@ -55,18 +59,17 @@ struct TrackingTelemetryState: Equatable {
         }
     }
 
-    /// A per-process AX observer changed state. An observer generation change is a REBUILD, so its attempt
-    /// count and last error start again: carrying them across would report a fresh observer as already sick.
     mutating func recordAxProvider(pid: Int32, state: AxProviderLifecycle, observerGeneration: UInt64,
                                    attempts: Int, capabilities: [AxNotificationCapability],
                                    lastError: AxObserverError?, at: TimeInterval) {
         let previous = axByPid[pid]
-        let rebuilt = previous != nil && previous!.observerGeneration != observerGeneration
+        if let previous, observerGeneration < previous.observerGeneration { return }
+        let rebuilt = previous.map { $0.observerGeneration != observerGeneration } ?? false
         axByPid[pid] = AxProviderTelemetry(providerState: state.telemetryName,
             observerGeneration: observerGeneration, attempts: rebuilt ? 0 : attempts,
             capabilities: capabilities.map { $0.telemetryName }.sorted(),
             lastError: rebuilt ? nil : lastError?.telemetryName,
-            lastNotificationAt: previous?.lastNotificationAt)
+            lastNotificationAt: rebuilt ? nil : previous?.lastNotificationAt)
         append(kind: .provider, at: at) {
             $0.source = TrackingProvider.accessibility.telemetryName
             $0.pid = pid
@@ -77,35 +80,32 @@ struct TrackingTelemetryState: Equatable {
         }
     }
 
-    mutating func recordAxNotification(pid: Int32, at: TimeInterval) {
-        guard var entry = axByPid[pid] else { return }
+    mutating func recordAxNotification(pid: Int32, observerGeneration: UInt64, at: TimeInterval) {
+        guard var entry = axByPid[pid], entry.observerGeneration == observerGeneration else { return }
         entry.lastNotificationAt = at
         axByPid[pid] = entry
     }
 
-    mutating func recordSessionTapLifecycle(installed: Bool, enabled: Bool, at: TimeInterval) {
-        sessionTap.installed = installed
-        sessionTap.enabled = enabled
+    mutating func recordSessionTapLifecycle(_ lifecycle: SessionTapLifecycle, at: TimeInterval) {
+        sessionTap.update(lifecycle)
         append(kind: .sessionTap, at: at) {
             $0.source = TrackingProvider.annotatedSession.telemetryName
-            $0.status = enabled ? "enabled" : (installed ? "disabled" : "uninstalled")
+            $0.status = lifecycle.rawValue
         }
     }
 
-    /// QA checks the reported length independently of whether the event named a valid target.
-    mutating func recordSessionTapEvent(subtype: Int?, pid: Int32?, wid: UInt32?, decoded: Bool,
-                                        length: Int64? = nil,
-                                        at: TimeInterval) {
-        if decoded { sessionTap.decodedCount += 1 } else { sessionTap.invalidCount += 1 }
+    mutating func recordSessionTapEvent(subtype: Int?, target: SessionTapTarget?,
+                                        length: Int64? = nil, at: TimeInterval) {
+        if target != nil { sessionTap.decodedCount += 1 } else { sessionTap.invalidCount += 1 }
         sessionTap.lastEventAt = at
         sessionTap.lastSubtype = subtype
         append(kind: .sessionTap, at: at) {
             $0.source = TrackingProvider.annotatedSession.telemetryName
-            $0.pid = pid
-            $0.wid = wid
+            $0.pid = target?.pid
+            $0.wid = target?.wid
             $0.recordLength = length
             $0.subtype = subtype
-            $0.status = decoded ? "decoded" : "invalid"
+            $0.status = target != nil ? "decoded" : "invalid"
         }
     }
 
@@ -117,22 +117,18 @@ struct TrackingTelemetryState: Equatable {
         TrackingTelemetrySummary(v: Self.schemaVersion, trackingGeneration: trackingGeneration,
             lastAttention: lastAttention, sessionTap: sessionTap,
             axByPid: Dictionary(uniqueKeysWithValues: axByPid.map { (String($0.key), $0.value) }),
-            recordsBuffered: ring.records.count, recordsDropped: ring.droppedCount)
+            recordsBuffered: ring.count, recordsDropped: ring.droppedCount)
     }
 
-    @discardableResult
     private mutating func append(kind: TelemetryEventKind, at: TimeInterval,
-                                 _ fill: (inout TelemetryRecord) -> Void) -> TelemetryRecord {
+                                 _ fill: (inout TelemetryRecord) -> Void) {
         var record = TelemetryRecord(v: Self.schemaVersion, seq: nextSequence, at: at, kind: kind.rawValue)
         nextSequence += 1
         fill(&record)
         ring.append(record)
-        return record
     }
 }
 
-/// One NDJSON line. Every field beyond `v`/`seq`/`at`/`kind` is optional and omitted when unset, so a record
-/// carries only what its own kind observed.
 struct TelemetryRecord: Codable, Equatable {
     let v: Int
     let seq: UInt64
@@ -155,27 +151,38 @@ enum TelemetryEventKind: String {
     case sessionTap
 }
 
-/// A bounded FIFO of records `--qa-telemetry` drains between tests. Bounded because a burst of WindowServer
-/// events must not grow memory when nobody is draining; `droppedCount` makes a gap in the timeline visible
-/// instead of silent.
-struct TelemetryRing: Equatable {
-    static let defaultCapacity = 512
-
-    private(set) var records = [TelemetryRecord]()
+private struct TelemetryRing: Equatable {
+    private let capacity: Int
+    private var records = [TelemetryRecord]()
+    private var oldest = 0
     private(set) var droppedCount = 0
-    var capacity = TelemetryRing.defaultCapacity
+
+    init(capacity: Int) {
+        precondition(capacity > 0)
+        self.capacity = capacity
+    }
+
+    var count: Int { records.count }
 
     mutating func append(_ record: TelemetryRecord) {
-        records.append(record)
-        guard records.count > capacity else { return }
-        let overflow = records.count - capacity
-        records.removeFirst(overflow)
-        droppedCount += overflow
+        guard count == capacity else { return records.append(record) }
+        records[oldest] = record
+        oldest = (oldest + 1) % capacity
+        droppedCount += 1
     }
 
     mutating func drain() -> [TelemetryRecord] {
-        defer { records.removeAll(keepingCapacity: true) }
-        return records
+        guard oldest != 0 else {
+            defer { records = [] }
+            return records
+        }
+        var result = [TelemetryRecord]()
+        result.reserveCapacity(count)
+        result.append(contentsOf: records[oldest...])
+        result.append(contentsOf: records[..<oldest])
+        records.removeAll(keepingCapacity: true)
+        oldest = 0
+        return result
     }
 }
 
@@ -190,12 +197,17 @@ struct AttentionTelemetry: Codable, Equatable {
 }
 
 struct SessionTapTelemetry: Codable, Equatable {
-    var installed = false
-    var enabled = false
+    private(set) var installed = false
+    private(set) var enabled = false
     var decodedCount = 0
     var invalidCount = 0
     var lastEventAt: TimeInterval?
     var lastSubtype: Int?
+
+    fileprivate mutating func update(_ lifecycle: SessionTapLifecycle) {
+        installed = lifecycle != .uninstalled
+        enabled = lifecycle == .enabled
+    }
 }
 
 struct AxProviderTelemetry: Codable, Equatable {
@@ -212,7 +224,6 @@ struct TrackingTelemetrySummary: Codable, Equatable {
     var trackingGeneration: UInt64
     var lastAttention: AttentionTelemetry?
     var sessionTap: SessionTapTelemetry
-    /// keyed by pid as a string: JSON object keys cannot be integers
     var axByPid: [String: AxProviderTelemetry]
     var recordsBuffered: Int
     var recordsDropped: Int

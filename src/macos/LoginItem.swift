@@ -1,30 +1,19 @@
 import Cocoa
 
-/// Owns the `startAtLogin` preference's side effect: writing / removing the app's launchd plist
-/// under `~/Library/LaunchAgents`. Extracted from `PreferencesEvents` so launchd-plist plumbing
-/// isn't mixed with menubar/Sparkle/trackpad side effects.
-///
-/// docs: https://developer.apple.com/library/archive/technotes/tn2083/_index.html#//apple_ref/doc/uid/DTS10003794-CH1-SECTION23
-/// docs: man launchd.plist
 enum LoginItem {
     private static let launchAgentPlist: NSDictionary = [
         "Label": App.bundleIdentifier,
         "Program": Bundle.main.executablePath ?? "/Applications/\(App.name).app/Contents/MacOS/\(App.name)",
         "RunAtLoad": true,
         "LimitLoadToSessionType": "Aqua",
-        // starting from macOS 13, AssociatedBundleIdentifiers is required, otherwise the UI in
-        // System Settings > General > Login Items, will show "Louis Pontoise" instead of "AltTab.app"
+        // Since macOS 13, this association makes Login Items display the app name instead of the developer’s.
         "AssociatedBundleIdentifiers": App.bundleIdentifier,
-        // "ProcessType: If left unspecified, the system will apply light resource limits to the job,
-        //               throttling its CPU usage and I/O bandwidth"
+        // launchd otherwise throttles CPU and I/O.
         "ProcessType": "Interactive",
-        // "LegacyTimers": If this key is set to true, timers created by the job will opt into less
-        //                 efficient but more precise behavior and not be coalesced with other timers.
+        // Coalescing timers can delay key repeats.
         "LegacyTimers": true,
     ]
 
-    /// Reconcile the launchd plist on disk with `Preferences.startAtLogin`. Writes the plist when
-    /// enabled; removes it when disabled. Also migrates the legacy `LSSharedFileList` login item.
     static func applyCurrentPreference() {
         var preferenceEnabled = Preferences.startAtLogin
         if (LoginItem.self as AvoidDeprecationWarnings.Type).removeLoginItemIfPresent() && !preferenceEnabled {
@@ -59,7 +48,7 @@ enum LoginItem {
     @available(OSX, deprecated: 10.11)
     fileprivate static func removeLoginItemIfPresent() -> Bool {
         var removed = false
-        if let loginItems = LSSharedFileListCreate(nil, kLSSharedFileListSessionLoginItems.takeRetainedValue(), nil)?.takeRetainedValue(),
+        if let key = SystemString.loginItems.value, let loginItems = LSSharedFileListCreate(nil, key, nil)?.takeRetainedValue(),
            let loginItemsSnapshot = LSSharedFileListCopySnapshot(loginItems, nil)?.takeRetainedValue() as? [LSSharedFileListItem] {
             let appUrl = URL(fileURLWithPath: Bundle.main.bundlePath)
             // resolve without mounting: a login item's bookmark can point to an SMB share, and the

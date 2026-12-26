@@ -1,20 +1,67 @@
 import Foundation
 
-/// **A pid plus the generation AltTab assigned it.** macOS reuses pids, so a bare pid cannot say whether a
-/// callback belongs to the process that is running now or to the one that died a second ago. Every rule keyed
-/// on identity keys on this instead.
 struct ProcessGeneration: Hashable, Comparable {
     let pid: Int32
     let generation: UInt64
+
+    private static var serial: UInt64 = 0
+
+    static func issue(for pid: pid_t) -> Self {
+        precondition(pid > 0)
+        serial += 1
+        return Self(pid: pid, generation: serial)
+    }
 
     static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.pid == rhs.pid ? lhs.generation < rhs.generation : lhs.pid < rhs.pid
     }
 }
 
-/// A WindowServer window number bound to the process generation AltTab observed owning it. Window numbers
-/// are session-unique on macOS; qualifying ownership prevents a stale per-process callback from being
-/// attributed to a different process while keeping the WindowServer number as the surface identity.
+protocol IdentifiedProcess {
+    var process: ProcessGeneration { get }
+}
+
+struct ProcessDirectory<App: IdentifiedProcess> {
+    private(set) var ordered = [App]()
+    private var byPid = [pid_t: App]()
+
+    subscript(pid: pid_t) -> App? { byPid[pid] }
+
+    func contains(_ process: ProcessGeneration) -> Bool { byPid[process.pid]?.process == process }
+
+    @discardableResult
+    mutating func insert(_ app: App) -> Bool {
+        guard byPid[app.process.pid] == nil else { return false }
+        byPid[app.process.pid] = app
+        ordered.append(app)
+        return true
+    }
+
+    @discardableResult
+    mutating func remove(_ process: ProcessGeneration) -> Bool {
+        guard contains(process) else { return false }
+        byPid[process.pid] = nil
+        ordered.removeAll { $0.process == process }
+        return true
+    }
+}
+
+enum WindowNumber {
+    static func isValid(_ id: UInt32) -> Bool { id != 0 && id != .max }
+}
+
+struct SessionTapTarget {
+    let pid: pid_t
+    let wid: UInt32
+
+    init?(pid: Int64, wid: Int64) {
+        guard let pid = pid_t(exactly: pid), pid > 0,
+              let wid = UInt32(exactly: wid), WindowNumber.isValid(wid) else { return nil }
+        self.pid = pid
+        self.wid = wid
+    }
+}
+
 struct WindowIdentity: Hashable, Comparable {
     let process: ProcessGeneration
     let wid: UInt32
@@ -24,36 +71,39 @@ struct WindowIdentity: Hashable, Comparable {
     }
 }
 
-/// **Arrival order, allocated when evidence reaches the model.** `AttentionModel` compares these per process
-/// and nowhere else: a lower sequence never overwrites a higher one for the same process, which is what makes
-/// a bounded read that lands after the app already spoke lose to the app.
 struct IngressSequence: RawRepresentable, Hashable, Comparable {
     let rawValue: UInt64
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
-/// A monotonic clock reading, for the AX observer health policy's budgets and cooldowns. Monotonic because a
-/// wall-clock jump must not make a retry look overdue or a cooldown look expired.
 struct MonotonicTimestamp: RawRepresentable, Hashable, Comparable {
     let rawValue: UInt64
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
-/// Issue-order fence for asynchronous snapshots. Only the newest issued query may replace aggregate state;
-/// a response does not become newer merely by reaching the apply queue last.
-struct QueryIssueOrder: Equatable {
-    private(set) var latest: UInt64 = 0
+struct SpaceQueryOrder {
+    final class Request {}
+    private var pending: Request?
+    private var changed = Set<UInt32>()
 
-    mutating func issue() -> UInt64 {
-        latest &+= 1
-        return latest
+    mutating func begin() -> Request {
+        let request = Request()
+        pending = request
+        changed.removeAll(keepingCapacity: true)
+        return request
     }
 
-    func accepts(_ sequence: UInt64) -> Bool { sequence == latest }
+    mutating func invalidate(_ wid: UInt32) {
+        if pending != nil { changed.insert(wid) }
+    }
+
+    mutating func finish(_ request: Request) -> Set<UInt32>? {
+        guard pending === request else { return nil }
+        pending = nil
+        return changed
+    }
 }
 
-/// Who told us something. Telemetry only: a disagreement has to be attributable to a channel rather than to
-/// "focus" in general.
 enum TrackingProvider: Hashable {
     case windowServer
     case workspace
@@ -61,12 +111,46 @@ enum TrackingProvider: Hashable {
     case annotatedSession
 }
 
-/// What entitles a call to move the window order. See `WindowEventReducer.applyFocusAndBump` and
-/// `AttentionOrderSpecs.md`.
 enum AttentionWriteSource: Equatable {
-    /// the attention reducer committed a decision — the only source that may claim the user moved
     case attentionReducer
-    /// the order had to change for a reason that is not about the user: the front window closed and
-    /// something must take its place, or a tab group's representative changed
     case structuralRepair
+}
+
+struct SpaceTopology: Equatable {
+    struct Display: Equatable {
+        let identifier: String
+        let spaces: [UInt64]
+        let current: UInt64
+    }
+
+    let displays: [Display]
+    let all: [UInt64]
+    let index: [UInt64: Int]
+
+    init?(displays raw: [[String: Any]], main: String?) {
+        guard !raw.isEmpty else { return nil }
+        var displays = [Display]()
+        var all = [UInt64]()
+        var index = [UInt64: Int]()
+        for row in raw {
+            guard let identifier = row["Display Identifier"] as? String, !identifier.isEmpty,
+                  let items = row["Spaces"] as? [[String: Any]], !items.isEmpty,
+                  let current = (row["Current Space"] as? [String: Any])?["id64"] as? UInt64,
+                  current != 0, current != .max else { return nil }
+            let display = identifier == "Main" ? (main ?? identifier) : identifier
+            var spaces = [UInt64]()
+            for item in items {
+                guard let id = item["id64"] as? UInt64, id != 0, id != .max else { return nil }
+                if !spaces.contains(id) { spaces.append(id) }
+                if index[id] == nil {
+                    all.append(id)
+                    index[id] = all.count
+                }
+            }
+            displays.append(Display(identifier: display, spaces: spaces, current: current))
+        }
+        self.displays = displays
+        self.all = all
+        self.index = index
+    }
 }

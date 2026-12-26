@@ -4,16 +4,14 @@ class SheetWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 
     class WindowContentView: NSStackView {
-        var separator: NSView!
+        let separator: NSView
 
         init(_ separator: NSView) {
-            super.init(frame: .zero)
             self.separator = separator
+            super.init(frame: .zero)
         }
 
-        required init?(coder: NSCoder) {
-            fatalError("Class only supports programmatic initialization")
-        }
+        required init?(coder: NSCoder) { nil }
 
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
@@ -22,16 +20,16 @@ class SheetWindow: NSWindow {
     }
 
     static let width = CGFloat(500)
-    let separator = NSView()
-    var doneButton: NSButton!
+    private(set) lazy var search = SettingsWindow.sheetSearchContent(in: contentView)
 
     convenience init() {
         self.init(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        makeDoneButton()
         setupView()
     }
 
-    func setupView() {
+    private func setupView() {
+        let separator = NSView()
+        let doneButton = makeDoneButton()
         let contentView = makeContentView()
         let view = WindowContentView(separator)
         view.orientation = .vertical
@@ -58,24 +56,22 @@ class SheetWindow: NSWindow {
         return NSView()
     }
 
-    private func makeDoneButton() {
-        doneButton = NSButton(title: NSLocalizedString("Done", comment: ""), target: self, action: #selector(cancel))
+    private func makeDoneButton() -> NSButton {
+        let doneButton = NSButton(title: NSLocalizedString("Done", comment: ""), target: self, action: #selector(cancel))
         doneButton.keyEquivalent = "\r"
         doneButton.translatesAutoresizingMaskIntoConstraints = false
         doneButton.widthAnchor.constraint(equalToConstant: 70).isActive = true
         doneButton.bezelColor = NSColor.controlAccentColor
+        return doneButton
     }
 
-    // allow to close with the escape key
     // periphery:ignore:parameters sender - responder-chain signature (Esc closes the sheet)
     @objc func cancel(_ sender: Any?) {
-        sheetParent!.endSheet(self)
+        sheetParent?.endSheet(self)
     }
 }
 
 extension NSAlert {
-    /// Attaches the alert to `window`, or to the sheet already on it, when it is on screen; otherwise
-    /// the alert is app-modal.
     func present(attachedTo window: NSWindow?, _ completion: @escaping (NSApplication.ModalResponse) -> Void) {
         guard let parent = Self.sheetParent(window) else { return completion(runModal()) }
         #if DEBUG
@@ -84,8 +80,7 @@ extension NSAlert {
         beginSheetModal(for: parent, completionHandler: completion)
     }
 
-    /// The same, for callers that need the answer before returning: the sheet runs its own modal loop.
-    /// An aborted loop (`NSApp.abortModal`) answers `.abort`, which no caller treats as a button.
+    // abortModal() can end the loop without selecting a button.
     func runAttached(to window: NSWindow?) -> NSApplication.ModalResponse {
         guard let parent = Self.sheetParent(window) else { return runModal() }
         #if DEBUG

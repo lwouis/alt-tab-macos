@@ -5,7 +5,8 @@ class HyperlinkLabel: NSTextField {
 
     convenience init(_ string: String, _ urlString: String) {
         self.init(labelWithString: string)
-        url = URL(string: urlString)!
+        guard let target = URL(string: urlString) else { return }
+        url = target
         applyLinkStyle(string)
     }
 
@@ -18,6 +19,7 @@ class HyperlinkLabel: NSTextField {
     }
 
     override func resetCursorRects() {
+        guard url != nil else { return }
         addCursorRect(bounds, cursor: .pointingHand)
     }
 

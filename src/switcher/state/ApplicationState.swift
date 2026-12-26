@@ -1,25 +1,51 @@
 import Foundation
 
-/// The canonical, test-constructible data record of an `Application`. Plain value type, no OS handles
-/// — held as a stored `var state: ApplicationState` on the live `Application` class (mutated in place
-/// when KVO / AX notifications fire), and constructed directly in tests. The switcher's logic kernels
-/// take `ApplicationState` instead of `Application`, so they're hostless / AppKit-free.
 struct ApplicationState: Equatable {
-    var pid: pid_t
-    var bundleIdentifier: String?
-    var localizedName: String?
+    let pid: pid_t
+    let bundleIdentifier: String?
+    let localizedName: String?
     var isHidden: Bool
 }
 
 enum ApplicationPidResolver {
-    /// A WindowServer or tracked-model pid names the process independently of LaunchServices, whose
-    /// `NSRunningApplication.processIdentifier` can report `-1`: temporarily during lifecycle notifications, and
-    /// for the whole life of an app whose launcher re-execs into another binary. Measured on Xcode 27's Device
-    /// Hub (`DevicesTrampoline` re-execs `DeviceHub` in place): `runningApplications`, `frontmostApplication`
-    /// and `NSRunningApplication(processIdentifier:)` with the real pid all report `-1`.
+    // LaunchServices can report -1 even for a running app. Xcode 27 Device Hub re-execs in place and has a usable PID only through WindowServer.
     static func resolve(discoveredPid: pid_t?, reportedPid: pid_t) -> pid_t? {
         if let discoveredPid, discoveredPid > 0 { return discoveredPid }
         return reportedPid > 0 ? reportedPid : nil
+    }
+}
+
+extension ProcessDirectory {
+    func pid(reported: pid_t, matching matches: (App) -> Bool) -> pid_t? {
+        let candidate = self[reported]
+        if let candidate, matches(candidate) { return reported }
+        let known = ordered.first(where: matches)
+        guard candidate == nil || known != nil else { return nil }
+        return ApplicationPidResolver.resolve(discoveredPid: known?.process.pid, reportedPid: reported)
+    }
+}
+
+struct ApplicationIconCache<Image> {
+    final class Request {
+        let width: CGFloat
+        fileprivate init(_ width: CGFloat) { self.width = width }
+    }
+
+    private var pending: Request?
+    private(set) var rendered: (image: Image, sourcePixels: Int)?
+
+    mutating func begin(width: CGFloat, refresh: Bool) -> Request? {
+        guard width >= 1, width.isFinite, width <= CGFloat(Int32.max), refresh || rendered == nil,
+              pending?.width != width else { return nil }
+        let request = Request(width)
+        pending = request
+        return request
+    }
+
+    mutating func finish(_ request: Request, _ result: (image: Image, sourcePixels: Int)?) {
+        guard pending === request else { return }
+        pending = nil
+        if let result { rendered = result }
     }
 }
 
@@ -28,62 +54,115 @@ enum ApplicationAdmissionEvidence: Equatable {
     case attention
 }
 
-enum ApplicationAdmissionResolver {
-    /// The process that draws the desktop chrome on macOS 13+: the wallpaper, the Stage Manager strip and
-    /// the Mission Control overlays. It owns no window a user can switch to, so nothing about it is worth
-    /// an accessibility observer or an acquisition scan, and a click on its surfaces (the desktop) names no
-    /// window. It answers accessibility with nothing, so without this rule every inventory pass spent three
-    /// 250ms brute-force scans on its wallpaper surface alone, whose size passes the physical gate and whose
-    /// level does not reject it (`WindowAdmissionResolver.shouldAcquireSemantics`).
+enum ApplicationKind {
+    case application, interactiveService, backgroundService, windowManager, exited, unclassified
+
+    // Wallpaper and Stage Manager surfaces pass the physical window filter. Asking WindowManager for their AX elements costs three 250 ms scans.
     static let windowManagerBundleId = "com.apple.WindowManager"
 
-    static func accepts(isXpc: Bool, isZombie: Bool, isKnownUserFacingException: Bool,
-                        isWindowManager: Bool = false, evidence: ApplicationAdmissionEvidence) -> Bool {
-        guard !isZombie, !isWindowManager else { return false }
-        return !isXpc || isKnownUserFacingException || evidence == .attention
+    func accepts(_ evidence: ApplicationAdmissionEvidence) -> Bool {
+        switch self {
+        case .application, .interactiveService, .unclassified: true
+        case .backgroundService: evidence == .attention
+        case .windowManager, .exited: false
+        }
     }
 }
 
-/// What a `.discovery` refusal remembered about the process it refused, so the verdict can be reused
-/// instead of re-bought. The bundle id is the whole payload: it is the guard against pid reuse.
-struct RefusedApplication: Equatable {
-    let bundleId: String?
-}
+struct ApplicationInspections<Owner: Hashable> {
+    final class Request {
+        let pid: pid_t
+        let owner: Owner
+        let bundleId: String?
 
-/// May `Applications.findOrCreate` answer from a remembered refusal instead of asking the OS again?
-///
-/// **The fast path in `findOrCreate` is the app list, which only ever holds ACCEPTED apps.** A refused pid
-/// is never added to it, so every inventory sweep re-bought the same verdict: `GetProcessForPID`,
-/// `GetProcessInformation` and a `sysctl` zombie probe, per refused pid, forever. Measured over one live pass:
-/// 8,978 classifications, of which a single `ThemeWidgetControlViewService` accounted for 1,072 and a single
-/// `CursorUIViewService` for 708, every one of them reaching the same answer.
-///
-/// Two rules, and both are load-bearing:
-///   - **Only a `.discovery` refusal is reusable.** `ApplicationAdmissionResolver` admits an XPC process the
-///     user has actually gone to, so the same process is refused under `.discovery` and accepted under
-///     `.attention`. An attention lookup that inherited the discovery refusal would drop the window the user
-///     just clicked.
-///   - **The bundle id must still match.** macOS reuses pids, and a refusal that outlived its process would
-///     make a real app permanently invisible — the worst shape of bug this could have, since nothing about
-///     it points at a cache. A different process wearing the same number has a different bundle id, misses,
-///     and is asked properly. One reused by a process with the SAME bundle id inherits a verdict that is
-///     correct for it anyway.
-enum ApplicationVerdictCache {
-    static func refusalStillAnswers(_ recorded: RefusedApplication?, bundleId: String?,
-                                    evidence: ApplicationAdmissionEvidence) -> Bool {
-        guard evidence == .discovery, let recorded else { return false }
-        return recorded.bundleId == bundleId
+        fileprivate init(_ owner: Owner, _ pid: pid_t, _ bundleId: String?) {
+            self.pid = pid
+            self.owner = owner
+            self.bundleId = bundleId
+        }
+    }
+
+    private struct Entry {
+        let request: Request
+        var refusal: ApplicationKind?
+    }
+
+    private var entries = [pid_t: Entry]()
+
+    func recorded(_ owner: Owner, pid: pid_t, bundleId: String?) -> ApplicationKind? {
+        guard let entry = entries[pid], entry.request.owner == owner, entry.request.bundleId == bundleId else { return nil }
+        return entry.refusal
+    }
+
+    mutating func begin(_ owner: Owner, pid: pid_t, bundleId: String?) -> Request {
+        let request = Request(owner, pid, bundleId)
+        entries[pid] = Entry(request: request)
+        return request
+    }
+
+    mutating func finish(_ request: Request, _ kind: ApplicationKind, evidence: ApplicationAdmissionEvidence) -> Bool {
+        guard let entry = entries[request.pid], entry.request === request, entry.refusal == nil else { return false }
+        let accepted = kind.accepts(evidence)
+        if !accepted && kind != .exited {
+            entries[request.pid]?.refusal = kind
+        } else {
+            entries[request.pid] = nil
+        }
+        return accepted
+    }
+
+    mutating func forget(_ owners: Set<Owner>) {
+        guard !owners.isEmpty else { return }
+        for (pid, entry) in entries where owners.contains(entry.request.owner) { entries[pid] = nil }
     }
 }
 
-/// Only `.regular` apps get a placeholder row. An accessory app with no window is a menubar agent, and
-/// having been frontmost doesn't make it one the user can switch back to: Raycast's palette and
-/// CoreServicesUIAgent's Gatekeeper alert both activate their process, then leave a process whose only
-/// surfaces are auxiliary. Pinned by `testAccessoryApplicationNeverGetsPlaceholder`.
-enum WindowlessApplicationResolver {
-    static func shouldCreate(isRegular: Bool, isTerminated: Bool, hasExistingPlaceholder: Bool,
-                             hasNonPhantomWindow: Bool) -> Bool {
-        guard !isTerminated, !hasExistingPlaceholder, !hasNonPhantomWindow else { return false }
-        return isRegular
+struct ApplicationWindows<Window: AnyObject> {
+    enum PlaceholderChange { case insert, remove, none }
+
+    private struct Placeholder {
+        weak var tile: Window?
+        weak var displacedFocus: Window?
+    }
+
+    private(set) var ids = Set<UInt32>()
+    private var fallback: Placeholder?
+    var placeholder: Window? { fallback?.tile }
+
+    mutating func insert(id: UInt32) {
+        let inserted = ids.insert(id).inserted
+        precondition(inserted)
+    }
+
+    mutating func insert(placeholder window: Window, displacing focus: Window?) {
+        precondition(placeholder == nil)
+        fallback = Placeholder(tile: window, displacedFocus: focus)
+    }
+
+    func returningFocus(for identity: WindowIdentity, owner: ProcessGeneration, frontmost: pid_t?,
+                        in windows: [UInt32: Window]) -> Window? {
+        guard placeholder != nil, let previous = fallback?.displacedFocus, ids.count == 1,
+              frontmost == owner.pid, identity.process == owner,
+              ids.contains(identity.wid), windows[identity.wid] === previous else { return nil }
+        return previous
+    }
+
+    mutating func remove(id: UInt32) {
+        ids.remove(id)
+    }
+
+    mutating func remove(placeholder window: Window) {
+        if placeholder === window { fallback = nil }
+    }
+
+    func hasWindow(otherThan id: UInt32) -> Bool {
+        ids.count > 1 || (ids.count == 1 && !ids.contains(id))
+    }
+
+    func placeholderChange(isRegular: Bool, isTerminated: Bool, isPhantom: (UInt32) -> Bool) -> PlaceholderChange {
+        if isRegular, !isTerminated, ids.allSatisfy(isPhantom) {
+            return placeholder == nil ? .insert : .none
+        }
+        return placeholder == nil ? .none : .remove
     }
 }

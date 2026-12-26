@@ -1,80 +1,81 @@
 import Cocoa
 
-/// What we have learned about whether an app uses OS tabs at all.
 enum AppTabCapability: Equatable {
-    /// no window of this app has been read yet
-    case unknown
-    /// an `AXTabGroup` was found on one of its windows at least once
-    case seenTabGroup
-    /// every read so far found no `AXTabGroup`
-    case neverSeenTabGroup
+    case unknown, seenTabGroup, neverSeenTabGroup
+
+    mutating func record(_ observation: TabGroupObservation) -> Bool {
+        switch observation {
+        case .unknown: return false
+        case .standalone:
+            if self == .unknown { self = .neverSeenTabGroup }
+        case .group: self = .seenTabGroup
+        }
+        return true
+    }
 }
 
-/// One tracked window, as the policy sees it.
-struct TabReadCandidate: Equatable {
+struct TabRead: Equatable {
+    let generation: UInt64
+    let windowSetVersion: UInt64
+}
+
+struct TabReadCandidate {
     let wid: CGWindowID
-    let capability: AppTabCapability
-    /// the owning app gained or lost a window since this window's tabs were last read
-    let appWindowsChangedSinceLastRead: Bool
-    /// nil = tabs have never been read for this window. Lower = read longer ago; the backstop's ordering.
-    let lastReadGeneration: UInt64?
+    fileprivate let priority: Priority
+
+    fileprivate enum Priority {
+        case mandatory
+        case periodic(generation: UInt64, hasTabs: Bool)
+    }
+
+    init(wid: CGWindowID, capability: AppTabCapability, version: UInt64, last: TabRead?) {
+        self.wid = wid
+        if let last, last.windowSetVersion == version, capability != .unknown {
+            priority = .periodic(generation: last.generation, hasTabs: capability == .seenTabGroup)
+        } else {
+            priority = .mandatory
+        }
+    }
 }
 
-/// **Which windows pay for a tab read on a given switcher show.**
-///
-/// The tab read is the most expensive thing AltTab asks of other processes. `tabGroupObservation` hunts for
-/// an `AXTabGroup` among bounded pages of a window's DIRECT children, and there is no OS batch across
-/// elements, so it costs one Mach round trip per child — and a window with no tabs pays for every one of them
-/// before concluding there is no tab bar. An ordinary AppKit window has several children (the close/minimize/zoom
-/// buttons, a toolbar, a split group), so reading every tracked window on every show ran to several hundred
-/// round trips per summon on an ordinary desktop, into as many processes, each capable of stalling a bounded
-/// worker for the full 1s messaging timeout.
-///
-/// **The per-show read was never the mechanism, only the backstop.** Everything that actually changes a tab
-/// group announces itself: opening or closing a tab creates or destroys a window (WindowServer 811/804), a
-/// tab switch arrives as `AXMainWindowChanged` naming the wid, a rename arrives as `AXTitleChanged`, and a
-/// tab dragged out is the reducer's own drag-out check. So the read is owed when something structural
-/// happened, when we know nothing yet, or as a slow rolling sweep that re-checks everything eventually —
-/// never for every window every time.
-///
-/// Deliberately NOT a rule: "this app has tabs, so read it every show". Finder and Terminal are exactly the
-/// apps whose windows are most numerous and whose children are most plentiful, and they are the ones the
-/// event signals cover best. Capability only orders the backstop, so a missed notification is noticed sooner
-/// where tabs actually exist.
+// AX charges one round trip per inspected child, including every child of a window with no tabs.
 enum TabReadPolicy {
-    /// How many otherwise-skipped windows are re-read per pass, oldest first. Small on purpose: it exists so
-    /// a notification that never arrived is corrected within a few summons, not so the sweep stays cheap by
-    /// accident. At 5, a 40-window desktop is fully re-checked inside ~8 shows while costing ~1/8 of what
-    /// reading all of them did.
     static let backstopReadsPerPass = 5
 
-    static func windowsToRead(_ candidates: [TabReadCandidate]) -> Set<CGWindowID> {
+    private struct Periodic: Comparable {
+        let wid: CGWindowID
+        let generation: UInt64
+        let hasTabs: Bool
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            if lhs.generation != rhs.generation { return lhs.generation < rhs.generation }
+            if lhs.hasTabs != rhs.hasTabs { return lhs.hasTabs }
+            return lhs.wid < rhs.wid
+        }
+    }
+
+    static func windowsToRead(_ candidates: some Sequence<TabReadCandidate>) -> Set<CGWindowID> {
         var read = Set<CGWindowID>()
-        var backstopEligible = [TabReadCandidate]()
+        var oldest = [Periodic]()
+        oldest.reserveCapacity(backstopReadsPerPass)
         for candidate in candidates {
-            if candidate.lastReadGeneration == nil || candidate.capability == .unknown
-                   || candidate.appWindowsChangedSinceLastRead {
-                read.insert(candidate.wid)
-            } else {
-                backstopEligible.append(candidate)
+            switch candidate.priority {
+            case .mandatory: read.insert(candidate.wid)
+            case let .periodic(generation, hasTabs):
+                let entry = Periodic(wid: candidate.wid, generation: generation, hasTabs: hasTabs)
+                if oldest.count == backstopReadsPerPass {
+                    guard entry < oldest[backstopReadsPerPass - 1] else { continue }
+                    oldest.removeLast()
+                }
+                let index = oldest.firstIndex { entry < $0 } ?? oldest.endIndex
+                oldest.insert(entry, at: index)
             }
         }
-        // oldest read first; among equally stale windows, the ones whose app actually has tabs go first
-        let ordered = backstopEligible.sorted {
-            let a = $0.lastReadGeneration ?? 0, b = $1.lastReadGeneration ?? 0
-            if a != b { return a < b }
-            if ($0.capability == .seenTabGroup) != ($1.capability == .seenTabGroup) {
-                return $0.capability == .seenTabGroup
-            }
-            return $0.wid < $1.wid
-        }
-        for candidate in ordered.prefix(backstopReadsPerPass) { read.insert(candidate.wid) }
+        for entry in oldest { read.insert(entry.wid) }
         return read
     }
 }
 
-/// Page size bounds each allocation, not the number of children a window may expose. All pages share
-/// the caller's time budget; partial reads are unknown and cannot prove a window has no tab group.
 enum AxChildrenTraversal {
     enum Result: Equatable {
         case complete

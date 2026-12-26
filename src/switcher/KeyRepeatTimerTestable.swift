@@ -1,54 +1,40 @@
 import Foundation
 
-/// Pure decision for the artificial key-repeat: given wall-clock timestamps, should this repeat tick actually
-/// advance the selection? Extracted from `KeyRepeatTimer` so the timing rule is unit-tested in isolation
-/// (no timer, no DispatchSource, no AppKit). See `KeyRepeatTimerSpecs.md`.
-enum KeyRepeatTimerTestable {
-    /// If NEITHER anchor is known, fall back to arm-relative timing after this extra budget so hold-to-cycle
-    /// can't get permanently wedged. A genuine safety net now — it used to be the normal path, see below.
+struct KeyRepeatTiming {
+    let delay: TimeInterval
+    let interval: TimeInterval
+
+    init(initial: String?, repeatRate: String?) {
+        // macOS stores sixtieths of a second even on 120 Hz displays. Zero disables the delay.
+        func seconds(_ text: String?, fallback: Double) -> TimeInterval {
+            guard let text, let ticks = Double(text), ticks >= 0,
+                  ticks / 60 < Double(Int.max) / 1e9 else { return fallback / 60 }
+            return ticks / 60
+        }
+        delay = seconds(initial, fallback: 25)
+        interval = seconds(repeatRate, fallback: 6)
+    }
+}
+
+enum KeyRepeatPolicy {
     static let missedVisibleSignalBudget: TimeInterval = 1
 
-    /// Floor for `lateBudget`, so `defaults write -g KeyRepeat 0` (a legal value the OS reads as "no delay
-    /// between repeats") cannot turn the late-tick rule into "refuse every tick".
     static let minimumLateBudget: TimeInterval = 0.02
 
-    /// A physical key sample expires after one repeat interval on the main queue.
     static func lateBudget(_ repeatRate: TimeInterval) -> TimeInterval {
         max(repeatRate, minimumLateBudget)
     }
 
-    /// Stop when the shortcut is known released, by its own event or by reading the key itself.
-    ///
-    /// **The key's physical state is read because Carbon's hotkey-released event can go missing** (#6075).
-    /// While the hold modifier stays down, that event is the only thing that sets a key shortcut's state to
-    /// `.up`, so without it the timer kept cycling after a single tap, pinned the selection on the last tile
-    /// (cycling refuses to wrap while the timer runs), and every later tap was refused the same way. The read
-    /// stays true for a held key while Secure Input is on (checked with a synthetic F19 press).
+    // Carbon can lose key-up. The physical key still reads as held under Secure Input (#6075).
     static func shouldStop(shortcutIsUp: Bool, keyIsPhysicallyDown: Bool?, holdModifierIsReleased: Bool) -> Bool {
         shortcutIsUp || keyIsPhysicallyDown == false || holdModifierIsReleased
     }
 
-    /// A slow show (WindowServer busy after a fullscreen/Space transition) can present the panel ~500ms after
-    /// the timer was armed. The initial-delay grace must be measured from when the user could actually SEE the
-    /// switcher, else repeats queued during the invisible gap fire the instant it appears and jump the
-    /// selection several tiles.
-    ///
-    /// **Two anchors, because the accurate one can be absent.** `panelBecameVisibleAt` is the true "pixels on
-    /// screen" moment (our own panel's WindowServer `orderedIn`) and wins whenever it is known — but it is not
-    /// known today at all: order-in delivery needs the per-window opt-in (`WindowServerEvents.wsWindows`) and
-    /// the panel is not in it, so that notification never arrives. Every tick therefore took the fallback and
-    /// the first cycle landed a full second late — measured live at 1377ms against a system `InitialKeyRepeat`
-    /// of 417ms, on EVERY hold, not merely a slow show. `panelShownAt` is the anchor that cannot go missing
-    /// (`TilesPanel.show()` sets it as it orders the panel front). It is slightly EARLY, since the WindowServer
-    /// paints after the order-front call returns, which is exactly why the visible signal stays above it rather
-    /// than replacing it.
-    ///
-    /// `sampledAt` follows the physical key read on the timer queue. A slow read can yield a fresh answer.
-    /// A sample that then waits too long behind main-thread work cannot stand for a key still held (#5977).
     static func shouldApplyArtificialRepeat(now: TimeInterval, sampledAt: TimeInterval, armedAt: TimeInterval,
                                             panelBecameVisibleAt: TimeInterval?, panelShownAt: TimeInterval?,
                                             initialDelay: TimeInterval, repeatRate: TimeInterval) -> Bool {
         if now - sampledAt >= lateBudget(repeatRate) { return false }
+        // WindowServer only sends ordered-in for subscribed windows. The switcher panel is outside that set.
         if let anchor = panelBecameVisibleAt ?? panelShownAt {
             return now - anchor >= initialDelay
         }

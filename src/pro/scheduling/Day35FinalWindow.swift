@@ -3,7 +3,6 @@ import Cocoa
 class Day35FinalWindow: ProPromptWindow {
     static var shared: Day35FinalWindow?
 
-    /// Opens on the feature of the recent attempt that made the user eligible.
     static func show() {
         guard shared?.isVisible != true else { return }
         showWithTrialEvidence { evidence in

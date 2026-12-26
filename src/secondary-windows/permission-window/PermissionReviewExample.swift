@@ -1,5 +1,6 @@
 import Cocoa
 
+// Before consent, Settings hides the Allow button's enabled state. Keep both steps together.
 final class PermissionReviewExample: NSView {
     static let height: CGFloat = 139
     private let checks = (0..<3).map { _ in PermissionIllustratedButton() }
@@ -34,7 +35,7 @@ final class PermissionReviewExample: NSView {
         updateButtons()
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { nil }
 
     private func configure(_ button: NSButton, title: String) {
         button.controlSize = .mini
@@ -139,11 +140,9 @@ final class PermissionReviewExample: NSView {
 
     private func schedule(_ delay: TimeInterval, _ action: @escaping (PermissionReviewExample) -> Void) {
         next?.invalidate()
-        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+        next = Timer.onMain(after: delay) { [weak self] in
             guard let self, self.automatic else { return }
             action(self)
         }
-        RunLoop.main.add(timer, forMode: .common)
-        next = timer
     }
 }

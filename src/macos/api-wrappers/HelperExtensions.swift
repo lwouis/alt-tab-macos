@@ -2,7 +2,7 @@ import Cocoa
 import Darwin
 import Carbon.HIToolbox.Events
 
-class NoAnimationDelegate: NSObject, CALayerDelegate {
+final class NoAnimationDelegate: NSObject, CALayerDelegate {
     static let shared = NoAnimationDelegate()
     func action(for layer: CALayer, forKey event: String) -> (any CAAction)? { NSNull() }
 }
@@ -26,24 +26,18 @@ extension NSAppearance {
         return appearance == .darkAqua || appearance == .vibrantDark ? .dark : .light
     }
 
-    /// Whether *this* appearance is a dark one (unlike `getThemeName()`, which always reads
-    /// `NSApp.effectiveAppearance`). Used by the dynamic-color provider so AppKit can resolve a
-    /// color for whatever appearance a view is drawing in.
+    // The appearance being drawn can differ from NSApp.effectiveAppearance.
     var isDarkMode: Bool {
         bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     }
 }
 
 extension NSColor {
-    /// Dynamically adapts to changes in System Settings; no need to listen to notifications.
     class var systemAccentColor: NSColor {
         NSColor.controlAccentColor
     }
 
-    /// A color that resolves itself per-appearance, so AppKit re-renders it automatically on a
-    /// Dark/Light switch with no event observing and no manual repaint (as long as it's drawn by a
-    /// view that re-resolves `NSColor`s, e.g. `NSBox`, rather than baked into `layer.backgroundColor`
-    /// via `.cgColor`).
+    // Views resolve dynamic NSColors on appearance changes. A layer storing a CGColor needs a redraw.
     private static func dynamicAppearanceColor(light: NSColor, dark: NSColor) -> NSColor {
         NSColor(name: nil) { $0.isDarkMode ? dark : light }
     }
@@ -78,39 +72,8 @@ extension CALayer {
 }
 
 extension NSView {
-    // constrain size to fittingSize
-    func fit() {
-        addOrUpdateConstraint(widthAnchor, fittingSize.width)
-        addOrUpdateConstraint(heightAnchor, fittingSize.height)
-    }
-
-    // constrain size to provided width and height
-    func fit(_ width: CGFloat, _ height: CGFloat) {
-        addOrUpdateConstraint(widthAnchor, width)
-        addOrUpdateConstraint(heightAnchor, height)
-    }
-
-    func addOrUpdateConstraint(_ anchor: NSLayoutDimension, _ constant: CGFloat) {
-        if let constraint = (constraints.first { $0.firstAnchor == anchor && $0.secondAnchor == nil }) {
-            constraint.constant = constant
-        } else {
-            anchor.constraint(equalToConstant: constant).isActive = true
-        }
-    }
-
     func addSubviews(_ views: [NSView]) {
         subviews = subviews + views
-    }
-
-    /// Observe key / resign-key on this view's CURRENT window. Call from `viewDidMoveToWindow` and store
-    /// the returned tokens: that override fires again on every window change, so the previous window's
-    /// observers have to be dropped first (hence `replacing:`) or they outlive the window they watch.
-    func observeWindowKeyChanges(replacing previous: [NSObjectProtocol], _ onChange: @escaping () -> Void) -> [NSObjectProtocol] {
-        previous.forEach { NotificationCenter.default.removeObserver($0) }
-        guard let window else { return [] }
-        return [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification].map { name in
-            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { _ in onChange() }
-        }
     }
 
     func setSubviewAbove(_ view: NSView) {
@@ -124,30 +87,26 @@ extension Collection {
     }
 }
 
-// only assign if different; useful for performance
-func assignIfDifferent<T: Equatable>(_ a: UnsafeMutablePointer<T>, _ b: T) {
-    if a.pointee != b {
-        a.pointee = b
+extension NSView {
+    func moveIfNeeded(x: CGFloat, y: CGFloat) {
+        let origin = NSPoint(x: x, y: y)
+        if frame.origin != origin { setFrameOrigin(origin) }
+    }
+
+    func setHiddenIfNeeded(_ hidden: Bool) {
+        if isHidden != hidden { isHidden = hidden }
     }
 }
 
-extension DispatchQoS {
-    func toQualityOfService() -> QualityOfService {
-        switch self {
-            case .userInteractive: return .userInteractive
-            case .userInitiated: return .userInitiated
-            case .utility: return .utility
-            case .background: return .background
-            default: return .default
-        }
+extension CALayer {
+    func moveIfNeeded(x: CGFloat, y: CGFloat) {
+        let origin = CGPoint(x: x, y: y)
+        if frame.origin != origin { frame.origin = origin }
     }
 }
 
 extension NSView {
-    /// Wrap this view in a container that adds top padding above it. Used as a window's
-    /// `contentView` when the window has `.fullSizeContentView` — the content view extends
-    /// behind the traffic-light buttons, so the actual content needs a top inset to avoid
-    /// overlapping them.
+    // A full-size content view extends under the traffic-light buttons.
     func wrappedWithTitlebarPadding(_ padding: CGFloat = 10) -> NSView {
         let wrapper = NSView()
         wrapper.translatesAutoresizingMaskIntoConstraints = false
@@ -164,51 +123,10 @@ extension NSView {
 }
 
 extension NSImage {
-    // NSImage(named) caches/reuses NSImage objects; we force separate instances of images by using copy()
+    // NSImage(named:) reuses cached instances across views.
     static func initCopy(_ name: String) -> NSImage {
-        return NSImage(named: name)!.copy() as! NSImage
-    }
-
-    /// Render an SF Symbol from the bundled `SF Pro Text` subset font as a template NSImage.
-    /// Tint at the call site via `NSImageView.contentTintColor` or by drawing into a tinted
-    /// container. The image is rasterised at `pointSize`; for crisp Retina output, pass the
-    /// displayed point size — AppKit handles @2x via the backing scale.
-    ///
-    /// The image is cropped to the glyph's ink bounds (the actual visible pixels), not the
-    /// font's typographic box. This makes `NSSegmentedControl` and similar containers center
-    /// the glyph correctly — math symbols like `+`/`−` sit on the math axis, which doesn't
-    /// match the typographic midline, so a typographic-box image renders visibly off-centre.
-    ///
-    /// `rotated180` flips the glyph 180° around the image centre — used e.g. for the override
-    /// indicator where the upright `arrow.triangle.branch` glyph reads better pointing
-    /// downward ("this value branches to other shortcuts").
-    ///
-    /// `margin` adds transparent room on every side, keeping the glyph centred. Anti-aliasing paints
-    /// up to one device pixel past the ink bounds, so with no margin the glyph's bottom and left
-    /// edges are shaved flat (measured on the 13pt moon phases: the bottom and left pixel rows are
-    /// fully opaque, the top one is not).
-    static func fromSymbol(_ symbol: Symbols, pointSize: CGFloat, rotated180: Bool = false, margin: CGFloat = 0) -> NSImage {
-        let font = NSFont(name: "SF Pro Text", size: pointSize)!
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
-        let attrStr = NSAttributedString(string: symbol.rawValue, attributes: attrs)
-        let line = CTLineCreateWithAttributedString(attrStr)
-        let inkBounds = CTLineGetImageBounds(line, nil)
-        let imageSize = NSSize(width: ceil(inkBounds.width + 2 * margin), height: ceil(inkBounds.height + 2 * margin))
-        let image = NSImage(size: imageSize)
-        image.lockFocus()
-        if let ctx = NSGraphicsContext.current?.cgContext {
-            if rotated180 {
-                ctx.translateBy(x: imageSize.width / 2, y: imageSize.height / 2)
-                ctx.rotate(by: .pi)
-                ctx.translateBy(x: -imageSize.width / 2, y: -imageSize.height / 2)
-            }
-            ctx.translateBy(x: (imageSize.width - inkBounds.width) / 2 - inkBounds.origin.x,
-                y: (imageSize.height - inkBounds.height) / 2 - inkBounds.origin.y)
-            CTLineDraw(line, ctx)
-        }
-        image.unlockFocus()
-        image.isTemplate = true
-        return image
+        guard let original = NSImage(named: name) else { return NSImage(size: .zero) }
+        return original.copy() as? NSImage ?? original
     }
 }
 
@@ -218,51 +136,19 @@ extension CGImage {
     }
 }
 
-extension CVPixelBuffer {
-    func size() -> NSSize {
-        NSSize(
-            width: CVPixelBufferGetWidth(self),
-            height: CVPixelBufferGetHeight(self)
-        )
-    }
-}
-
 extension String {
-    // convert a FourCharCode into a String
     init(_ fourCharCode: FourCharCode) { // or `OSType`, or `UInt32`
         self = NSFileTypeForHFSTypeCode(fourCharCode).trimmingCharacters(in: CharacterSet(charactersIn: "'"))
     }
 }
 
-/// Whether AltTab's non-switcher windows may take key focus. They are only ever flipped together,
-/// while the switcher's panel is ordered out: a window taking key focus there would steal it from the
-/// app the user is switching to (`App.hideTilesPanelWithoutChangingKeyWindow`).
+// A secondary window becoming key on dismissal steals focus from the switch destination.
 enum SecondaryWindows {
     static var canBecomeKey = true
 }
 
-extension NSTextView {
-    /// A read-only, selectable text view sized to one settings column, for the Markdown-rendered
-    /// panes. Text checking is off: these are static documents, so the checker would only ever
-    /// underline product names.
-    static func makeReadOnlyMarkdownView(_ columnWidth: CGFloat) -> NSTextView {
-        let textView = NSTextView()
-        textView.textContainer!.widthTracksTextView = true
-        textView.translatesAutoresizingMaskIntoConstraints = false
-        textView.drawsBackground = false
-        textView.isSelectable = true
-        textView.isEditable = false
-        textView.enabledTextCheckingTypes = 0
-        textView.frame.size.width = columnWidth
-        return textView
-    }
-}
-
 extension NSPanel {
-    /// The chrome AltTab's two floating panels (the switcher and the window preview) share.
-    /// `.canJoinAllSpaces` matters because triggering AltTab before or during a Space transition
-    /// otherwise only brings the panel over once the transition ends. The `.unknown` accessibility
-    /// subrole is what keeps these panels out of AltTab's own thumbnails.
+    // Joining every Space keeps the panel visible during transitions. An unknown accessibility subrole excludes it from AltTab’s own list.
     func applyFloatingPanelChrome() {
         isFloatingPanel = true
         animationBehavior = .none
@@ -275,9 +161,7 @@ extension NSPanel {
 }
 
 extension NSSearchField {
-    /// The switcher's search field and the settings sidebar's look the same and both want every
-    /// keystroke rather than a debounced one. `controlSize` tracks the OS: macOS 26 draws search
-    /// fields as a taller pill, and 13 through 15 as the `.large` bezel.
+    // macOS 26 draws a taller search field than macOS 13–15.
     func applySearchStyle() {
         placeholderString = NSLocalizedString("Search", comment: "")
         sendsSearchStringImmediately = true
@@ -292,8 +176,7 @@ extension NSSearchField {
 }
 
 extension NotificationCenter {
-    /// Drop a stored observer token. Nilling the token matters as much as the removal: the
-    /// re-subscribe guards elsewhere read `observer == nil` to decide whether to observe again.
+    // Resubscription depends on the token becoming nil.
     func removeObserver(_ observer: inout NSObjectProtocol?) {
         guard let token = observer else { return }
         removeObserver(token)
@@ -302,10 +185,6 @@ extension NotificationCenter {
 }
 
 extension NSWindow {
-    /// The chrome every secondary window shares: a title that only shows in the Window menu and in
-    /// Mission Control, and a window that survives both being closed and the app deactivating.
-    /// `hiddenTitlebar` is what makes the content extend under the traffic lights; the Debug window
-    /// keeps a real titlebar because it is resizable.
     func applySecondaryWindowChrome(_ title: String, hiddenTitlebar: Bool = true) {
         self.title = title
         hidesOnDeactivate = false
@@ -322,17 +201,14 @@ extension NSWindow {
         }
     }
 
-    /// Safe replacement for `setFrameAutosaveName`: that call doesn't just register a name, it
-    /// immediately applies the frame persisted under "NSWindow Frame <name>". A corrupt persisted
-    /// frame makes that apply throw and aborts the app (FeedbackWindow crash f481d5b0). Drop the bad
-    /// value first so AppKit never sees it. Returns whether a valid saved frame is present.
+    // setFrameAutosaveName immediately applies the saved frame. A corrupt frame can abort the process.
     @discardableResult
     func setFrameAutosaveNameSafely(_ name: NSWindow.FrameAutosaveName) -> Bool {
         let key = "NSWindow Frame \(name)"
-        let saved = UserDefaults.standard.string(forKey: key)
-        let valid = saved.map { Self.isValidPersistedFrame($0) } ?? false
+        let saved = UserDefaults.standard.object(forKey: key)
+        let valid = (saved as? String).map { Self.isValidPersistedFrame($0) } ?? false
         if saved != nil && !valid {
-            Logger.debug { "Dropping corrupt persisted frame for \(key): \(saved)" }
+            Logger.debug { "Dropping corrupt persisted frame for \(key)" }
             UserDefaults.standard.removeObject(forKey: key)
         }
         setFrameAutosaveName(name)
@@ -351,7 +227,6 @@ extension Optional {
         case unexpectedNil
     }
 
-    // useful call multiple statements that could fail, and have a unique do-catch block to handle failures
     func unwrapOrThrow() throws -> Wrapped {
         if let self { return self } else { throw Error.unexpectedNil }
     }
@@ -361,9 +236,7 @@ extension NSRunningApplication {
     func debugId() -> String { "(pid:\(processIdentifier) \(bundleIdentifier ?? bundleURL?.absoluteString ?? executableURL?.absoluteString ?? localizedName))" }
 }
 
-/// this changes the behavior of interpolating optional values (e.g. "\(optionalValue)")
-/// default is to return a compiler warning "string interpolation produces a debug description for an optional value; did you mean to make this explicit?"
-/// instead, we either print the value, or print "nil"
+// Optional interpolation logs the stored value without the Optional wrapper.
 extension String.StringInterpolation {
     mutating func appendInterpolation<T>(_ value: T?) {
         if let value {
@@ -375,44 +248,73 @@ extension String.StringInterpolation {
 }
 
 extension CGEvent {
-    func toNSEvent() -> NSEvent? {
-        if Thread.isMainThread {
-            return NSEvent(cgEvent: self)
+    struct PreparedTap {
+        let port: CFMachPort
+        fileprivate let input: RequiredInput
+        fileprivate let source: CFRunLoopSource
+
+        func attach() -> CFMachPort? {
+            guard let loop = input.runLoop else {
+                CFMachPortInvalidate(port)
+                StartupRecovery.failed(input.rawValue)
+                return nil
+            }
+            CFRunLoopAddSource(loop, source, .commonModes)
+            return port
         }
-        // conversion has to happen on the main-thread, or appkit will crash
-        var nsEvent: NSEvent?
-        DispatchQueue.main.sync {
-            nsEvent = NSEvent(cgEvent: self)
-        }
-        return nsEvent
     }
 
-    static func createInputTap(control: String, tap: CGEventTapLocation, options: CGEventTapOptions,
-                               eventsOfInterest: CGEventMask, callback: @escaping CGEventTapCallBack) -> CFMachPort? {
+    static func createRequiredTap(_ input: RequiredInput, eventsOfInterest: CGEventMask,
+                                  callback: @escaping CGEventTapCallBack) -> CFMachPort? {
+        prepareRequiredTap(input, eventsOfInterest: eventsOfInterest, callback: callback)?.attach()
+    }
+
+    static func prepareRequiredTap(_ input: RequiredInput, eventsOfInterest: CGEventMask,
+                                   callback: @escaping CGEventTapCallBack) -> PreparedTap? {
+        precondition(Thread.isMainThread)
+        guard !StartupRecovery.isRecovering else { return nil }
         #if DEBUG
-        guard !StartupRecovery.shouldFail(control) else { return nil }
-        #endif
-        return CGEvent.tapCreate(tap: tap, place: .headInsertEventTap, options: options,
-            eventsOfInterest: eventsOfInterest, callback: callback, userInfo: nil)
-    }
-
-    /// Mandatory input failures suspend startup and share the persisted recovery budget.
-    static func createRequiredTap(control: String, tap: CGEventTapLocation, options: CGEventTapOptions, eventsOfInterest: CGEventMask,
-                                   callback: @escaping CGEventTapCallBack, runLoop: CFRunLoop?) -> CFMachPort? {
-        guard let port = createInputTap(control: control, tap: tap, options: options,
-            eventsOfInterest: eventsOfInterest, callback: callback) else {
-            StartupRecovery.failed(control)
+        guard !StartupRecovery.shouldFail(input) else {
+            StartupRecovery.failed(input.rawValue)
             return nil
         }
-        CFRunLoopAddSource(runLoop, CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
-        return port
+        #endif
+        guard let port = CGEvent.tapCreate(tap: input.location, place: .headInsertEventTap, options: input.options,
+                                                  eventsOfInterest: eventsOfInterest, callback: callback, userInfo: nil) else {
+            StartupRecovery.failed(input.rawValue)
+            return nil
+        }
+        if !input.activeAtLaunch { CGEvent.tapEnable(tap: port, enable: false) }
+        guard let source = CFMachPortCreateRunLoopSource(nil, port, 0) else {
+            CFMachPortInvalidate(port)
+            StartupRecovery.failed(input.rawValue)
+            return nil
+        }
+        guard CFMachPortIsValid(port), StartupRecovery.installed(input) else {
+            CFMachPortInvalidate(port)
+            StartupRecovery.failed(input.rawValue)
+            return nil
+        }
+        return PreparedTap(port: port, input: input, source: source)
     }
 
-    /// macOS disables taps on sleep and on a callback timeout (#5723). Put one back in the stream if we
-    /// still want it on. Returns whether it re-enabled, so each caller logs its own wording.
+    // macOS disables taps on sleep and on a callback timeout (#5723).
     static func reEnableTapIfNeeded(_ port: CFMachPort?, wanted: Bool) -> Bool {
         guard let port, wanted, CFMachPortIsValid(port), !CGEvent.tapIsEnabled(tap: port) else { return false }
         CGEvent.tapEnable(tap: port, enable: true)
         return true
+    }
+}
+
+extension Timer {
+    static func onMain(after delay: TimeInterval, tolerance: TimeInterval = 0,
+                       mode: RunLoop.Mode = .common, _ action: @escaping () -> Void) -> Timer {
+        let timer = Timer(timeInterval: delay, repeats: false) { _ in
+            precondition(Thread.isMainThread)
+            action()
+        }
+        timer.tolerance = tolerance
+        RunLoop.main.add(timer, forMode: mode)
+        return timer
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 
 struct Sysctl {
     static func run(_ name: String) -> String {
-        return run(name, { $0.baseAddress.flatMap { String(validatingUTF8: $0) } }) ?? ""
+        return run(name, { $0.baseAddress.flatMap { String(validatingCString: $0) } }) ?? ""
     }
 
     static func run<T>(_ name: String, _ type: T.Type) -> T? {
@@ -11,7 +11,7 @@ struct Sysctl {
 
     static func run(_ keys: [Int32]) -> String? {
         return data(keys)?.withUnsafeBufferPointer { dataPointer -> String? in
-            dataPointer.baseAddress.flatMap { String(validatingUTF8: $0) }
+            dataPointer.baseAddress.flatMap { String(validatingCString: $0) }
         }
     }
 

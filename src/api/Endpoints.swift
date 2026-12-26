@@ -10,8 +10,6 @@ enum Endpoints {
     static let licenseApiBaseUrl = "https://\(apiDomain)/v1/license"
     static let feedbackUrl = "https://\(apiDomain)/v1/feedback"
 
-    /// `?via=` is the trial day, a dash, then the origin's code (day 35 from the Day 35 window → `35-a6`), so the day
-    /// reads as-is in raw logs. Without a trial day it's the origin code alone. The website splits the two apart.
     static func checkoutUrl(from origin: CheckoutOrigin, trialDay: Int?,
                             arm: LateReminderExperiment.Arm? = nil, website: String = website) -> URL {
         var components = URLComponents(string: "\(website)/pricing")!
@@ -22,10 +20,7 @@ enum Endpoints {
     }
 }
 
-/// Which "Get Pro" entry point opened the pricing page. The website copies `?via=` into the Paddle checkout, so a
-/// sale can be traced back to the prompt that led to it. Codes are deliberately opaque: the URL the user sees says
-/// nothing about the prompt schedule. Keep the website's allowlist in sync before a new origin activates, and never
-/// reuse a retired code. Retired: "a1", the Day 12 heads-up; "a3", the timed Day 15 window; "a5", the Day 21 reminder.
+// The website forwards these codes to checkout. Retired codes, including a5, stay reserved.
 enum CheckoutOrigin: String, CaseIterable {
     case fullUpgrade = "a2"
     case hardGate = "a4"

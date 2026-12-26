@@ -33,10 +33,7 @@ class ImageTextButtonView: NSStackView {
         }
     }
 
-    /// Pass-through label: the click should activate the parent style tile, not the label itself.
-    /// Returning `nil` from `hitTest` lets the click bubble up to `ImageTextButtonView.mouseDown`.
-    /// `mouseDownCanMoveWindow=false` is required because `SettingsWindow.isMovableByWindowBackground`
-    /// would otherwise drag the window from a label hit (NSTextField labels return `true` by default).
+    // NSTextField otherwise starts a drag in a window movable by its background.
     class ClickableLabel: NSTextField {
         override var mouseDownCanMoveWindow: Bool { false }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -48,8 +45,8 @@ class ImageTextButtonView: NSStackView {
     static let padding = CGFloat(0)
 
     var onClick: ActionClosure?
-    var button: NSButton!
-    var label: NSTextField!
+    let button = ImageButton(radioButtonWithTitle: "", target: nil, action: nil)
+    let label: NSTextField
     fileprivate(set) var isPressed = false
     private var windowObservers = [NSObjectProtocol]()
 
@@ -64,24 +61,24 @@ class ImageTextButtonView: NSStackView {
          state: NSControl.StateValue = .off,
          spacing: CGFloat = ImageTextButtonView.spacing,
          cornerRadius: CGFloat = ImageTextButtonView.cornerRadius) {
+        label = ClickableLabel(labelWithString: title)
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .centerX
         self.spacing = spacing
         translatesAutoresizingMaskIntoConstraints = false
-        makeButton(rawName, state, image, title: title, cornerRadius: cornerRadius)
-        makeLabel(title)
+        setupButton(rawName, state, image, cornerRadius: cornerRadius)
+        label.alignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addArrangedSubview(label)
         self.state = state
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder: NSCoder) { nil }
 
-    private func makeButton(_ rawName: String, _ state: NSControl.StateValue, _ image: WidthHeightImage, title: String,
+    private func setupButton(_ rawName: String, _ state: NSControl.StateValue, _ image: WidthHeightImage,
                             padding: CGFloat = ImageTextButtonView.padding,
                             cornerRadius: CGFloat = ImageTextButtonView.cornerRadius) {
-        button = ImageButton(radioButtonWithTitle: "", target: nil, action: nil)
         button.imagePosition = .imageOnly
         button.focusRingType = .default
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -90,7 +87,6 @@ class ImageTextButtonView: NSStackView {
         button.layer?.borderWidth = ImageTextButtonView.borderWidth
         button.state = state
         addArrangedSubview(button)
-        // Create an NSView to contain the image and provide padding
         let imageContainer = NSView()
         imageContainer.translatesAutoresizingMaskIntoConstraints = false
         let imageView = LocalizedIllustrationView("settings-" + image.name.replacingOccurrences(of: "_", with: "-"))
@@ -118,20 +114,11 @@ class ImageTextButtonView: NSStackView {
             button.heightAnchor.constraint(equalTo: button.widthAnchor, multiplier: imageAspectRatio),
         ])
         button.identifier = NSUserInterfaceItemIdentifier(rawName)
-        // [weak self]: `button` is a strong subview here, and `onAction` is an associated object the
-        // control retains, so a strong capture closes a cycle that outlives the Settings window.
         button.onAction = { [weak self] control in
             guard let self else { return }
             self.state = .on
             self.onClick?(control)
         }
-    }
-
-    private func makeLabel(_ labelText: String) {
-        label = ClickableLabel(labelWithString: labelText)
-        label.alignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addArrangedSubview(label)
     }
 
     override var mouseDownCanMoveWindow: Bool { false }

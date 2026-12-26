@@ -1,26 +1,19 @@
 #if DEBUG
 import Cocoa
 
-/// The QA menu's trial journey. The license is the in-memory overlay of `LicenseManager.mockTrialDay`, so the
-/// Keychain and the real trial start are never touched. Time is a ticking offset on the shared clock
-/// (`QaLifecycleEnvironment.menuClockOffset`), so the real scheduler and its timers run. The Pro-transition
-/// flags live in the real license defaults suite, and the expiry downgrade can change the style preferences;
-/// `reset()` restores those.
+// The clock and license are simulated, but trial prompts and expiry can change saved defaults.
 enum QaTrial {
     struct Scenario {
         let title: String
-        /// The step the tester takes next, shown in the menu's status line.
         let next: String
         let run: () -> Void
     }
 
-    /// The trial history the Pro journey reads in place of `UsageStats` (`UsageStats.qaEvidence`).
     struct History {
         var searches: Int? = 37
         var style = AppearanceStylePreference.appIcons
         var extraShortcuts: Int? = 12
         var autoSize = true
-        /// The feature of the last blocked attempt: the expiration and Day 35 popovers open on its tab.
         var attempted: ProJourneyFeature?
 
         var evidence: ProJourneyEvidence {
@@ -120,8 +113,6 @@ enum QaTrial {
         nextStep = scenario.next
     }
 
-    /// Like a user absent since the previous prompt: prompts before `day` are marked seen.
-    /// `announced` adds a consumed free pass and a delivered expiration announcement.
     static func start(day: Int, at time: (Int, Int)? = nil, announced: Bool = false,
                       _ customize: (ProTransitionManager) -> Void = { _ in }) {
         QaLifecycle.closeSurfaces()
@@ -132,11 +123,11 @@ enum QaTrial {
         let now = Calendar.current.dateComponents([.hour, .minute], from: LicenseManager.shared.clock.now)
         setClock(time ?? (now.hour!, now.minute!))
         manager.hasSeenWelcome = day > 1
-        manager.hasSeenDay4Tour = day > 4
+        manager.state.styleTour = day > 4 ? .presented : .unoffered
         if announced {
             manager.freePassUsed = true
             manager.hasTriggeredPostExpirationSwitcher = true
-            manager.state.hasSeenFullUpgrade = true
+            manager.state.announcedExpiry = true
         }
         customize(manager)
         LicenseManager.shared.mockTrialDay(day)
@@ -145,14 +136,12 @@ enum QaTrial {
         manager.onAppLaunchComplete()
     }
 
-    /// The clock jumps to that time today; the trial day follows from the mocked trial start.
     static func setClock(_ time: (Int, Int)) {
         let now = Date()
         let target = Calendar.current.date(bySettingHour: time.0, minute: time.1, second: 0, of: now)!
         QaLifecycleEnvironment.menuClockOffset = target.timeIntervalSince(now)
     }
 
-    /// Keeps every flag, like the same user coming back a day later. Due timers fire, as at launch.
     static func nextDay() {
         QaLifecycleEnvironment.menuClockOffset += 86400
         LicenseManager.shared.refreshState()
@@ -170,8 +159,6 @@ enum QaTrial {
         LicenseManager.shared.refreshState()
         Menubar.menubarIconCallback(nil)
     }
-
-    // MARK: - The four-tab popover, with the history above
 
     static func showTrialEnded() {
         Day15FullUpgradeWindow.shared?.close()
@@ -206,8 +193,6 @@ enum QaTrial {
         Day1WelcomeLetterPopover.show(forceFreshInstall: freshInstall)
     }
 
-    // MARK: - Status
-
     static var status: String {
         let license = LicenseManager.shared
         let manager = ProTransitionManager.shared
@@ -227,8 +212,9 @@ enum QaTrial {
 
     private static func licenseLabel(_ state: LicenseState) -> String {
         switch state {
+            case .unavailable: return "unavailable"
             case .trialNotStarted: return "setup pending"
-            case let .trial(daysRemaining): return "trial, \(daysRemaining) days left"
+            case let .trial(daysRemaining): return "trial, \(daysRemaining.remaining) days left"
             case .trialExpired: return "trial ended"
             case .proExpired: return "license too old"
             case .pro: return "Pro"
@@ -256,8 +242,8 @@ enum QaTrial {
     }
 
     private static func seen(_ s: ProTransitionManagerTestable.State) -> String {
-        let flags = [(s.hasSeenWelcome, "welcome"), (s.hasSeenDay4Tour, "tour"),
-                     (s.freePassUsed, "free pass"), (s.hasSeenFullUpgrade || s.hasSeenProactiveDay15, "trial ended"),
+        let flags = [(s.hasSeenWelcome, "welcome"), (s.styleTour != .unoffered, "tour"),
+                     (s.freePassUsed, "free pass"), (s.announcedExpiry, "trial ended"),
                      (s.hasSeenDay35, "day 35"), (s.messageShownToday, "message today"),
                      (s.recentIntent, "recent attempt"), (s.userOptedOut, "opted out")]
         let names = flags.filter(\.0).map(\.1)

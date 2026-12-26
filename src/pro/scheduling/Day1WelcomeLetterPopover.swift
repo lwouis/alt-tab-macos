@@ -179,4 +179,3 @@ enum Day1WelcomeLetterPopover {
         return label
     }
 }
-

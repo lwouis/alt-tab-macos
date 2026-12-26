@@ -1,74 +1,81 @@
 import Foundation
-import CommonCrypto
+import CryptoKit
 
-/// Local assignment and exposure bookkeeping. Only the arm's opaque value may leave the Mac.
 final class LateReminderExperiment {
     enum Arm: String { case treatment = "t", control = "c" }
 
     private static let prefix = "lateReminder."
     private let defaults: UserDefaults
-    private let fingerprint: () -> String
-    private let scheduleCheckoutTimeout: (DispatchWorkItem) -> Void
-    private var armCompletions = [(Arm) -> Void]()
+    private let fingerprint: () -> String?
+    private let scheduleCheckoutTimeout: (MainQueueAction) -> Void
+    private var armCompletions = [(Arm?) -> Void]()
 
     struct Context {
         var now: Date
         var trialStart: Date?
         var isFree: Bool
         var optedOut: Bool
-        var lastMessage: Date?
+        var lastMessage: Lookup<Date>
         var calendar = Calendar.current
 
         var inPopulation: Bool {
-            guard isFree, !optedOut, let trialStart else { return false }
+            guard isFree, !optedOut, now.isValidPersistedDate, let trialStart, trialStart.isValidPersistedDate else { return false }
             return now.timeIntervalSince(trialStart) >= 63 * 86400
         }
 
         var quietForSevenDays: Bool {
-            lastMessage.map { now.timeIntervalSince($0) >= 7 * 86400 } ?? true
+            switch lastMessage {
+            case .absent: return true
+            case .unknown: return false
+            case .present(let date): return now.timeIntervalSince(date) >= 7 * 86400
+            }
         }
     }
 
-    init(defaults: UserDefaults, fingerprint: @escaping () -> String = {
-        MachineFingerprint.get(keychain: SystemKeychain(service: LicenseManager.keychainService))
-    }, scheduleCheckoutTimeout: @escaping (DispatchWorkItem) -> Void = {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: $0)
+    init(defaults: UserDefaults, fingerprint: @escaping () -> String? = {
+        try? MachineFingerprint.get(keychain: SystemKeychain(service: LicenseManager.keychainService))
+    }, scheduleCheckoutTimeout: @escaping (MainQueueAction) -> Void = {
+        $0.schedule(at: .now() + 1)
     }) {
         self.defaults = defaults
         self.fingerprint = fingerprint
         self.scheduleCheckoutTimeout = scheduleCheckoutTimeout
     }
 
-    /// SHA-256 of the UTF-8 salt, a NUL separator and the unchanged machine fingerprint; first (high) bit.
-    /// The salt is a permanent experiment identifier, including its date-shaped suffix.
+    // The dated prefix is a permanent experiment identifier. Only the assigned arm can leave this Mac.
     static func assign(_ fingerprint: String) -> Arm {
         let data = Data(("AltTab.late-reminder.2026-12-07.v1\0" + fingerprint).utf8)
-        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
-        data.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG(data.count), &digest) }
+        let digest = Array(SHA256.hash(data: data))
         return digest[0] & 0x80 == 0 ? .treatment : .control
     }
 
-    /// Keychain fallback can block, so fingerprint acquisition never runs on the switching or UI thread.
-    func loadArm(_ completion: @escaping (Arm) -> Void) {
-        if let arm = defaults.string(forKey: Self.prefix + "arm").flatMap(Arm.init(rawValue:)) {
-            completion(arm)
+    // The Keychain fallback can block while the login Keychain is locked.
+    func loadArm(_ completion: @escaping (Arm?) -> Void) {
+        if let raw = defaults.object(forKey: Self.prefix + "arm") {
+            completion((raw as? String).flatMap(Arm.init(rawValue:)))
             return
         }
         armCompletions.append(completion)
         guard armCompletions.count == 1 else { return }
         DispatchQueue.global(qos: .utility).async { [fingerprint] in
-            let arm = Self.assign(fingerprint())
+            let arm = fingerprint().map(Self.assign)
             DispatchQueue.main.async { [self] in
-                defaults.set(arm.rawValue, forKey: Self.prefix + "arm")
+                let assignment: Arm?
+                if let saved = defaults.object(forKey: Self.prefix + "arm") {
+                    assignment = (saved as? String).flatMap(Arm.init(rawValue:))
+                } else {
+                    assignment = arm
+                    if let arm { defaults.set(arm.rawValue, forKey: Self.prefix + "arm") }
+                }
                 let completions = armCompletions
                 armCompletions.removeAll()
-                completions.forEach { $0(arm) }
+                completions.forEach { $0(assignment) }
             }
         }
     }
 
     func recordActivity(_ context: Context) {
-        guard !usedToday(context) else { return }
+        guard context.now.isValidPersistedDate, !usedToday(context) else { return }
         defaults.set(context.now, forKey: Self.prefix + "lastUseAt")
     }
 
@@ -83,9 +90,12 @@ final class LateReminderExperiment {
     }
 
     func canAttribute(_ context: Context) -> Bool {
-        // Once admitted, the reminder itself must not remove attribution through its message cooldown.
-        context.inPopulation && usedToday(context) &&
-            (defaults.object(forKey: Self.prefix + "enrolledAt") != nil || context.quietForSevenDays)
+        guard context.inPopulation, usedToday(context) else { return false }
+        switch Lookup<Date>(storedDate: defaults.object(forKey: Self.prefix + "enrolledAt")) {
+        case .present: return true
+        case .absent: return context.quietForSevenDays
+        case .unknown: return false
+        }
     }
 
     func enroll(at now: Date) {
@@ -104,8 +114,7 @@ final class LateReminderExperiment {
             enroll(at: current.now)
             callback(arm)
         }
-        // Assignment may outlive the checkout; only the first completion can open or enroll it.
-        let timeout = DispatchWorkItem { finish(nil) }
+        let timeout = MainQueueAction { finish(nil) }
         loadArm { arm in
             timeout.cancel()
             finish(arm)
@@ -113,7 +122,6 @@ final class LateReminderExperiment {
         if pending != nil { scheduleCheckoutTimeout(timeout) }
     }
 
-    /// Called only for an acknowledged visible reminder or the silent control opportunity.
     func consume(at now: Date) {
         enroll(at: now)
         guard defaults.object(forKey: Self.prefix + "opportunityAt") == nil else { return }
@@ -124,15 +132,22 @@ final class LateReminderExperiment {
         let months: Int
         let count: Int?
 
-        /// Rounded 30-day months, capped at 360 days so the entire quoted window fits retained history.
-        static func months(since start: Date, now: Date) -> Int {
-            min(12, max(2, Int((now.timeIntervalSince(start) / (30 * 86400)).rounded())))
+        // The 360-day cap keeps the full comparison within 365 days of retained history.
+        static func months(since start: Date, now: Date) -> Int? {
+            guard start.isValidPersistedDate, now.isValidPersistedDate, now >= start else { return nil }
+            return min(12, max(2, Int((now.timeIntervalSince(start) / (30 * 86400)).rounded())))
         }
 
         static func count(_ timestamps: [Int]?, months: Int, now: Date) -> Int? {
-            guard let timestamps, timestamps.allSatisfy({ $0 >= 0 }) else { return nil }
+            guard (2...12).contains(months), let timestamps, now.isValidPersistedDate else { return nil }
             let start = now.addingTimeInterval(-Double(months) * 30 * 86400).timeIntervalSince1970
-            return timestamps.filter { Double($0) >= start && Double($0) <= now.timeIntervalSince1970 }.count
+            let end = now.timeIntervalSince1970
+            var count = 0
+            for stamp in timestamps {
+                guard stamp >= 0 else { return nil }
+                if Double(stamp) >= start && Double(stamp) <= end { count += 1 }
+            }
+            return count
         }
     }
 }

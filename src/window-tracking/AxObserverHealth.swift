@@ -1,78 +1,89 @@
 import Foundation
 import CoreGraphics
 
-/// Correlates an AX destroy with the WindowServer order-out for that same surface. Delivery for one window
-/// says nothing about whether the app will announce its next close, so the exemption is single-use and
-/// scoped by wid rather than becoming a permanent per-process capability.
+protocol AxObserverSource {
+    var observerID: ObjectIdentifier { get }
+}
+
+struct AxObservers<Source: AxObserverSource> {
+    final class Entry: IdentifiedProcess {
+        let process: ProcessGeneration
+        let subscription: Source
+        let observerGeneration: UInt64
+        private let active = Locked(true)
+
+        var isActive: Bool { active.snapshot }
+        fileprivate func retire() { active.snapshot = false }
+
+        init(process: ProcessGeneration, subscription: Source, observerGeneration: UInt64) {
+            self.process = process
+            self.subscription = subscription
+            self.observerGeneration = observerGeneration
+        }
+    }
+
+    private var byPid = [pid_t: Entry]()
+    private var owners = [ObjectIdentifier: pid_t]()
+
+    var pids: [pid_t] { Array(byPid.keys) }
+    subscript(pid: pid_t) -> Entry? { byPid[pid] }
+
+    func registration(of observer: AnyObject) -> Entry? {
+        owners[ObjectIdentifier(observer)].flatMap { byPid[$0] }
+    }
+
+    mutating func install(_ entry: Entry) {
+        let pid = entry.process.pid
+        let key = entry.subscription.observerID
+        precondition(entry.isActive && byPid[pid] == nil && owners[key] == nil)
+        byPid[pid] = entry
+        owners[key] = pid
+    }
+
+    mutating func remove(_ pid: pid_t) -> Entry? {
+        guard let entry = byPid.removeValue(forKey: pid) else { return nil }
+        owners[entry.subscription.observerID] = nil
+        entry.retire()
+        return entry
+    }
+}
+
 struct AxDestroyCorrelation: Equatable {
     static let horizon: TimeInterval = 2
-    private var deliveredAt = [CGWindowID: TimeInterval]()
+    private var deliveredAt: TimeInterval?
 
-    mutating func note(_ wid: CGWindowID, at: TimeInterval) {
-        discardExpired(at)
-        deliveredAt[wid] = at
+    mutating func note(at time: TimeInterval) {
+        deliveredAt = time
     }
 
-    mutating func shouldProbe(_ wid: CGWindowID, at: TimeInterval) -> Bool {
-        discardExpired(at)
-        guard deliveredAt.removeValue(forKey: wid) != nil else { return true }
-        return false
-    }
-
-    private mutating func discardExpired(_ at: TimeInterval) {
-        deliveredAt = deliveredAt.filter { at - $0.value <= Self.horizon }
+    mutating func shouldReviewOrderOut(_ lifecycle: WindowLifecycleState, at time: TimeInterval) -> Bool {
+        defer { deliveredAt = nil }
+        switch lifecycle {
+        case .axElementEnded, .replacementPending:
+            return true
+        case .alive:
+            guard let deliveredAt else { return true }
+            return !(0...Self.horizon).contains(time - deliveredAt)
+        case .native, .unverified, .surfaceEnded, .confirmedClosed:
+            return false
+        }
     }
 }
 
 enum AxNotificationCapability: CaseIterable, Hashable {
     case focusedWindowChanged
-    case mainWindowChanged
-    /// **The title, pushed instead of polled.** There is no WindowServer title event, so without this the
-    /// title has to be re-read from AX on every order-in, every order-out and every switcher show, and a
-    /// title that changes between two shows is simply stale (the one live exposure named in the AX-to-WS
-    /// event map: `matchSiblings` compares fresh AX tab titles against model window titles).
-    ///
-    /// It is in the core set rather than optional because it REPLACES per-app polling rather than adding to
-    /// it, and because it was measured to register on every app that owns user-facing windows.
-    /// Unlike `kAXFocusedUIElementChanged` (which must never be subscribed) this is a window-level
-    /// notification, not an element-level stream.
-    case titleChanged
-    /// **Optional and unproven.** A private notification some apps post when the selected tab changes. It is
-    /// registered separately and its refusal is that notification's business alone: an app that does not
-    /// support it is not an unhealthy app, and the health policy already treats `notificationUnsupported` as
-    /// permanent for one capability rather than for the observer.
-    ///
-    /// It mutates nothing. A third-party investigation reported it arriving in pairs naming the outgoing and
-    /// incoming tab, but follow-up testing found that wrong for Finder, for Merge All Windows, and for an
-    /// ungrouped window joining a group — so it is measured here before it is believed anywhere.
-    case focusedTabChanged
-    /// **The app naming its own new window.** The WindowServer's 811 is always first (measured 11/11 on real
-    /// apps, by 36-597ms), so 811 remains the primary discovery trigger. AX creation carries what 811 cannot:
-    /// a live `AXUIElement` for the window, which saves the `kAXWindows` acquisition round trip, and
-    /// that element's `AXTabGroup`, readable inside the callback, so a mint is classified as a tab of a known
-    /// group or a standalone window at the instant it appears.
-    ///
-    /// It means "an AXWindow element came into existence", NOT "a window was created": it also fires when a
-    /// retained window is shown again (where the WindowServer emits only an order-in) and when a background
-    /// tab is selected for the first time. Every consumer must be idempotent for an already-tracked wid.
-    case windowCreated
-    /// **The app saying one of its windows is gone.** The only prompt signal for the four close shapes the
-    /// WindowServer cannot report: closed while minimized, while the app is hidden, while on another Space,
-    /// or as a background tab. Measured at ~175ms on 11 real closes across 6 apps, where WindowServer 816
-    /// covers only the on-screen case and 804 arrives 57-231s later.
-    ///
-    /// The notification's element is already dead, so `_AXUIElementGetWindow` cannot name it — but `CFEqual`
-    /// against the element AltTab cached for the window does, locally, in ~30ns
-    /// (`AxObserverRegistry.trackedElements`). An unmatched delivery is dropped before any attribute read,
-    /// which is what makes the known bursts (Finder: 16 in one millisecond, all sub-window elements) free.
+    // AX reported 11 closes in six apps after about 175 ms. WindowServer 804 arrived 57 to 231 seconds later.
     case elementDestroyed
+    // In 11 window creations, WindowServer 811 preceded AX creation by 36 to 597 ms.
+    case windowCreated
+    case mainWindowChanged
+    // WindowServer sends no title events. AXTitleChanged registered on every user-facing app in the 52-app sample.
+    case titleChanged
+    // The focused-tab capability is an experimental measurement.
+    case focusedTabChanged
 
-    /// **Off by default, and switchable on its own.** The probe registers a private notification on every
-    /// app; nothing depends on the answer yet, and the set this provider actually needs must stay the narrow
-    /// three that broad AX subscriptions taught us to keep it to.
-    static var focusedTabProbeEnabled = false
+    static let focusedTabProbeEnabled = false
 
-    /// Whether this capability is part of the set every eligible process gets subscribed to.
     var isEnabled: Bool {
         self != .focusedTabChanged || Self.focusedTabProbeEnabled
     }
@@ -121,8 +132,6 @@ enum AxObserverError: Equatable {
 enum AxSubscriptionResult: Equatable {
     case success
     case alreadyRegistered
-    /// Every refusal is an `AxObserverError`. Spelling the cases out a second time here is what let the
-    /// two lists drift, and forced three hand-written mappings of one onto the other.
     case failed(AxObserverError)
 }
 
@@ -192,16 +201,28 @@ struct AxProcessObserverHealth: Equatable {
 }
 
 struct AxObserverHealthState: Equatable {
-    var entries = [Int32: AxProcessObserverHealth]()
-    var hasGlobalPermissionFailure = false
+    fileprivate(set) var entries = [Int32: AxProcessObserverHealth]()
+    enum Permission {
+        case awaitingGrant, granted, refused
+
+        var blocked: AxObserverHealthIgnoreReason? {
+            switch self {
+            case .awaitingGrant: .awaitingGrant
+            case .refused: .globalPermissionFailure
+            case .granted: nil
+            }
+        }
+    }
+
+    fileprivate(set) var permission: Permission
+
+    init(permission: Permission) { self.permission = permission }
 
     func entry(for process: ProcessGeneration) -> AxProcessObserverHealth? {
         guard let entry = entries[process.pid], entry.process == process else { return nil }
         return entry
     }
 
-    /// A capability or an observer waiting out a cooldown: the only thing the sparse recovery tick can act on.
-    /// A lost permission is not here: tccd's notification restores it (`SystemPermissions`).
     var awaitsRecovery: Bool {
         entries.values.contains { entry in
             if case .cooldown = entry.observer { return true }
@@ -214,17 +235,23 @@ struct AxObserverRetryPolicy: Equatable {
     let shortRetryLimit: Int
     let initialRetryDelay: UInt64
     let maximumRetryDelay: UInt64
-    /// The FIRST sparse wait, doubling up to `sparseCooldown`. A flat 30s here meant an app that was wedged
-    /// when AltTab started and then began answering again waited out a full cooldown before anyone asked it
-    /// anything, which for the user is half a minute of the switcher not offering windows that are on
-    /// screen. The growth costs a handful of extra attempts in the first minute against an app that is
-    /// permanently silent, and nothing at all after that.
     let initialSparseDelay: UInt64
     let sparseCooldown: UInt64
 
     static let `default` = Self(shortRetryLimit: 4, initialRetryDelay: 100_000_000,
                                 maximumRetryDelay: 800_000_000, initialSparseDelay: 1_000_000_000,
                                 sparseCooldown: 30_000_000_000)
+
+    func sparseDelay(_ tier: Int) -> UInt64 { delay(tier, from: initialSparseDelay, limit: sparseCooldown) }
+
+    func shortDelay(_ tier: Int) -> UInt64 { delay(tier, from: initialRetryDelay, limit: maximumRetryDelay) }
+
+    private func delay(_ tier: Int, from initial: UInt64, limit: UInt64) -> UInt64 {
+        guard initial > 0 else { return 0 }
+        let shifts = max(tier, 1) - 1
+        guard shifts <= initial.leadingZeroBitCount else { return limit }
+        return min(initial << shifts, limit)
+    }
 }
 
 enum AxObserverHealthInput: Equatable {
@@ -247,6 +274,7 @@ enum AxObserverHealthIgnoreReason: Equatable {
     case unknownProcess
     case staleProcessGeneration
     case staleObserverGeneration
+    case awaitingGrant
     case globalPermissionFailure
     case notificationState
     case cooldown
@@ -261,7 +289,7 @@ enum AxObserverHealthDecision: Equatable {
     case observerReady(observerGeneration: UInt64)
     case observerCreationRetry(at: MonotonicTimestamp)
     case subscriptionStarted(AxNotificationCapability, observerGeneration: UInt64)
-    case capabilitySubscribed(AxNotificationCapability)
+    case capabilitySubscribed(AxNotificationCapability, afterRetry: Bool = false)
     case capabilityUnsupported(AxNotificationCapability)
     case retryScheduled(AxNotificationCapability, at: MonotonicTimestamp, sparse: Bool)
     case observerRebuildRequired(cancelledGeneration: UInt64, replacementGeneration: UInt64)
@@ -300,19 +328,20 @@ enum AxObserverHealth {
     private static func processStarted(_ state: inout AxObserverHealthState,
                                        _ process: ProcessGeneration) -> AxObserverHealthDecision {
         guard let previous = state.entries[process.pid] else {
-            state.entries[process.pid] = newEntry(process, state.hasGlobalPermissionFailure)
+            state.entries[process.pid] = newEntry(process, state.permission)
             return .processRegistered(process)
         }
         guard previous.process != process else { return .ignored(.duplicateProcess) }
-        state.entries[process.pid] = newEntry(process, state.hasGlobalPermissionFailure)
+        guard previous.process.generation < process.generation else { return .ignored(.staleProcessGeneration) }
+        state.entries[process.pid] = newEntry(process, state.permission)
         return .processGenerationReplaced(previous.process,
                                           cancelledObserverGeneration: previous.diagnostics.observerGeneration)
     }
 
     private static func newEntry(_ process: ProcessGeneration,
-                                 _ hasGlobalPermissionFailure: Bool) -> AxProcessObserverHealth {
+                                 _ permission: AxObserverHealthState.Permission) -> AxProcessObserverHealth {
         var entry = AxProcessObserverHealth(process: process)
-        guard hasGlobalPermissionFailure else { return entry }
+        guard permission == .refused else { return entry }
         entry.lifecycle = .globalPermissionFailure
         entry.diagnostics.lastError = .apiDisabled
         return entry
@@ -321,7 +350,7 @@ enum AxObserverHealth {
     private static func beginObserverCreation(_ state: inout AxObserverHealthState,
                                               _ process: ProcessGeneration,
                                               _ time: MonotonicTimestamp) -> AxObserverHealthDecision {
-        guard !state.hasGlobalPermissionFailure else { return .ignored(.globalPermissionFailure) }
+        if let reason = state.permission.blocked { return .ignored(reason) }
         guard var entry = state.entries[process.pid] else { return .ignored(.unknownProcess) }
         guard entry.process == process else { return .ignored(.staleProcessGeneration) }
         if case let .cooldown(until) = entry.observer, time < until { return .ignored(.cooldown) }
@@ -357,9 +386,7 @@ enum AxObserverHealth {
         }
         if error == .apiDisabled { return permissionFailed(&state) }
         entry.diagnostics.consecutiveObserverCreationFailures += 1
-        let tier = entry.diagnostics.consecutiveObserverCreationFailures
-        var delay = min(policy.initialSparseDelay, policy.sparseCooldown)
-        for _ in 1 ..< tier { delay = min(policy.sparseCooldown, adding(delay, to: delay)) }
+        let delay = policy.sparseDelay(entry.diagnostics.consecutiveObserverCreationFailures)
         let retry = adding(delay, to: time)
         entry.observer = .cooldown(until: retry)
         entry.lifecycle = .degraded
@@ -372,11 +399,12 @@ enum AxObserverHealth {
     private static func beginSubscription(_ state: inout AxObserverHealthState, _ process: ProcessGeneration,
                                           _ capability: AxNotificationCapability)
         -> AxObserverHealthDecision {
-        guard !state.hasGlobalPermissionFailure else { return .ignored(.globalPermissionFailure) }
+        if let reason = state.permission.blocked { return .ignored(reason) }
         guard var entry = state.entries[process.pid] else { return .ignored(.unknownProcess) }
         guard entry.process == process else { return .ignored(.staleProcessGeneration) }
-        guard entry.notifications[capability] == .unattempted else { return .ignored(.notificationState) }
-        if entry.diagnostics.observerGeneration == 0 { entry.diagnostics.observerGeneration = 1 }
+        guard entry.observer == .ready, entry.notifications[capability] == .unattempted else {
+            return .ignored(.notificationState)
+        }
         entry.notifications[capability] = .subscribing
         entry.diagnostics.recordAttempt(capability)
         entry.lifecycle = entry.capabilities.isEmpty ? .registering : .recovering
@@ -400,7 +428,8 @@ enum AxObserverHealth {
             entry.diagnostics.nextRetry = nextRetry(entry)
             refreshLifecycle(&entry)
             state.entries[process.pid] = entry
-            return .capabilitySubscribed(capability)
+            let retried = entry.diagnostics.capabilityAttemptCounts[capability, default: 0] > 1
+            return .capabilitySubscribed(capability, afterRetry: retried)
         case .failed(let error):
             switch error {
             case .notificationUnsupported, .notImplemented:
@@ -429,6 +458,8 @@ enum AxObserverHealth {
         guard entry.process == process else { return .ignored(.staleProcessGeneration) }
         guard entry.diagnostics.observerGeneration == generation
         else { return .ignored(.staleObserverGeneration) }
+        // The observer can deliver an event before the registration call returns on its worker.
+        if entry.notifications[capability] == .subscribing { return .callbackAccepted(capability) }
         guard entry.notifications[capability] == .subscribed else { return .ignored(.notificationState) }
         entry.diagnostics.resetCannotComplete(capability)
         refreshLifecycle(&entry)
@@ -443,8 +474,8 @@ enum AxObserverHealth {
         let refusalCount = entry.diagnostics.recordCannotComplete(capability)
         let sparse = refusalCount > policy.shortRetryLimit
         let delay = sparse
-            ? sparseDelay(refusalCount - policy.shortRetryLimit, policy)
-            : exponentialDelay(refusalCount, policy)
+            ? policy.sparseDelay(refusalCount - policy.shortRetryLimit)
+            : policy.shortDelay(refusalCount)
         let retry = adding(delay, to: time)
         entry.notifications[capability] = .cooldown(until: retry)
         entry.lifecycle = .unresponsive
@@ -486,7 +517,7 @@ enum AxObserverHealth {
     }
 
     private static func permissionFailed(_ state: inout AxObserverHealthState) -> AxObserverHealthDecision {
-        state.hasGlobalPermissionFailure = true
+        state.permission = .refused
         for pid in Array(state.entries.keys) {
             guard var entry = state.entries[pid] else { continue }
             resetAttemptableCapabilities(&entry)
@@ -500,10 +531,10 @@ enum AxObserverHealth {
     }
 
     private static func permissionRestored(_ state: inout AxObserverHealthState) -> AxObserverHealthDecision {
-        guard state.hasGlobalPermissionFailure else { return .ignored(.noRecoveryNeeded) }
-        state.hasGlobalPermissionFailure = false
+        guard state.permission != .granted else { return .ignored(.noRecoveryNeeded) }
+        state.permission = .granted
         for pid in Array(state.entries.keys) {
-            guard var entry = state.entries[pid] else { continue }
+            guard var entry = state.entries[pid], entry.lifecycle == .globalPermissionFailure else { continue }
             entry.observer = .absent
             entry.lifecycle = .recovering
             entry.diagnostics.consecutiveObserverCreationFailures = 0
@@ -515,7 +546,7 @@ enum AxObserverHealth {
     private static func recovery(_ state: inout AxObserverHealthState, _ process: ProcessGeneration,
                                  _ trigger: AxRecoveryTrigger,
                                  _ time: MonotonicTimestamp) -> AxObserverHealthDecision {
-        guard !state.hasGlobalPermissionFailure else { return .ignored(.globalPermissionFailure) }
+        if let reason = state.permission.blocked { return .ignored(reason) }
         guard var entry = state.entries[process.pid] else { return .ignored(.unknownProcess) }
         guard entry.process == process else { return .ignored(.staleProcessGeneration) }
         let bypassCooldown = trigger == .otherAxCallSucceeded
@@ -565,26 +596,8 @@ enum AxObserverHealth {
         }.min()
     }
 
-    /// `tier` counts from 1 at the first sparse failure: 1s, 2s, 4s … up to the cooldown, and there forever.
-    private static func sparseDelay(_ tier: Int, _ policy: AxObserverRetryPolicy) -> UInt64 {
-        var delay = min(policy.initialSparseDelay, policy.sparseCooldown)
-        for _ in 1 ..< max(tier, 1) { delay = min(policy.sparseCooldown, adding(delay, to: delay)) }
-        return delay
-    }
-
-    private static func exponentialDelay(_ attempt: Int, _ policy: AxObserverRetryPolicy) -> UInt64 {
-        guard attempt > 1 else { return min(policy.initialRetryDelay, policy.maximumRetryDelay) }
-        var delay = min(policy.initialRetryDelay, policy.maximumRetryDelay)
-        for _ in 1 ..< attempt { delay = min(policy.maximumRetryDelay, adding(delay, to: delay)) }
-        return delay
-    }
-
     private static func adding(_ value: UInt64, to time: MonotonicTimestamp) -> MonotonicTimestamp {
-        MonotonicTimestamp(rawValue: adding(value, to: time.rawValue))
-    }
-
-    private static func adding(_ lhs: UInt64, to rhs: UInt64) -> UInt64 {
-        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
-        return overflow ? UInt64.max : sum
+        let (sum, overflow) = time.rawValue.addingReportingOverflow(value)
+        return MonotonicTimestamp(rawValue: overflow ? .max : sum)
     }
 }

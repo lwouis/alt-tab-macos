@@ -1,41 +1,23 @@
 import Cocoa
 
-class Appearance {
-    // size
-    static var resolvedSize = AppearanceSizePreference.medium
-    static var hideThumbnails = Bool(false)
-    static var windowPadding = CGFloat(1000)
-    static var windowCornerRadius = CGFloat(1000)
-    static var cellCornerRadius = CGFloat(1000)
-    static var edgeInsetsSize = CGFloat(1000)
-    static var maxWidthOnScreen = CGFloat(1000)
-    static var rowsCount = CGFloat(1000)
-    static var iconSize = CGFloat(1000)
-    static var fontHeight = CGFloat(3)
-    static var font = NSFont.systemFont(ofSize: fontHeight)
-    static var windowMinWidthInRow = CGFloat(1000)
-    static var windowMaxWidthInRow = CGFloat(1000)
-
-    // size: constants
-    static let maxHeightOnScreen = CGFloat(0.8)
-    static let interCellPadding = CGFloat(1)
-    static let intraCellPadding = CGFloat(5)
-    static let appIconLabelSpacing = CGFloat(2)
-
-    // theme
-    static var fontColor = NSColor.red
-    static var imagesShadowColor = NSColor.red // for icon, thumbnail and windowless images
-    static var material = LegacyMaterial.ultraDark
-    static var highlightBorderWidth = CGFloat(3)
-
-    // theme: constants
-    static var enablePanelShadow = true
-    static var highlightFocusedBackgroundColor: NSColor { get { NSColor.systemAccentColor.withAlphaComponent(0.2) } }
-    static var highlightHoveredBackgroundColor: NSColor { get { NSColor.systemAccentColor.withAlphaComponent(0.1) } }
-    static var highlightFocusedBorderColor: NSColor { get { NSColor.systemAccentColor } }
-    static var highlightHoveredBorderColor: NSColor { get { NSColor.systemAccentColor.withAlphaComponent(0.7) } }
-    static var searchMatchHighlightColor: NSColor { get { NSColor.systemYellow.withAlphaComponent(0.5) } }
-    static var searchMatchForegroundColor: NSColor { get { NSColor(calibratedWhite: 0.12, alpha: 1) } }
+enum Appearance {
+    static let modern: Bool = {
+        if #available(macOS 26, *) { return true }
+        return false
+    }()
+    private(set) static var display: DisplayMeasurements?
+    private(set) static var layout = AppearanceLayout(style: .thumbnails, size: .large, display: nil, modern: modern)
+    private(set) static var font = NSFont.systemFont(ofSize: layout.fontHeight)
+    private(set) static var fontColor = NSColor.black.withAlphaComponent(0.8)
+    static let imagesShadowColor = NSColor.gray.withAlphaComponent(0.8)
+    private(set) static var material = LegacyMaterial.mediumLight
+    static var enablePanelShadow: Bool { requiredEffectViewKind() != .liquidGlassClear }
+    static var highlightFocusedBackgroundColor: NSColor { NSColor.systemAccentColor.withAlphaComponent(0.2) }
+    static var highlightHoveredBackgroundColor: NSColor { NSColor.systemAccentColor.withAlphaComponent(0.1) }
+    static var highlightFocusedBorderColor: NSColor { NSColor.systemAccentColor }
+    static var highlightHoveredBorderColor: NSColor { NSColor.systemAccentColor.withAlphaComponent(0.7) }
+    static var searchMatchHighlightColor: NSColor { NSColor.systemYellow.withAlphaComponent(0.5) }
+    static var searchMatchForegroundColor: NSColor { NSColor(calibratedWhite: 0.12, alpha: 1) }
 
     private static var currentStyle: AppearanceStylePreference { Preferences.effectiveAppearanceStyle(SwitcherSession.activeShortcutIndex) }
     private static var currentSize: AppearanceSizePreference { Preferences.effectiveAppearanceSize(SwitcherSession.activeShortcutIndex) }
@@ -45,167 +27,22 @@ class Appearance {
     }
 
     static func update() {
-        updateSize()
-        updateTheme()
+        display = NSScreen.preferred?.measurements()
+        applySize(.init(currentSize), style: currentStyle)
+        let dark = currentTheme == .dark
+        fontColor = dark ? .white.withAlphaComponent(0.85) : .black.withAlphaComponent(0.8)
+        material = dark ? LegacyMaterial.dark : LegacyMaterial.mediumLight
     }
 
-    private static func updateSize() {
-        let isHorizontalScreen = NSScreen.preferred.isHorizontal()
-        maxWidthOnScreen = AppearanceTestable.comfortableWidth(NSScreen.preferred.physicalSize().map { $0.width })
-        let sizeToApply: AppearanceSizePreference = currentSize == .auto ? .large : currentSize
-        resolvedSize = sizeToApply
-        applyConcreteSize(sizeToApply, isHorizontalScreen)
-        updateFont()
+    static func applySize(_ size: AppearanceLayout.Size, style: AppearanceStylePreference = layout.style) {
+        layout = AppearanceLayout(style: style, size: size, display: display, modern: modern)
+        let weight: NSFont.Weight = modern ? (style == .appIcons ? .semibold : .medium) : .regular
+        font = NSFont.systemFont(ofSize: layout.fontHeight, weight: weight)
     }
 
-    static func applySize(_ size: AppearanceSizePreference) {
-        let isHorizontalScreen = NSScreen.preferred.isHorizontal()
-        resolvedSize = size
-        applyConcreteSize(size, isHorizontalScreen)
-        updateFont()
+    // The semantic materials follow the system even when the user explicitly chose a different theme.
+    private enum LegacyMaterial {
+        static let dark = NSVisualEffectView.Material(rawValue: 2) ?? .hudWindow
+        static let mediumLight = NSVisualEffectView.Material(rawValue: 8) ?? .menu
     }
-
-    private static func applyConcreteSize(_ size: AppearanceSizePreference, _ isHorizontalScreen: Bool) {
-        if currentStyle == .appIcons {
-            appIconsSize(size)
-        } else if currentStyle == .titles {
-            titlesSize(size)
-        } else {
-            thumbnailsSize(isHorizontalScreen, size)
-        }
-    }
-
-    private static func updateTheme() {
-        highlightBorderWidth = currentStyle == .titles ? 2 : 3
-        if currentTheme == .dark {
-            darkTheme()
-        } else {
-            lightTheme()
-        }
-        // for Liquid Glass, we don't want a shadow around the panel
-        if #available(macOS 26.0, *), currentStyle == .appIcons && LiquidGlass.canUsePrivateLook {
-            enablePanelShadow = false
-        } else {
-            enablePanelShadow = true
-        }
-    }
-
-    private static func thumbnailsSize(_ isHorizontalScreen: Bool, _ size: AppearanceSizePreference) {
-        hideThumbnails = false
-        windowPadding = 18
-        windowCornerRadius = 23
-        cellCornerRadius = 10
-        edgeInsetsSize = 12
-        if #available(macOS 26.0, *) {
-            windowPadding = 28
-            windowCornerRadius = 43
-            cellCornerRadius = 18
-        }
-        switch size {
-            case .small:
-                rowsCount = isHorizontalScreen ? 5 : 8
-                iconSize = 16
-                fontHeight = 13
-            case .medium:
-                rowsCount = isHorizontalScreen ? 4 : 7
-                iconSize = 26
-                fontHeight = 14
-            case .large, .auto:
-                rowsCount = isHorizontalScreen ? 3 : 6
-                iconSize = 28
-                fontHeight = 16
-        }
-        let tilesPanelRatio = (NSScreen.preferred.frame.width * maxWidthOnScreen) / (NSScreen.preferred.frame.height * maxHeightOnScreen)
-        (windowMinWidthInRow, windowMaxWidthInRow) = AppearanceTestable.goodValuesForThumbnailsWidthMinMax(tilesPanelRatio, rowsCount)
-    }
-
-    private static func appIconsSize(_ size: AppearanceSizePreference) {
-        hideThumbnails = true
-        windowPadding = 25
-        windowCornerRadius = 23
-        cellCornerRadius = 10
-        edgeInsetsSize = 5
-        if #available(macOS 26.0, *) {
-            edgeInsetsSize = 6
-        }
-        windowMinWidthInRow = 0.04
-        windowMaxWidthInRow = 0.3
-        rowsCount = 1
-        switch size {
-            case .small:
-                iconSize = 70
-                fontHeight = 13
-                if #available(macOS 26.0, *) {
-                    windowCornerRadius = 50
-                    cellCornerRadius = 24
-                }
-            case .medium:
-                iconSize = 110
-                fontHeight = 14
-                if #available(macOS 26.0, *) {
-                    windowCornerRadius = 55
-                    cellCornerRadius = 35
-                }
-            case .large, .auto:
-                windowPadding = 28
-                iconSize = 150
-                fontHeight = 16
-                if #available(macOS 26.0, *) {
-                    windowCornerRadius = 75
-                    cellCornerRadius = 45
-                }
-        }
-    }
-
-    private static func titlesSize(_ size: AppearanceSizePreference) {
-        hideThumbnails = true
-        windowPadding = 18
-        windowCornerRadius = 23
-        cellCornerRadius = 10
-        edgeInsetsSize = 7
-        windowMinWidthInRow = 0.6
-        windowMaxWidthInRow = 0.9
-        rowsCount = 1
-        switch size {
-            case .small:
-                iconSize = 18
-                fontHeight = 13
-            case .medium:
-                iconSize = 24
-                fontHeight = 14
-            case .large, .auto:
-                iconSize = 30
-                fontHeight = 16
-        }
-    }
-
-    private static func updateFont() {
-        if #available(macOS 26.0, *) {
-            font = NSFont.systemFont(ofSize: fontHeight, weight: currentStyle == .appIcons ? .semibold : .medium)
-        } else {
-            font = NSFont.systemFont(ofSize: fontHeight)
-        }
-    }
-
-    private static func lightTheme() {
-        fontColor = .black.withAlphaComponent(0.8)
-        imagesShadowColor = .gray.withAlphaComponent(0.8)
-        material = LegacyMaterial.mediumLight
-    }
-
-    private static func darkTheme() {
-        fontColor = .white.withAlphaComponent(0.85)
-        imagesShadowColor = .gray.withAlphaComponent(0.8)
-        material = LegacyMaterial.dark
-    }
-}
-
-/// The only `NSVisualEffectView.Material` values that pin light or dark explicitly. Deprecated in
-/// 10.14 in favour of semantic materials, which we can't use: those follow the view's
-/// `NSAppearance`, whereas our theme comes from the user's own preference (see `updateTheme`).
-/// Referenced by rawValue because naming the cases trips `SWIFT_TREAT_WARNINGS_AS_ERRORS`.
-enum LegacyMaterial {
-    static let dark = NSVisualEffectView.Material(rawValue: 2)!
-    static let mediumLight = NSVisualEffectView.Material(rawValue: 8)!
-    static let ultraDark = NSVisualEffectView.Material(rawValue: 9)!
 }

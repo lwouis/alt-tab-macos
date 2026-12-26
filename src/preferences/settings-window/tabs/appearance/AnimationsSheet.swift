@@ -1,12 +1,11 @@
 import Cocoa
 
 class AnimationsSheet: SheetWindow {
-    private static let title = NSLocalizedString("Animations", comment: "")
+    static let title = NSLocalizedString("Animations", comment: "")
     private static let labelDelay = NSLocalizedString("Apparition delay of Switcher", comment: "")
     private static let labelFadeOut = NSLocalizedString("Fade out animation of Switcher", comment: "")
     private static let labelFadeIn = NSLocalizedString("Fade in animation of Preview", comment: "")
 
-    /// Pre-build search index for the open-button. See `SettingsSearchIndex.sheetSearchableStrings`.
     static let searchableStrings: [String] = [title, labelDelay, labelFadeOut, labelFadeIn]
 
     override func makeContentView() -> NSView {

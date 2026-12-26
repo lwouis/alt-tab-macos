@@ -53,7 +53,6 @@ final class SearchDiscoveryPanel: NSPanel, SwitcherAuxiliarySurface {
         setBackground(background, host: background)
     }
 
-    /// `host` is where the content goes: the view itself, or a Liquid Glass view's `contentView`.
     func setBackground(_ view: NSView, host: NSView) {
         background.removeFromSuperview()
         view.setAccessibilityElement(true)
@@ -72,7 +71,6 @@ final class SearchDiscoveryPanel: NSPanel, SwitcherAuxiliarySurface {
         (background as? SpeechBubbleView)?.setMaterial(view)
     }
 
-    /// The width hugs the measured text, up to the available screen width and the shared cap.
     func prepare(shortcut: String, spokenShortcut: String, dark: Bool, highContrast: Bool, maxWidth: CGFloat,
         title: String? = nil,
         instruction: String? = nil,
@@ -90,30 +88,21 @@ final class SearchDiscoveryPanel: NSPanel, SwitcherAuxiliarySurface {
         paragraph.alignment = rtl ? .right : .left
         paragraph.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
         paragraph.lineBreakMode = .byTruncatingTail
-        // Format arguments follow the instruction's placeholders: the hold modifiers first when there are any.
         let keys: [(label: String, spoken: String)] = (holdKey.map { [$0] } ?? []) + [(shortcut, spokenShortcut)]
-        let markers = ["\u{E000}", "\u{E001}"]
-        let text = NSMutableAttributedString(string: String(format: message, markers[0], markers[1]),
-            attributes: [.font: hintLabel.font!, .foregroundColor: dark ? NSColor.white : NSColor.black,
-                         .paragraphStyle: paragraph])
-        for (key, marker) in zip(keys, markers) {
-            let range = (text.string as NSString).range(of: marker)
-            guard range.location != NSNotFound else { continue }
-            let attachment = NSTextAttachment()
-            attachment.attachmentCell = SearchDiscoveryKeycapCell(imageCell: Self.keycap(key.label, dark: dark, highContrast: highContrast))
-            text.replaceCharacters(in: range, with: NSAttributedString(attachment: attachment))
-        }
-        hintLabel.attributedStringValue = text
-        hintLabel.setAccessibilityLabel(String(format: message, keys[0].spoken, keys.count > 1 ? keys[1].spoken : ""))
-        let titleWidth = ceil(titleLabel.cell!.cellSize.width)
-        let naturalTextWidth = hintLabel.cell!.cellSize(forBounds:
-            NSRect(x: 0, y: 0, width: 10000, height: 10000)).width
+        let parsed = LocalizedInstruction(message, keys)
+        guard let font = hintLabel.font, let titleCell = titleLabel.cell, let hintCell = hintLabel.cell else { return .zero }
+        hintLabel.attributedStringValue = parsed.keycaps(
+            attributes: [.font: font, .foregroundColor: dark ? NSColor.white : NSColor.black, .paragraphStyle: paragraph],
+            dark: dark, highContrast: highContrast) { $0.label }
+        hintLabel.setAccessibilityLabel(parsed.message { $0.spoken })
+        let titleWidth = ceil(titleCell.cellSize.width)
+        let naturalTextWidth = hintCell.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10000, height: 10000)).width
         let bubbleInsets = SpeechBubbleView.contentInsets(pointsRight: rtl)
         let horizontalInsets = bubbleInsets.left + bubbleInsets.right
         let width = max(1, min(560, maxWidth, ceil(max(titleWidth + 32, naturalTextWidth)) + 88 + horizontalInsets))
         let textWidth = max(1, width - 88 - horizontalInsets)
         let measurement = NSRect(x: 0, y: 0, width: textWidth, height: 10000)
-        let textHeight = max(24, ceil(hintLabel.cell!.cellSize(forBounds: measurement).height))
+        let textHeight = max(24, ceil(hintCell.cellSize(forBounds: measurement).height))
         let titleHeight = ceil(titleLabel.intrinsicContentSize.height)
         let contentHeight = titleHeight + SpeechBubbleView.lineSpacing + textHeight
         let size = NSSize(width: width, height: contentHeight + bubbleInsets.top + bubbleInsets.bottom)
@@ -226,9 +215,7 @@ final class ProMascotView: NSImageView {
     }
 
     @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder _: NSCoder) { nil }
 }
 
 final class MascotMessageView: NSStackView {
@@ -266,18 +253,17 @@ final class MascotMessageView: NSStackView {
         heading.stringValue = title
         detail.stringValue = message
         detail.setAccessibilityLabel(message)
-        guard proGradient, let range = message.range(of: ProBadgeView.proLabel) else { return }
+        guard proGradient, let range = message.range(of: ProBadgeView.proLabel), let font = detail.font,
+              let color = detail.textColor else { return }
         let text = NSMutableAttributedString(string: message,
-            attributes: [.font: detail.font!, .foregroundColor: detail.textColor!])
+            attributes: [.font: font, .foregroundColor: color])
         text.replaceCharacters(in: NSRange(range, in: message),
-            with: ProGradient.makeProTextAttachment(font: detail.font!))
+            with: ProGradient.makeProTextAttachment(font: font))
         detail.attributedStringValue = text
     }
 
     @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder _: NSCoder) { nil }
 }
 
 final class SpeechBubbleView: NSView {
@@ -362,7 +348,6 @@ final class SpeechBubbleView: NSView {
         path.stroke()
     }
 
-    /// One closed silhouette, with no edge crossing the mouth of the tail.
     func bubblePath() -> NSBezierPath {
         let r = bounds.insetBy(dx: Self.outlineInset, dy: Self.outlineInset)
         let left = r.minX + Self.tailWidth

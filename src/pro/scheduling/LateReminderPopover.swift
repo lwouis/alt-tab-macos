@@ -31,9 +31,10 @@ final class LateReminderPopover {
     }
 
     func show() {
-        guard popover?.isShown != true, let start = context().trialStart else { return }
-        let now = context().now
-        let months = LateReminderExperiment.Usage.months(since: start, now: now)
+        let current = context()
+        guard popover?.isShown != true, let start = current.trialStart,
+              let months = LateReminderExperiment.Usage.months(since: start, now: current.now) else { return }
+        let now = current.now
         typealias Loaded = (LateReminderExperiment.Arm?, LateReminderExperiment.Usage)
         presentation.load(using: { [self] (complete: @escaping (Loaded) -> Void) in
             experiment.loadArm { [loadUsage] arm in

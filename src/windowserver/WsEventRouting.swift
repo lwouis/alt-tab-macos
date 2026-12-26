@@ -1,5 +1,63 @@
 import Cocoa
 
+struct WindowSubscriptions {
+    private var windows = Set<CGWindowID>()
+    private(set) var guide = Set<CGWindowID>()
+    private enum State { case idle, scheduled, retry, failed }
+    private var state = State.idle
+
+    mutating func watchGuide(_ ids: Set<CGWindowID>) -> Bool {
+        let valid = ids.filter(WindowNumber.isValid)
+        guard guide != valid || state == .failed else { return false }
+        guide = valid
+        return schedule()
+    }
+
+    mutating func subscribe(_ wid: CGWindowID) -> Bool {
+        guard WindowNumber.isValid(wid), windows.insert(wid).inserted || state == .failed else { return false }
+        return schedule()
+    }
+
+    private mutating func schedule() -> Bool {
+        let needsWake = state == .idle || state == .failed
+        state = .scheduled
+        return needsWake
+    }
+
+    mutating func remove(_ wid: CGWindowID) {
+        windows.remove(wid)
+    }
+
+    // CGS can omit inactive tabs and off-Space windows from the all-Spaces list (#1324).
+    mutating func prune(alive: Set<CGWindowID>, tracked: (CGWindowID) -> Bool) -> Int {
+        let before = windows.count
+        for wid in windows where !alive.contains(wid) && !tracked(wid) { windows.remove(wid) }
+        return before - windows.count
+    }
+
+    enum Delivery: Equatable { case idle, accepted, retry, failed }
+
+    mutating func submit(_ send: (inout [CGWindowID]) -> Bool) -> Delivery {
+        guard state == .scheduled || state == .retry else { return .idle }
+        var ids = guide.isEmpty ? Array(windows) : Array(windows.union(guide))
+        if send(&ids) {
+            state = .idle
+            return .accepted
+        }
+        guard state != .retry else { state = .failed; return .failed }
+        state = .retry
+        return .retry
+    }
+}
+
+struct WindowEventRegistrations {
+    private(set) var missing = WsEventRouting.Notification.allCases
+
+    mutating func install(_ register: (WsEventRouting.Notification) -> Bool) {
+        missing.removeAll(where: register)
+    }
+}
+
 struct FrontmostAppCheck {
     final class Request {
         let pid: pid_t
@@ -15,11 +73,21 @@ struct FrontmostAppCheck {
         }
     }
 
-    private var pending: Request?
-    private var awaitingChange: Request?
+    private enum Phase {
+        case reading(Request)
+        case waitingForChange(Request)
+
+        var request: Request {
+            switch self {
+            case .reading(let request), .waitingForChange(let request): request
+            }
+        }
+    }
+
+    private var phase: Phase?
 
     func displayDeadline(filtersByActivation: Bool, now: DispatchTime = .now()) -> DispatchTime? {
-        guard filtersByActivation, let request = pending ?? awaitingChange else { return nil }
+        guard filtersByActivation, let request = phase?.request else { return nil }
         // G-13 measured 37ms from window focus to workspace activation. A background
         // window may never become active, so bound the wait from focus, not the shortcut.
         let deadline = request.started + .milliseconds(60)
@@ -27,40 +95,32 @@ struct FrontmostAppCheck {
     }
 
     mutating func begin(_ pid: pid_t, current: pid_t?, window: CGWindowID, now: DispatchTime = .now()) -> Request? {
+        guard pid > 0, WindowNumber.isValid(window) else { return nil }
         guard pid != current else { cancel(); return nil }
-        guard pending?.pid != pid || pending?.window != window else { return nil }
+        if case .reading(let pending) = phase, pending.pid == pid, pending.window == window { return nil }
         let request = Request(pid, window: window, previous: current, started: now)
-        awaitingChange = nil
-        pending = request
+        phase = .reading(request)
         return request
     }
 
     mutating func confirm(_ request: Request, observed: pid_t?) -> Bool {
-        guard pending === request else { return false }
-        pending = nil
+        guard case .reading(let current) = phase, current === request else { return false }
         // The workspace can still name the app being left when the first focus event arrives.
-        if observed == nil || observed == request.previous { awaitingChange = request }
+        phase = observed == nil || observed == request.previous ? .waitingForChange(request) : nil
         return observed == request.pid
     }
 
     mutating func observedChange(to pid: pid_t) -> Request? {
-        guard let request = pending ?? awaitingChange else { return nil }
+        guard let request = phase?.request else { return nil }
         cancel()
         return request.pid == pid ? request : nil
     }
 
-    mutating func cancel() {
-        pending = nil
-        awaitingChange = nil
-    }
+    mutating func cancel() { phase = nil }
 }
 
-/// Pure classification of WindowServer connection-notification ids into the model action each implies, and
-/// what their payload carries. The id→meaning map was established empirically on macOS 26 (registering a
-/// wide id range, then driving window lifecycle/focus/space changes) — see `WsEventRoutingSpecs.md`. Holds
-/// no state; `WindowServerEvents` turns these decisions into model mutations.
+// SLSRegisterConnectionNotifyProc identifiers measured on macOS 26.
 enum WsEventRouting {
-    /// The WindowServer notifications AltTab acts on (raw ids confirmed live).
     enum Notification: UInt32, CaseIterable {
         case windowCreated = 811
         case windowDestroyed = 804
@@ -75,43 +135,60 @@ enum WsEventRouting {
         case activeSpaceChanged = 1401
     }
 
-    /// What the model should do. The wid (and Space, where applicable) come from the notify-proc payload.
     enum Action: Equatable {
-        case acquireAndDiscriminate  // possibly-untracked wid → get its AX element + decide if it's a real window
-        case remove                  // window gone
-        case updateGeometry          // moved/resized → refresh bounds
-        case noteFocusEvent          // the WindowServer says this window came forward (808)
-        case refreshVisibility       // ordered in/out → re-read minimized/visible (minimize isn't its own event)
-        case updateSpaceMembership   // payload carries (spaceId, wid)
-        case spaceTransition         // current/active Space changed
+        case created(CGWindowID)
+        case destroyed(CGWindowID)
+        case focused(CGWindowID)
+        case geometry(CGWindowID, resized: Bool)
+        case orderedIn(CGWindowID)
+        case orderedOut(CGWindowID)
+        case membership(CGWindowID, space: UInt64, added: Bool)
+        case currentSpaceChanged(UInt64?)
+        case activeSpaceChanged(UInt64?)
+
+        func affectsGuide(_ windows: Set<CGWindowID>) -> Bool {
+            switch self {
+            case .created, .orderedIn: true
+            case .destroyed(let wid), .focused(let wid), .geometry(let wid, _), .orderedOut(let wid): windows.contains(wid)
+            case .membership, .currentSpaceChanged, .activeSpaceChanged: false
+            }
+        }
     }
 
-    static func notification(_ raw: UInt32) -> Notification? {
-        Notification(rawValue: raw)
-    }
+    static func notification(_ raw: UInt32) -> Notification? { Notification(rawValue: raw) }
 
-    static func action(for n: Notification) -> Action {
-        switch n {
-            case .windowCreated: return .acquireAndDiscriminate
-            case .windowDestroyed: return .remove
-            case .windowMoved, .windowResized: return .updateGeometry
-            case .windowFocused: return .noteFocusEvent
-            case .windowOrderedIn, .windowOrderedOut: return .refreshVisibility
-            case .windowAddedToSpace, .windowRemovedFromSpace: return .updateSpaceMembership
-            case .spaceCurrentChanged, .activeSpaceChanged: return .spaceTransition
+    static func decode(_ raw: UInt32, from bytes: UnsafeRawBufferPointer) -> Action? {
+        guard let notification = notification(raw) else { return nil }
+        func window(at offset: Int) -> CGWindowID? {
+            guard bytes.count >= offset + 4 else { return nil }
+            let wid = bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+            return WindowNumber.isValid(wid) ? wid : nil
+        }
+        func space() -> UInt64? {
+            guard bytes.count >= 8 else { return nil }
+            let id = bytes.loadUnaligned(as: UInt64.self)
+            return id == 0 || id == .max ? nil : id
+        }
+        switch notification {
+        case .windowCreated: return window(at: 0).map(Action.created)
+        case .windowDestroyed: return window(at: 0).map(Action.destroyed)
+        case .windowFocused: return window(at: 0).map(Action.focused)
+        case .windowMoved, .windowResized:
+            return window(at: 0).map { .geometry($0, resized: notification == .windowResized) }
+        case .windowOrderedIn: return window(at: 0).map(Action.orderedIn)
+        case .windowOrderedOut: return window(at: 0).map(Action.orderedOut)
+        case .windowAddedToSpace, .windowRemovedFromSpace:
+            guard let id = space(), let wid = window(at: 8) else { return nil }
+            return .membership(wid, space: id, added: notification == .windowAddedToSpace)
+        case .spaceCurrentChanged: return .currentSpaceChanged(space())
+        case .activeSpaceChanged: return .activeSpaceChanged(space())
         }
     }
 }
 
-/// Ordered ingress buffer for the WindowServer notify proc. Move/resize reports only say "read the latest
-/// geometry". A batch retains whether any report was a resize, which bypasses move-discovery backoff.
-/// Focus, order, lifecycle and Space events split segments and are never coalesced or reordered.
 struct WsEventIngress {
     struct Event: Equatable {
-        let notification: WsEventRouting.Notification
-        let w0: UInt32
-        let space: UInt64
-        let widInSpace: UInt32
+        let action: WsEventRouting.Action
         let at: TimeInterval
     }
 
@@ -120,32 +197,26 @@ struct WsEventIngress {
         let coalescedGeometryEvents: Int
     }
 
-    private struct GeometryKey: Hashable {
-        let segment: UInt64
-        let wid: UInt32
-    }
-
     private var events = [Event]()
-    private var geometryIndexes = [GeometryKey: Int]()
-    private var segment: UInt64 = 0
+    private var geometryIndexes = [CGWindowID: Int]()
     private var coalescedGeometryEvents = 0
 
-    mutating func append(_ event: Event) {
-        guard event.notification == .windowMoved || event.notification == .windowResized else {
+    @discardableResult
+    mutating func append(_ event: Event) -> Bool {
+        let first = events.isEmpty
+        guard case .geometry(let wid, let resized) = event.action else {
+            if !geometryIndexes.isEmpty { geometryIndexes.removeAll(keepingCapacity: true) }
             events.append(event)
-            segment &+= 1
-            return
+            return first
         }
-        let key = GeometryKey(segment: segment, wid: event.w0)
-        if let index = geometryIndexes[key] {
-            let resized = events[index].notification == .windowResized || event.notification == .windowResized
-            events[index] = Event(notification: resized ? .windowResized : .windowMoved, w0: event.w0,
-                space: event.space, widInSpace: event.widInSpace, at: event.at)
+        if let index = geometryIndexes[wid], case .geometry(_, let wasResized) = events[index].action {
+            events[index] = Event(action: .geometry(wid, resized: resized || wasResized), at: event.at)
             coalescedGeometryEvents += 1
         } else {
-            geometryIndexes[key] = events.count
+            geometryIndexes[wid] = events.count
             events.append(event)
         }
+        return first
     }
 
     mutating func drain() -> Drain {

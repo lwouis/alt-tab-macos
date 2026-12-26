@@ -19,7 +19,6 @@ class LightweightTimer {
         start = mach_absolute_time()
     }
 
-    /// Returns true if the given number of milliseconds has passed
     func hasElapsed(milliseconds: Double) -> Bool {
         elapsedMilliseconds >= milliseconds
     }

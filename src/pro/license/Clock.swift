@@ -17,16 +17,23 @@ struct SystemClock: Clock {
 }
 
 #if DEBUG
-/// Shared by the app and its unit-test target; opt-in only for a UUID-scoped live QA session.
 enum QaLifecycleEnvironment {
-    static let session = CommandLine.arguments.first { $0.hasPrefix("--qa-lifecycle-session=") }
-        .flatMap { UUID(uuidString: String($0.dropFirst("--qa-lifecycle-session=".count)))?.uuidString }
+    struct Session {
+        let id: String
+        var namespace: String { "\(App.bundleIdentifier).qa.lifecycle.\(id)" }
+
+        init?(_ value: String) {
+            guard let uuid = UUID(uuidString: value) else { return nil }
+            id = uuid.uuidString
+        }
+    }
+
+    private static let option = "--qa-lifecycle-session="
+    static let session = CommandLine.arguments.first { $0.hasPrefix(option) }
+        .flatMap { Session(String($0.dropFirst(option.count))) }
     static var enabled: Bool { session != nil }
     static var now: Date?
-    /// Visual captures use a fixed local date so trial text does not change with the day of the run.
     static var visualNow: Date?
-    /// Set by the QA menu's day and time controls. Unlike `now`, the clock keeps ticking, so timers fire.
     static var menuClockOffset: TimeInterval = 0
-    static var namespace: String { "\(App.bundleIdentifier).qa.lifecycle.\(session!)" }
 }
 #endif

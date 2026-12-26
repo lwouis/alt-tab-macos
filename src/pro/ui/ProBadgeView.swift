@@ -18,15 +18,12 @@ enum ProGradient {
 
     static func makeLayer(alpha: CGFloat = 1, flipped: Bool = false) -> CAGradientLayer {
         let g = CAGradientLayer()
-        g.colors = alpha == 1 ? colors : colors.map { $0.copy(alpha: alpha)! }
+        g.colors = alpha == 1 ? colors : colors.map { $0.copy(alpha: alpha) ?? $0 }
         g.locations = locations
         setEndpoints(on: g, flipped: flipped)
         return g
     }
 
-    /// A white highlight that sweeps once across `layer`, left to right, then removes itself. A
-    /// call landing while a sweep is still running is dropped: the running sweep's own sublayer is
-    /// the "already shining" flag, so no caller has to keep one.
     static func playShine(over layer: CALayer) {
         #if DEBUG
         guard !animationsDisabledForQa else { return }
@@ -96,9 +93,6 @@ enum ProGradient {
         return makeGradientTextAttachment(ProBadgeView.proLabel, font: font, baselineOffset: baselineOffset)
     }
 
-    /// Render any string as a gradient `NSImage` wrapped in an `NSTextAttachment`, ready to be
-    /// concatenated into an `NSAttributedString`. Generalises `makeProTextAttachment` for callers
-    /// that need the full gradient on a longer phrase (e.g. menu rows showing "Get Pro").
     static func makeGradientTextAttachment(_ string: String, font: NSFont, baselineOffset: CGFloat = 0) -> NSAttributedString {
         let image = makeGradientTextImage(string, font: font)
         let text = NSAttributedString(string: string, attributes: [.font: font])
@@ -116,21 +110,13 @@ enum ProGradient {
     }
 }
 
-/// An SF Symbol beside a segment's label. Native segments (`LabelAndControl.makeSegmentedControl`)
-/// and the Pro overlay (`ProBadgeView.attach`) share these so both kinds of segment look alike.
 enum SegmentSymbol {
     static let pointSize: CGFloat = 13
-    /// Room for anti-aliasing around the glyph; see `NSImage.fromSymbol`.
     static let margin: CGFloat = 1
-    /// What AppKit leaves between a segment's image and its label. It reads as cramped next to round
-    /// glyphs and letters like S or M, hence `extraGap`.
+    // AppKit's gap is measured between the image bounds and the label, before accounting for the glyph's transparent margin.
     static let appKitGap: CGFloat = 2
     static let extraGap: CGFloat = 1.5
 
-    /// Space to put before and after a glyph that has no margin of its own. AppKit truncates a segment's
-    /// label as soon as image + `appKitGap` + label exceed the segment width, with no padding to spare
-    /// (measured on macOS 27), so this space only comes out of slack: a label that fit beside the bare
-    /// glyph still fits.
     static func spacing(glyphWidth: CGFloat, labelWidth: CGFloat, availableWidth: CGFloat) -> (before: CGFloat, after: CGFloat) {
         let room = max(0, min(2 * margin + extraGap, availableWidth - glyphWidth - appKitGap - labelWidth))
         let before = min(margin, room / 2)
@@ -138,7 +124,6 @@ enum SegmentSymbol {
     }
 }
 
-// Borderless button for actions we want to discourage: small, gray text, no underline.
 class NotAdvisedButton: NSButton {
     convenience init(_ title: String) {
         self.init(title: title, target: nil, action: nil)
@@ -151,9 +136,6 @@ class NotAdvisedButton: NSButton {
     }
 }
 
-/// `NSImageView` equivalent of `DynamicColorTextField` — recomputes `contentTintColor` on draw
-/// using a closure. Used by the Pro-badge segment overlay to track AppKit's state-aware text
-/// color across selection / key-window / appearance changes.
 class DynamicColorImageView: NSImageView {
     var colorProvider: (() -> NSColor)?
     override func viewWillDraw() {
@@ -165,32 +147,39 @@ class DynamicColorImageView: NSImageView {
 }
 
 class ProBadgeView: NSView {
-    /// Inset between the badge and the segmented control's trailing edge.
     static let segmentTrailingPadding: CGFloat = 4
 
-    /// The literal text rendered on the badge. Exposed as a constant so the search index can
-    /// reference the same string (e.g. `ShortcutsWhenActiveSheet.searchableStrings`) without
-    /// duplicating the `NSLocalizedString` call.
     static let proLabel = NSLocalizedString("Pro", comment: "")
 
-    /// Bundle returned from `attach(to:segmentIndex:)`: the badge plus the icon and label
-    /// overlays we render on top of the Pro segment. Callers store this to drive
-    /// `refreshSelection` after click / window-key / Pro-lock transitions.
-    struct SegmentOverlay {
+    final class SegmentOverlay {
+        private weak var control: NSSegmentedControl?
+        private let index: Int
         let badge: ProBadgeView
         let icon: NSImageView
         let label: NSTextField
+
+        fileprivate init(_ control: NSSegmentedControl, index: Int, badge: ProBadgeView, icon: NSImageView, label: NSTextField) {
+            self.control = control
+            self.index = index
+            self.badge = badge
+            self.icon = icon
+            self.label = label
+            badge.onWindowKeyChanged = { [weak self] in self?.refresh() }
+        }
+
+        func select(_ selection: Int) {
+            control?.selectedSegment = selection
+            refresh()
+        }
+
+        func refresh() {
+            guard let control else { return }
+            badge.setSelected(control.selectedSegment == index)
+            icon.needsDisplay = true
+            label.needsDisplay = true
+        }
     }
 
-    /// Mirror AppKit's segmented-cell text rendering on a custom overlay label/icon. The system
-    /// colors here are the same ones `NSSegmentedCell` picks internally:
-    ///   - selected + key window  → `.alternateSelectedControlTextColor` (white on blue)
-    ///   - everything else        → `.controlTextColor` (dark on light; AppKit auto-fades in
-    ///     dark mode / disabled / inactive-window states)
-    /// We don't hard-code RGB anywhere — we hand AppKit the same semantic tokens it'd pick on
-    /// its own. The closure is re-evaluated on every `viewWillDraw` (see `DynamicColorTextField`
-    /// / `DynamicColorImageView`), so a single `needsDisplay = true` after a selection or key
-    /// change resyncs the color in all combinations.
     static func segmentColorProvider(for segmentedControl: NSSegmentedControl, segmentIndex: Int) -> () -> NSColor {
         return { [weak segmentedControl] in
             guard let seg = segmentedControl else { return .controlTextColor }
@@ -200,14 +189,9 @@ class ProBadgeView: NSView {
         }
     }
 
-    /// Overlay a Pro badge at the trailing edge of `segmentIndex`. Clears AppKit's native
-    /// label/image for that segment and re-renders them through custom subviews so we can
-    /// control truncation (badge must always fit; label truncates first) while keeping all
-    /// other segments at their original width. Colors are still AppKit-resolved system tokens
-    /// — see `segmentColorProvider` for the contract.
-    /// Only valid for the LAST segment — the badge anchors to the control's trailing edge.
-    @discardableResult
-    static func attach(to segmentedControl: NSSegmentedControl, segmentIndex: Int, label: String, symbol: Symbols) -> SegmentOverlay {
+    static func attachToLastSegment(of segmentedControl: NSSegmentedControl, label: String, symbol: Symbols) -> SegmentOverlay? {
+        guard segmentedControl.segmentCount > 0 else { return nil }
+        let segmentIndex = segmentedControl.segmentCount - 1
         let selected = segmentedControl.selectedSegment == segmentIndex
         segmentedControl.setLabel("", forSegment: segmentIndex)
         segmentedControl.setImage(nil, forSegment: segmentIndex)
@@ -217,8 +201,6 @@ class ProBadgeView: NSView {
         let iconView = DynamicColorImageView()
         iconView.colorProvider = colorProvider
         iconView.translatesAutoresizingMaskIntoConstraints = false
-        // Rendered from our bundled font subset; `isTemplate = true` (set by NSImage.fromSymbol)
-        // makes AppKit apply `contentTintColor`. Mirrors the sibling segments' native rendering.
         iconView.image = NSImage.fromSymbol(symbol, pointSize: SegmentSymbol.pointSize, margin: SegmentSymbol.margin)
         iconView.contentTintColor = colorProvider()
         iconView.setContentHuggingPriority(.required, for: .horizontal)
@@ -239,22 +221,17 @@ class ProBadgeView: NSView {
         let glyphWidth = max(0, iconView.fittingSize.width - 2 * SegmentSymbol.margin)
         let textWidth = textLabel.fittingSize.width
         let badgeWidth = badge.fittingSize.width
-        let availableWidth = segmentWidth - badgeWidth - 4 - 4 - 4 // leading pad, gap, trailing pad
+        let availableWidth = max(0, segmentWidth - badgeWidth - 3 * segmentTrailingPadding)
         let spacing = SegmentSymbol.spacing(glyphWidth: glyphWidth, labelWidth: textWidth, availableWidth: availableWidth)
         let symbolWidth = spacing.before + glyphWidth + spacing.after + SegmentSymbol.appKitGap
         let contentWidth = symbolWidth + textWidth
-        // Position content as close to centered as possible without overlapping the Pro badge:
-        // 1) Full-segment center if the centered content clears the badge.
-        // 2) Otherwise shift left only as much as needed to keep the content's right edge clear.
-        // 3) If even the leftmost position overflows, stay at the left pad and let the trailing
-        //    constraint truncate.
-        let maxContentRightEdge = segmentWidth - badgeWidth - 4
+        let maxContentRightEdge = segmentWidth - badgeWidth - segmentTrailingPadding
         let centerOffset = (segmentWidth - contentWidth) / 2
         let leadingOffset: CGFloat
         if centerOffset + contentWidth <= maxContentRightEdge {
             leadingOffset = segmentLeading + centerOffset
         } else {
-            leadingOffset = segmentLeading + max(maxContentRightEdge - contentWidth, 8)
+            leadingOffset = segmentLeading + max(maxContentRightEdge - contentWidth, 2 * segmentTrailingPadding)
         }
         NSLayoutConstraint.activate([
             iconView.leadingAnchor.constraint(equalTo: segmentedControl.leadingAnchor, constant: leadingOffset + spacing.before - SegmentSymbol.margin),
@@ -262,20 +239,11 @@ class ProBadgeView: NSView {
             textLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: spacing.after - SegmentSymbol.margin + SegmentSymbol.appKitGap),
             textLabel.centerYAnchor.constraint(equalTo: segmentedControl.centerYAnchor),
             textLabel.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor),
-            textLabel.widthAnchor.constraint(lessThanOrEqualToConstant: availableWidth - symbolWidth),
+            textLabel.widthAnchor.constraint(lessThanOrEqualToConstant: max(0, availableWidth - symbolWidth)),
             badge.centerYAnchor.constraint(equalTo: segmentedControl.centerYAnchor),
             badge.trailingAnchor.constraint(equalTo: segmentedControl.trailingAnchor, constant: -segmentTrailingPadding),
         ])
-        return SegmentOverlay(badge: badge, icon: iconView, label: textLabel)
-    }
-
-    /// Sync the overlay's selection-dependent visuals to the segment's current selection. The
-    /// badge flips between gradient (unselected) and white-overlay (selected + key); the icon
-    /// and label redraw so their `colorProvider`-driven `viewWillDraw` picks up the new state.
-    static func refreshSelection(in segmentedControl: NSSegmentedControl, proIndex: Int, overlay: SegmentOverlay) {
-        overlay.badge.setSelected(segmentedControl.selectedSegment == proIndex)
-        overlay.icon.needsDisplay = true
-        overlay.label.needsDisplay = true
+        return SegmentOverlay(segmentedControl, index: segmentIndex, badge: badge, icon: iconView, label: textLabel)
     }
 
     private let label = NSTextField(labelWithString: ProBadgeView.proLabel)
@@ -290,9 +258,6 @@ class ProBadgeView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        // Register the "Pro" tag with the search index if a section build is in progress —
-        // mirrors what the post-construction walk in `SettingsWindow.collectSearchContent` does
-        // when it spots a `ProBadgeView`, just without needing the walk to find it after.
         SettingsSearchIndex.registerString(ProBadgeView.proLabel)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -327,13 +292,8 @@ class ProBadgeView: NSView {
         updateColors()
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder: NSCoder) { nil }
 
-    /// The badge is a decoration on top of an interactive parent (style tile, segmented control,
-    /// menu item). Returning `nil` lets clicks reach the parent so e.g. clicking the badge over the
-    /// "Auto" segment or the "App Icons" style tile activates that segment / style.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -354,14 +314,7 @@ class ProBadgeView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         windowObservers = observeWindowKeyChanges(replacing: windowObservers) { [weak self] in self?.updateColors() }
-        // Resync colors + force a layout pass for the current key state. This matters when the
-        // badge is built lazily (e.g. the per-shortcut Appearance pane's `Size` Pro segment,
-        // created when the user clicks the Appearance tab while Settings is already key) —
-        // `init` ran with `window=nil`, so `updateColors` picked the not-key branch, and the
-        // `didBecomeKey` observer never fires because there's no actual state change. Without
-        // this nudge the badge's `layout()` may not run before the first display, leaving the
-        // `borderMask.path` and `textMask.frame` unset and only the 10%-alpha fill layer visible
-        // — i.e. the "faded" badge regression.
+        // Lazy preference panes can attach after the window becomes key and miss the notification.
         updateColors()
         needsLayout = true
     }

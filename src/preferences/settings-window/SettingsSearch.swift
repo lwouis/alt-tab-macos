@@ -5,48 +5,56 @@ fileprivate struct SettingsSearchToken {
     let normalizedToOriginal: [Int]
 }
 
-struct SettingsSearchResult {
-    let ranges: [Range<Int>]
-}
-
 enum SettingsSearch {
     private struct TokenMatch {
         let score: Double
         let ranges: [Range<Int>]
     }
 
-    static func isQueryEmpty(_ query: String) -> Bool {
-        tokens(query).flatMap { $0.normalized }.isEmpty
-    }
+    final class Query {
+        private let terms: [[Character]]
+        private let threshold: Double
+        private var matches = [String: [Range<Int>]]()
+        var isEmpty: Bool { terms.isEmpty }
 
-    static func match(_ query: String, in text: String) -> SettingsSearchResult? {
-        let mergeAcrossSeparators = hasInterTermSeparator(query)
-        let queryTokens = tokens(query).map(\.normalized)
-        guard !queryTokens.isEmpty else { return nil }
-        let textTokens = tokens(text)
-        guard !textTokens.isEmpty else { return nil }
-        var tokenScores = [Double]()
-        var matchedRanges = [Range<Int>]()
-        for queryToken in queryTokens {
-            guard let bestMatch = bestMatch(for: queryToken, in: textTokens) else { return nil }
-            tokenScores.append(bestMatch.score)
-            matchedRanges.append(contentsOf: bestMatch.ranges)
+        init(_ text: String) {
+            terms = tokens(text).map(\.normalized)
+            threshold = minimumScore(terms.map(\.count).max() ?? 0)
         }
-        let averageScore = tokenScores.reduce(0, +) / Double(tokenScores.count)
-        guard averageScore >= minimumScore(queryTokens.map { $0.count }.max() ?? 0) else { return nil }
-        if mergeAcrossSeparators && matchedRanges.count > 1 {
-            return SettingsSearchResult(ranges: mergeRangesAcrossSeparators(matchedRanges, in: Array(text)))
+
+        func ranges(in text: String) -> [Range<Int>] {
+            guard !isEmpty else { return [] }
+            if let result = matches[text] { return result }
+            let result = compute(in: text)
+            matches[text] = result
+            return result
         }
-        return SettingsSearchResult(ranges: mergeRanges(matchedRanges))
+
+        private func compute(in text: String) -> [Range<Int>] {
+            let words = tokens(text)
+            guard !words.isEmpty else { return [] }
+            var score = 0.0
+            var ranges = [Range<Int>]()
+            for term in terms {
+                guard let match = bestMatch(for: term, in: words) else { return [] }
+                score += match.score
+                ranges.append(contentsOf: match.ranges)
+            }
+            guard score / Double(terms.count) >= threshold else { return [] }
+            if terms.count > 1 && ranges.count > 1 {
+                return mergeRangesAcrossSeparators(ranges, in: Array(text))
+            }
+            return mergeRanges(ranges)
+        }
     }
 
     private static func bestMatch(for queryToken: [Character], in textTokens: [SettingsSearchToken]) -> TokenMatch? {
         var best: TokenMatch?
-        textTokens.forEach { token in
-            guard let candidate = scoreTokenMatch(queryToken, token) else { return }
-            if best == nil || candidate.score > best!.score {
-                best = candidate
-            }
+        for token in textTokens {
+            guard let candidate = scoreTokenMatch(queryToken, token) else { continue }
+            if candidate.score == 1 { return candidate }
+            if let best, candidate.score <= best.score { continue }
+            best = candidate
         }
         return best
     }
@@ -62,23 +70,28 @@ enum SettingsSearch {
         }
         let maxLength = max(queryLength, tokenLength)
         let minLength = min(queryLength, tokenLength)
-        let distance = damerauLevenshteinDistance(query, tokenChars)
-        let distanceScore = 1 - Double(distance) / Double(maxLength)
+        let minimum = minimumScore(queryLength)
         let prefixLength = commonPrefixLength(query, tokenChars)
         let prefixScore = Double(prefixLength) / Double(minLength)
-        let lcsIndexes = lcsTokenIndexes(query, tokenChars)
-        let coverageScore = Double(lcsIndexes.count) / Double(queryLength)
-        var score = distanceScore * 0.64 + prefixScore * 0.23 + coverageScore * 0.13
-        if tokenChars.starts(with: query) {
-            score = max(score, 0.92 - Double(max(0, tokenLength - queryLength)) * 0.015)
-        }
+        let bestDistanceScore = 1 - Double(maxLength - minLength) / Double(maxLength)
+        let bestScore = bestDistanceScore * 0.64 + prefixScore * 0.23 + 0.13
         if let exactRange = firstExactRange(of: query, in: tokenChars) {
-            score = max(score, 0.86 - Double(max(0, tokenLength - queryLength)) * 0.01)
-            guard score >= minimumScore(queryLength) else { return nil }
+            let extra = Double(tokenLength - queryLength)
+            var score = max(bestScore, 0.86 - extra * 0.01)
+            if exactRange.lowerBound == 0 { score = max(score, 0.92 - extra * 0.015) }
+            guard score >= minimum else { return nil }
             return TokenMatch(score: score, ranges: [originalRange(from: exactRange, using: token)])
         }
-        guard lcsIndexes.count >= minimumLcsLength(queryLength) else { return nil }
-        guard score >= minimumScore(queryLength) else { return nil }
+        let required = minimumLcsLength(queryLength)
+        guard bestScore >= minimum, tokenLength >= required else { return nil }
+        let distance = damerauLevenshteinDistance(query, tokenChars)
+        let distanceScore = 1 - Double(distance) / Double(maxLength)
+        let partial = distanceScore * 0.64 + prefixScore * 0.23
+        guard partial + 0.13 >= minimum else { return nil }
+        let lcsIndexes = lcsTokenIndexes(query, tokenChars)
+        guard lcsIndexes.count >= required else { return nil }
+        let score = partial + Double(lcsIndexes.count) / Double(queryLength) * 0.13
+        guard score >= minimum else { return nil }
         let ranges = originalRanges(from: lcsIndexes, using: token)
         guard !ranges.isEmpty else { return nil }
         return TokenMatch(score: score, ranges: ranges)
@@ -145,7 +158,7 @@ enum SettingsSearch {
     private static func firstExactRange(of query: [Character], in token: [Character]) -> Range<Int>? {
         if query.isEmpty || query.count > token.count { return nil }
         for start in 0...(token.count - query.count) {
-            if Array(token[start..<(start + query.count)]) == query {
+            if token[start...].starts(with: query) {
                 return start..<(start + query.count)
             }
         }
@@ -166,24 +179,22 @@ enum SettingsSearch {
         let m = rhs.count
         if n == 0 { return m }
         if m == 0 { return n }
-        var matrix = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
-        for i in 0...n { matrix[i][0] = i }
-        for j in 0...m { matrix[0][j] = j }
-        if n == 0 || m == 0 { return matrix[n][m] }
+        var previous = Array(0...m)
+        var twoBack = [Int](repeating: 0, count: m + 1)
+        var row = twoBack
         for i in 1...n {
+            row[0] = i
             for j in 1...m {
                 let cost = lhs[i - 1] == rhs[j - 1] ? 0 : 1
-                let deletion = matrix[i - 1][j] + 1
-                let insertion = matrix[i][j - 1] + 1
-                let substitution = matrix[i - 1][j - 1] + cost
-                var value = min(deletion, insertion, substitution)
+                row[j] = min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + cost)
                 if i > 1, j > 1, lhs[i - 1] == rhs[j - 2], lhs[i - 2] == rhs[j - 1] {
-                    value = min(value, matrix[i - 2][j - 2] + 1)
+                    row[j] = min(row[j], twoBack[j - 2] + 1)
                 }
-                matrix[i][j] = value
             }
+            swap(&twoBack, &previous)
+            swap(&row, &previous)
         }
-        return matrix[n][m]
+        return previous[m]
     }
 
     private static func lcsTokenIndexes(_ query: [Character], _ token: [Character]) -> [Int] {
@@ -242,7 +253,6 @@ enum SettingsSearch {
     }
 
     private static func tokens(_ text: String) -> [SettingsSearchToken] {
-        let characters = Array(text)
         var tokens = [SettingsSearchToken]()
         var normalized = [Character]()
         var normalizedToOriginal = [Int]()
@@ -252,7 +262,7 @@ enum SettingsSearch {
             normalized.removeAll(keepingCapacity: true)
             normalizedToOriginal.removeAll(keepingCapacity: true)
         }
-        for (originalIndex, character) in characters.enumerated() {
+        for (originalIndex, character) in text.enumerated() {
             let normalizedChars = normalizedCharacters(character)
             if normalizedChars.isEmpty {
                 flushCurrentToken()
@@ -267,26 +277,15 @@ enum SettingsSearch {
         return tokens
     }
 
-    private static func hasInterTermSeparator(_ query: String) -> Bool {
-        var sawSearchCharacter = false
-        var sawSeparatorAfterSearchCharacter = false
-        for character in query {
-            if normalizedCharacters(character).isEmpty {
-                if sawSearchCharacter {
-                    sawSeparatorAfterSearchCharacter = true
-                }
-                continue
-            }
-            if sawSearchCharacter && sawSeparatorAfterSearchCharacter {
-                return true
-            }
-            sawSearchCharacter = true
-            sawSeparatorAfterSearchCharacter = false
-        }
-        return false
-    }
-
     private static func normalizedCharacters(_ character: Character) -> [Character] {
+        if let ascii = character.asciiValue {
+            switch ascii {
+            case 65...90: return [Character(UnicodeScalar(ascii + 32))]
+            case 97...122, 48...57: return [character]
+            case 32...126: return []
+            default: break
+            }
+        }
         let folded = String(character).folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).lowercased()
         var chars = [Character]()
         folded.unicodeScalars.forEach {

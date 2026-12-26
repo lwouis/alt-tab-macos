@@ -21,10 +21,10 @@ class ContextMenuEvents {
     private static func startObserving() {
         guard beginObserver == nil, endObserver == nil else { return }
         let center = NotificationCenter.default
-        beginObserver = center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { _ in
+        beginObserver = center.observeOnMain(NSMenu.didBeginTrackingNotification) {
             openMenuCount += 1
         }
-        endObserver = center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { _ in
+        endObserver = center.observeOnMain(NSMenu.didEndTrackingNotification) {
             openMenuCount = max(0, openMenuCount - 1)
         }
     }

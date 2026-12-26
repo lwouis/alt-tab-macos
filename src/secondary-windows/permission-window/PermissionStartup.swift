@@ -1,5 +1,3 @@
-/// Permission reads and main-thread presentation can finish in different orders. Read live state
-/// again inside each queued action; the start action must set the startup latch before launching.
 struct PermissionStartup {
     let isComplete: () -> Bool
     let hasStarted: () -> Bool

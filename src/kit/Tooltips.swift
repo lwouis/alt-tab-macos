@@ -1,7 +1,7 @@
 import Cocoa
 
 enum Tooltips {
-    /// Some tooltips may not be hidden when the main window is hidden; we force it through a private API.
+    // AppKit can leave tooltips onscreen after their window disappears.
     static func hideAll() {
         let selector = NSSelectorFromString("abortAllToolTips")
         if NSApp.responds(to: selector) {

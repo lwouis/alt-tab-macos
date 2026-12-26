@@ -1,6 +1,6 @@
 import Cocoa
 
-class Markdown {
+enum Markdown {
     private static let titleAttributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.boldSystemFont(ofSize: 15)
     ]
@@ -32,7 +32,6 @@ class Markdown {
         let attributedString = NSMutableAttributedString()
         for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
             let processedLine = NSMutableAttributedString(string: String(line) + "\n", attributes: baseAttributes)
-            // links
             let linkMatches = linkRegex.matches(in: processedLine.string, range: NSRange(location: 0, length: processedLine.string.utf16.count))
             for match in linkMatches.reversed() {
                 let linkTextRange = match.range(at: 1)
@@ -43,7 +42,6 @@ class Markdown {
                 processedLine.addAttributes(linkAttributes, range: NSRange(location: match.range.location, length: linkText.utf16.count))
                 processedLine.addAttribute(.link, value: linkURL, range: NSRange(location: match.range.location, length: linkText.utf16.count))
             }
-            // titles
             let titlePattern = "## "
             if processedLine.string.starts(with: titlePattern) {
                 processedLine.replaceCharacters(in: NSRange(location: 0, length: titlePattern.count), with: "")
@@ -51,7 +49,6 @@ class Markdown {
                 attributedString.append(processedLine)
                 continue
             }
-            // bold
             let boldMatches = boldRegex.matches(in: processedLine.string, range: NSRange(location: 0, length: processedLine.string.utf16.count))
             for match in boldMatches.reversed() {
                 let boldTextRange = match.range(at: 1)
@@ -59,7 +56,6 @@ class Markdown {
                 processedLine.replaceCharacters(in: match.range, with: boldText)
                 processedLine.addAttributes(boldAttributes, range: NSRange(location: match.range.location, length: boldText.utf16.count))
             }
-            // list items
             let listPattern = "*"
             if processedLine.string.trimmingCharacters(in: .whitespaces).starts(with: listPattern) {
                 processedLine.replaceCharacters(in: NSRange(location: 0, length: listPattern.count), with: "•")
@@ -68,5 +64,32 @@ class Markdown {
             attributedString.append(processedLine)
         }
         return attributedString
+    }
+}
+
+extension NSTextView {
+    // Spell checking would underline product names in the read-only text.
+    static func makeReadOnlyMarkdownView(_ columnWidth: CGFloat) -> NSTextView {
+        let textView = NSTextView()
+        textView.textContainer?.widthTracksTextView = true
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        textView.drawsBackground = false
+        textView.isSelectable = true
+        textView.isEditable = false
+        textView.enabledTextCheckingTypes = 0
+        textView.frame.size.width = columnWidth
+        return textView
+    }
+
+    func displayMarkdown(_ markdown: String) {
+        guard let storage = textStorage, let manager = layoutManager, let container = textContainer else {
+            string = markdown
+            return
+        }
+        storage.setAttributedString(Markdown.toAttributedString(markdown))
+        manager.ensureLayout(for: container)
+        let bounds = manager.usedRect(for: container)
+        invalidateIntrinsicContentSize()
+        fit(bounds.width, bounds.height)
     }
 }

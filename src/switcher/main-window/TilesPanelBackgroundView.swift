@@ -1,30 +1,34 @@
 protocol EffectView: NSView {
     func updateAppearance(cornerRadius: CGFloat)
-    /// Where `TilesView` places its content (scroll view, search field, empty-state label).
-    /// For `NSVisualEffectView` that's the view itself; for `NSGlassEffectView` it's `contentView`,
-    /// the only place Apple guarantees rendering for embedded views.
     var hostView: NSView { get }
 }
 
 extension EffectView {
-    func updateAppearance() { updateAppearance(cornerRadius: Appearance.windowCornerRadius) }
+    func updateAppearance() { updateAppearance(cornerRadius: Appearance.layout.windowCornerRadius) }
 }
 
 @available(macOS 26.0, *)
 extension NSGlassEffectView: EffectView {
     func updateAppearance(cornerRadius: CGFloat) {
+        guard self.cornerRadius != cornerRadius || layer?.cornerRadius != cornerRadius else { return }
         self.cornerRadius = cornerRadius
         // Left rectangular, the clip set in `makeGlassEffectView` draws a straight outline outside the
         // glass shape on macOS 27 (#5757). Set here, not there: cached views are reused across style
         // and size changes.
-        layer!.cornerRadius = cornerRadius
+        layer?.cornerRadius = cornerRadius
     }
 
-    var hostView: NSView { contentView! }
+    var hostView: NSView {
+        if let contentView { return contentView }
+        let host = NSView()
+        contentView = host
+        return host
+    }
 }
 
 class FrostedGlassEffectView: NSVisualEffectView, EffectView {
     var hostView: NSView { self }
+    private var maskRadius: CGFloat?
 
     convenience init() {
         self.init(frame: .zero)
@@ -35,12 +39,14 @@ class FrostedGlassEffectView: NSVisualEffectView, EffectView {
     }
 
     func updateAppearance(cornerRadius: CGFloat) {
-        material = Appearance.material
-        updateRoundedCorners(cornerRadius)
+        if material != Appearance.material { material = Appearance.material }
+        if maskRadius != cornerRadius {
+            updateRoundedCorners(cornerRadius)
+            maskRadius = cornerRadius
+        }
     }
 
-    /// using layer!.cornerRadius works but the corners are aliased; this custom approach gives smooth rounded corners
-    /// see https://stackoverflow.com/a/29386935/2249756
+    // The layer’s cornerRadius alone leaves aliased corners.
     private func updateRoundedCorners(_ cornerRadius: CGFloat) {
         if cornerRadius == 0 {
             maskImage = nil
@@ -59,9 +65,7 @@ class FrostedGlassEffectView: NSVisualEffectView, EffectView {
     }
 }
 
-/// The App Icons style uses the private `set_variant:` on `NSGlassEffectView` to get the macOS
-/// Cmd-Tab-like clear glass look. `style = .clear` alone renders nearly fully transparent, so the
-/// variant is what makes the panel visible. Lives here as a free helper (no NSGlassEffectView subclass).
+// NSGlassEffectView’s clear style is nearly transparent without the private variant.
 enum LiquidGlass {
     private static let setVariantSelector = NSSelectorFromString("set_variant:")
     private typealias SetVariantFn = @convention(c) (AnyObject, Selector, Int) -> Void
@@ -89,7 +93,7 @@ enum EffectViewKind {
 
 func requiredEffectViewKind() -> EffectViewKind {
     if #available(macOS 26.0, *) {
-        if Preferences.effectiveAppearanceStyle(SwitcherSession.activeShortcutIndex) == .appIcons,
+        if Appearance.layout.style == .appIcons,
            LiquidGlass.canUsePrivateLook {
             return .liquidGlassClear
         }
@@ -110,8 +114,8 @@ private func makeGlassEffectView(clear: Bool) -> NSGlassEffectView {
     glass.contentView = NSView()
     // without this, there are weird shadows around the corners (most visible with .regular glass)
     glass.wantsLayer = true
-    glass.layer!.masksToBounds = true
-    glass.layer!.cornerCurve = .continuous
+    glass.layer?.masksToBounds = true
+    glass.layer?.cornerCurve = .continuous
     // after the layer exists: `updateAppearance` rounds the clip through it
     glass.updateAppearance()
     return glass
@@ -123,7 +127,7 @@ func makeEffectView(for kind: EffectViewKind) -> EffectView {
             case .liquidGlassClear:
                 return makeGlassEffectView(clear: true)
             case .liquidGlassRegular:
-                if Preferences.effectiveAppearanceStyle(SwitcherSession.activeShortcutIndex) == .appIcons {
+                if Appearance.layout.style == .appIcons {
                     Logger.error {
                         let os = ProcessInfo.processInfo.operatingSystemVersion
                         return "Private API set_variant is no longer available. macOS version: \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"

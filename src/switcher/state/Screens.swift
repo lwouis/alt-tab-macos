@@ -1,12 +1,14 @@
 import Cocoa
 
-class Screens {
-    static var all = [ScreenUuid: NSScreen]()
+enum Screens {
+    private(set) static var all = [ScreenUuid: NSScreen]()
 
     static func refresh() {
-        all.removeAll()
-        NSScreen.clearUuidCache()
-        for screen in NSScreen.screens {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        all.removeAll(keepingCapacity: true)
+        NSScreen.clearDisplayCaches()
+        for screen in screens {
             guard let uuid = screen.cachedUuid() else { continue }
             all[uuid] = screen
         }
@@ -14,13 +16,11 @@ class Screens {
 }
 
 extension NSScreen {
-    static var preferred = NSScreen.screens.first!
+    private(set) static var preferred = NSScreen.screens.first
+    private static var displayCache = [ObjectIdentifier: DisplayMeasurements]()
     private static var uuidCache = [ObjectIdentifier: ScreenUuid]()
 
-    /// During a display reconfiguration (unplug, sleep, resolution change) `NSScreen.screens` can be
-    /// empty for a moment, and the notification that tells us to recompute arrives in that window.
-    /// There is no valid NSScreen to fall back to then (`NSScreen()` crashes on access), so we keep
-    /// the last known screen until the display list comes back.
+    // macOS may announce a display change while its screen list is empty. Keep the last usable screen.
     static func updatePreferred() {
         if let screen = detectPreferred() ?? NSScreen.screens.first {
             preferred = screen
@@ -35,43 +35,25 @@ extension NSScreen {
         }
     }
 
-    /// NSScreen.main docs are incorrect. It stopped returning the screen with the key window in macOS 10.9
-    /// see https://stackoverflow.com/a/56268826/2249756
-    /// There are a few cases where .main doesn't return the screen with the key window:
-    ///   * if the active screen shows a fullscreen app, it always returns screens[0]
-    ///   * if NSScreen.screensHaveSeparateSpaces == false, and key window is on another screen than screens[0], it still returns screens[0]
-    /// we find the screen with the key window ourselves manually
+    // Full-screen apps and shared Spaces can make .main report the primary screen instead of the active one.
     static func active() -> NSScreen? {
         guard case .window(let identity) = AttentionEngine.currentUserContext,
-              let focusedWindow = Windows.byWindowId[identity.wid] else { return NSScreen.withActiveMenubar() }
-        // Read the focused window's cached screen rather than refreshing it here: this runs on the show
-        // path (NSScreen.updatePreferred), and updateSpacesAndScreen() does a synchronous CGS call (#5721).
-        // The screen is kept fresh off-main on focus events and by Applications.syncSpacesState; the only
-        // cost is a possibly-wrong active screen on the very first summon of a never-yet-resolved window.
-        guard let screenId = focusedWindow.screenId else { return NSScreen.withActiveMenubar() }
-        return Screens.all[screenId] ?? NSScreen.withActiveMenubar()
+              let focused = Windows.byWindowId[identity.wid], focused.application.process == identity.process,
+              let screenId = focused.screenId else { return withActiveMenubar() }
+        // Refreshing display membership here makes the shortcut wait on WindowServer (#5721).
+        return Screens.all[screenId] ?? withActiveMenubar()
     }
 
-    /// there is only 1 active menubar. Other screens will show their menubar dimmed.
-    /// The identifier is hoisted out of the predicate: it does not vary per screen, and inside `first { }` it
-    /// was a synchronous WindowServer round trip PER SCREEN, on the main thread, on the show path.
     static func withActiveMenubar() -> NSScreen? {
         let screens = NSScreen.screens
         guard screens.count > 1 else { return screens.first }
-        let activeMenubarUuid = CGSCopyActiveMenuBarDisplayIdentifier(CGS_CONNECTION)
+        guard let activeMenubarUuid = CGSCopyActiveMenuBarDisplayIdentifier(CGS_CONNECTION) else { return nil }
         return screens.first { activeMenubarUuid == $0.cachedUuid() }
     }
 
     static func withMouse() -> NSScreen? {
-        return NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
-    }
-
-    func ratio() -> CGFloat {
-        return frame.width / frame.height
-    }
-
-    func isHorizontal() -> Bool {
-        return ratio() >= 1
+        let location = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(location, $0.frame, false) }
     }
 
     func number() -> CGDirectDisplayID? {
@@ -86,7 +68,8 @@ extension NSScreen {
         return uuid
     }
 
-    static func clearUuidCache() {
+    static func clearDisplayCaches() {
+        displayCache.removeAll(keepingCapacity: true)
         uuidCache.removeAll(keepingCapacity: true)
     }
 
@@ -98,17 +81,12 @@ extension NSScreen {
         return uuid
     }
 
-    func physicalSize() -> CGSize? {
-        if let number = number() {
-            let size = CGDisplayScreenSize(number)
-            // CGDisplayScreenSize docs says it can return "zero"
-            if size.width > 0 && size.height > 0 &&
-                   // CGDisplayScreenSize may return wrong values; we compare physical and logical ratios to reject
-                   abs(ratio() - (size.width / size.height)) < 0.2 {
-                return size
-            }
-        }
-        return nil
+    func measurements() -> DisplayMeasurements? {
+        let key = ObjectIdentifier(self)
+        if let display = NSScreen.displayCache[key] { return display }
+        let display = DisplayMeasurements(size: frame.size, millimeters: number().map(CGDisplayScreenSize))
+        NSScreen.displayCache[key] = display
+        return display
     }
 
     func repositionPanel(_ window: NSWindow) {

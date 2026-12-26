@@ -28,22 +28,21 @@ enum NativeAppWindows {
         let existing = Windows.byWindowId[wid]
         guard let app = existing?.application ?? Applications.findOrCreate(getpid()) else { return }
         let title = WindowTitle.singleLine(snapshot.title.isEmpty ? (app.localizedName ?? App.name) : snapshot.title)
-        let model = existing ?? Window(nil, app, wid, title, snapshot.fullscreen, snapshot.minimized,
-            snapshot.frame.origin, snapshot.frame.size, .native)
+        let state = WsWindowSnapshot(wid: wid, position: snapshot.frame.origin, size: snapshot.frame.size,
+            isFullscreen: snapshot.fullscreen, isVisible: snapshot.orderedIn,
+            isMinimized: snapshot.minimized, alpha: snapshot.alpha)
+        let model = existing ?? Window(app, .native(window), title: title, snapshot: state)
         let sizeChanged = model.size != snapshot.frame.size
         let changed = sizeChanged || model.position != snapshot.frame.origin || model.title != title ||
             model.isFullscreen != snapshot.fullscreen || model.isMinimized != snapshot.minimized ||
             model.isMainWindow != snapshot.main || model.isOrderedIn != snapshot.orderedIn || model.alpha != snapshot.alpha
         guard existing == nil || changed else { return }
-        model.nativeWindow = window
-        model.updateDescription(title, snapshot.frame.size, snapshot.frame.origin, snapshot.fullscreen, snapshot.minimized)
-        model.isMainWindow = snapshot.main
-        model.isOrderedIn = snapshot.orderedIn
-        model.alpha = snapshot.alpha
+        if existing != nil { model.updateDescription(title, snapshot: state) }
+        model.acceptNativeState(isMain: snapshot.main, orderedIn: snapshot.orderedIn)
         if existing == nil {
-            Windows.appendWindow(model)
-            TrackedWindowStateBridge.dispatch(.discoveryLanded(wid: wid, accepted: true, newlyTracked: true,
-                adoptedAsInactiveTab: false, spaceMembership: .unavailable, isOrderedIn: snapshot.orderedIn, tabGroup: .standalone))
+            guard Windows.appendWindow(model) else { return }
+            let presence = WindowDiscovery.Presence(orderedIn: snapshot.orderedIn, spaces: .unavailable)
+            TrackedWindowStateBridge.dispatch(.discoveryLanded(wid: wid, .admitted(.inserted, presence, .standalone)))
             Windows.reseedZOrderDuringStartup()
         } else if SwitcherSession.isActive {
             App.refreshOpenUiAfterExternalEvent(sizeChanged ? [model] : [])

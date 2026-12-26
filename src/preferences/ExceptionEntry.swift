@@ -14,7 +14,7 @@ enum ExceptionIgnorePreference: String, CaseIterable, Codable {
     case whenFullscreen = "2"
 }
 
-struct ExceptionEntry: Codable {
+struct ExceptionEntry: Codable, Equatable {
     var bundleIdentifier: String
     var hide: ExceptionHidePreference
     var ignore: ExceptionIgnorePreference
@@ -61,5 +61,82 @@ struct ExceptionEntry: Codable {
         } else {
             self.windowTitleContains = nil
         }
+    }
+}
+
+final class ExceptionList<Display> {
+    final class Selection {
+        let index: Int
+        fileprivate init(_ index: Int) { self.index = index }
+    }
+
+    private(set) var entries: [ExceptionEntry]
+    private(set) var selected: Selection?
+    private enum Icon {
+        case loading(Set<Int>)
+        case ready(Display)
+    }
+    private var icons = [String: Icon]()
+
+    init(_ entries: [ExceptionEntry]) {
+        self.entries = entries
+        selected = entries.indices.first.map(Selection.init)
+    }
+
+    @discardableResult
+    func select(_ index: Int) -> Bool {
+        guard entries.indices.contains(index) else { return false }
+        selected = Selection(index)
+        return true
+    }
+
+    func add(_ id: String) -> Bool {
+        guard !id.isEmpty else { return false }
+        if let index = entries.firstIndex(where: { $0.bundleIdentifier == id }) {
+            select(index)
+            return false
+        }
+        entries.append(ExceptionEntry(bundleIdentifier: id, hide: .always, ignore: .none))
+        select(entries.count - 1)
+        return true
+    }
+
+    func removeSelected() -> Bool {
+        guard let selected else { return false }
+        entries.remove(at: selected.index)
+        self.selected = entries.isEmpty ? nil : Selection(min(selected.index, entries.count - 1))
+        return true
+    }
+
+    func update(_ entry: ExceptionEntry, for selection: Selection) -> Bool {
+        guard selection === selected, entries[selection.index] != entry else { return false }
+        entries[selection.index] = entry
+        return true
+    }
+
+    func display(for id: String) -> Display? {
+        guard case .ready(let value) = icons[id] else { return nil }
+        return value
+    }
+
+    func requestDisplay(at index: Int) -> String? {
+        guard entries.indices.contains(index) else { return nil }
+        let id = entries[index].bundleIdentifier
+        guard !id.isEmpty else { return nil }
+        switch icons[id] {
+        case .ready: return nil
+        case .loading(let observers):
+            if !observers.contains(index) { icons[id] = .loading(observers.union([index])) }
+            return nil
+        case nil:
+            icons[id] = .loading([index])
+            return id
+        }
+    }
+
+    func finishDisplay(_ display: Display, for id: String) -> Set<Int> {
+        guard case .loading(let indices) = icons[id] else { return [] }
+        icons[id] = .ready(display)
+        return indices.filter { entries.indices.contains($0) && entries[$0].bundleIdentifier == id }
     }
 }

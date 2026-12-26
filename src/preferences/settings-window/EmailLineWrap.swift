@@ -1,19 +1,13 @@
 import Cocoa
 
-/// Lays an email address out over a few short lines, for the sidebar upgrade pill.
-///
-/// AppKit can't do this on its own: `NSButtonCell` wraps or truncates, never both, and its wrapping
-/// breaks mid-word because an email has no spaces.
+// NSButtonCell wraps or truncates, but a long address needs both within a fixed number of lines.
 enum EmailLineWrap {
     struct Result {
         let lines: [String]
-        /// The address didn't fit in `maxLines`, so the last line ends in an ellipsis.
         let isTruncated: Bool
     }
 
     private static let separators = Set<Character>("@.-_+")
-    /// A pull-back to a separator is only worth it when the line it leaves is still mostly full.
-    /// The `@` gets a lower bar than the rest: `local@` / `domain.tld` is how an address reads.
     private static let atFillRatio = CGFloat(0.45)
     private static let separatorFillRatio = CGFloat(0.55)
 
@@ -36,25 +30,19 @@ enum EmailLineWrap {
         return Result(lines: lines, isTruncated: true)
     }
 
-    /// Shrinks the font by half-points, down to `minSize`, when that saves a whole line, and keeps
-    /// the base size otherwise. Without it a medium address like `john@cool-software.com` falls a
-    /// couple of points short and drops a lonely `com` onto a second line.
-    static func fittedFont(_ email: String, baseFont: NSFont, maxWidth: CGFloat, minSize: CGFloat, maxLines: Int) -> NSFont {
-        let baseLineCount = wrap(email, font: baseFont, maxWidth: maxWidth, maxLines: maxLines).lines.count
+    static func fit(_ email: String, baseFont: NSFont, maxWidth: CGFloat, minSize: CGFloat, maxLines: Int) -> (font: NSFont, layout: Result) {
+        let base = wrap(email, font: baseFont, maxWidth: maxWidth, maxLines: maxLines)
+        guard base.lines.count > 1, minSize > 0 else { return (baseFont, base) }
         var size = baseFont.pointSize - 0.5
         while size >= minSize {
             let font = NSFont(descriptor: baseFont.fontDescriptor, size: size) ?? baseFont
-            if wrap(email, font: font, maxWidth: maxWidth, maxLines: maxLines).lines.count < baseLineCount {
-                return font
-            }
+            let layout = wrap(email, font: font, maxWidth: maxWidth, maxLines: maxLines)
+            if layout.lines.count < base.lines.count { return (font, layout) }
             size -= 0.5
         }
-        return baseFont
+        return (baseFont, base)
     }
 
-    /// Where to end a line: the longest prefix that fits, pulled back to just after a separator when
-    /// one is close enough to the end. Breaking anywhere else cuts a word in half
-    /// (`christopher.vandenbe` / `rghe@universiteit-am`).
     private static func breakIndex(_ text: Substring, _ font: NSFont, _ maxWidth: CGFloat) -> String.Index {
         let end = longestFittingPrefix(text, font, maxWidth)
         if let at = text.firstIndex(of: "@"), at < end {
@@ -72,7 +60,6 @@ enum EmailLineWrap {
         return end
     }
 
-    /// Always past `startIndex`, so a width too narrow for even one character still makes progress.
     private static func longestFittingPrefix(_ text: Substring, _ font: NSFont, _ maxWidth: CGFloat) -> String.Index {
         var end = text.index(after: text.startIndex)
         var i = end

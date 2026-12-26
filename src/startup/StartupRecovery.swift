@@ -1,21 +1,26 @@
 import Cocoa
 
-/// Main-thread coordinator: failure suspends startup; only a fresh process retries initialization.
 enum StartupRecovery {
     private static var policy = StartupRecoveryPolicy()
     private static var window: StartupRecoveryWindow?
-    private(set) static var failureCount = 0
-    private(set) static var retryDelay: TimeInterval?
+
+    static var started: Bool { policy.started }
     static var isRecovering: Bool { policy.failed }
-    static var directory: URL {
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(App.bundleIdentifier)
+    static var hasAllInputs: Bool { policy.hasAllInputs }
+
+    static func beginInstallation() -> Bool { policy.beginInstallation() }
+    static func installed(_ input: RequiredInput) -> Bool { policy.installed(input) }
+
+    private static func store() throws -> StartupRecoveryStore {
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        var root = support.appendingPathComponent(App.bundleIdentifier)
         #if DEBUG
-        if let session = QaLifecycle.session { return root.appendingPathComponent("qa/" + session) }
+        if let session = QaLifecycle.session { root.appendPathComponent("qa/" + session.id) }
         #endif
-        return root
+        return StartupRecoveryStore(directory: root)
     }
-    private static var store: StartupRecoveryStore { StartupRecoveryStore(directory: directory) }
 
     static func failed(_ reason: String) {
         precondition(Thread.isMainThread)
@@ -27,44 +32,63 @@ enum StartupRecovery {
         CursorEvents.stopForRecovery()
         TrackpadEvents.stopForRecovery()
         ScrollwheelEvents.stopForRecovery()
-        #if DEBUG
-        QaLifecycle.finishedLaunching = false
-        #endif
-        do {
-            let record = try store.recordFailure()
-            failureCount = record.failures
-            retryDelay = record.retryDelay
-        } catch {
-            Logger.error { "Cannot persist recovery budget: \(error)" }
-            retryDelay = nil
+        BackgroundWork.recoveryQueue.addOperation {
+            let record: StartupRecoveryRecord?
+            do {
+                record = try store().recordFailure()
+            } catch {
+                Logger.error { "Cannot persist recovery budget: \(error)" }
+                record = nil
+            }
+            DispatchQueue.main.async { resume(after: record) }
         }
-        guard let delay = retryDelay else { DispatchQueue.main.async { showWindow() }; return }
-        Logger.warning { "Input recovery attempt \(failureCount)/3; restart in \(delay)s" }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard !App.isTerminating else { return }
-            App.restart()
+    }
+
+    private static func resume(after record: StartupRecoveryRecord?) {
+        assert(Thread.isMainThread)
+        guard !App.isTerminating, let action = policy.recorded(record) else { return }
+        switch action {
+        case .showWindow: showWindow()
+        case .restart(let delay):
+            Logger.warning { "Input recovery attempt \(record?.failures)/3; restart in \(delay)s" }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard !App.isTerminating, policy.beginScheduledRestart() else { return }
+                App.restart()
+            }
         }
     }
 
     static func becameReady() {
         precondition(Thread.isMainThread)
-        policy.becameReady(at: ProcessInfo.processInfo.systemUptime)
-        guard let record = try? store.read() else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + StartupRecoveryPolicy.stableInterval) {
-            guard !App.isTerminating, policy.canClear(at: ProcessInfo.processInfo.systemUptime) else { return }
-            do { try store.clear(ifUnchanged: record.generation) }
-            catch { Logger.warning { "Cannot clear recovery budget: \(error)" } }
+        guard policy.becameReady(at: ProcessInfo.processInfo.systemUptime) else { return }
+        BackgroundWork.recoveryQueue.addOperation {
+            guard let storage = try? store(), let record = try? storage.read() else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + StartupRecoveryPolicy.stableInterval) {
+                guard !App.isTerminating, policy.canClear(at: ProcessInfo.processInfo.systemUptime) else { return }
+                BackgroundWork.recoveryQueue.addOperation {
+                    do { try storage.clear(ifUnchanged: record.generation) }
+                    catch { Logger.warning { "Cannot clear recovery budget: \(error)" } }
+                }
+            }
         }
     }
 
     static func retryManually() {
-        do {
-            try store.retryManually()
-            window?.close()
-            App.restart()
-        } catch {
-            Logger.error { "Cannot reset recovery budget: \(error)" }
-            showWindow()
+        precondition(Thread.isMainThread)
+        guard !App.isTerminating, policy.beginManualRetry() else { return }
+        BackgroundWork.recoveryQueue.addOperation {
+            let result = Result { try store().retryManually() }
+            DispatchQueue.main.async {
+                guard !App.isTerminating else { return }
+                if case .failure(let error) = result {
+                    Logger.error { "Cannot reset recovery budget: \(error)" }
+                    _ = policy.didReset(false)
+                    return showWindow()
+                }
+                guard policy.didReset(true) else { return }
+                window?.close()
+                App.restart()
+            }
         }
     }
 
@@ -77,22 +101,28 @@ enum StartupRecovery {
     }
 
     #if DEBUG
-    static var recordedFailuresForQa: Int { (try? store.read()?.failures) ?? 0 }
+    static var ready: Bool { policy.ready }
+    static var observation: StartupRecoveryPolicy.Observation? {
+        policy.observation(readFailures: recordedFailuresForQa)
+    }
+
+    private static func recordedFailuresForQa() throws -> Int {
+        try store().read()?.failures ?? 0
+    }
 
     static func configureForQa(control: String, recoverAfter: Int?) throws {
-        guard QaLifecycle.enabled else { return }
-        try store.retryManually()
-        let defaults = UserDefaults(suiteName: QaLifecycle.licenseSuite)!
+        guard let session = QaLifecycle.session else { return }
+        try store().retryManually()
+        guard let defaults = UserDefaults(suiteName: session.namespace) else { throw CocoaError(.fileWriteUnknown) }
         defaults.set(control, forKey: "qa.inputFailure")
         defaults.set(recoverAfter, forKey: "qa.inputRecoveryAfter")
         guard defaults.synchronize() else { throw CocoaError(.fileWriteUnknown) }
     }
 
-    static func shouldFail(_ control: String) -> Bool {
-        guard QaLifecycle.enabled else { return false }
-        let defaults = UserDefaults(suiteName: QaLifecycle.licenseSuite)!
-        guard defaults.string(forKey: "qa.inputFailure") == control else { return false }
-        let count = (try? store.read()?.failures) ?? 0
+    static func shouldFail(_ control: RequiredInput) -> Bool {
+        guard let session = QaLifecycle.session, let defaults = UserDefaults(suiteName: session.namespace),
+              defaults.string(forKey: "qa.inputFailure") == control.rawValue else { return false }
+        guard let count = try? recordedFailuresForQa() else { return true }
         let recoverAfter = defaults.object(forKey: "qa.inputRecoveryAfter") as? Int
         return recoverAfter.map { count < $0 } ?? true
     }
@@ -121,12 +151,13 @@ final class StartupRecoveryWindow: NSWindow {
         stack.alignment = .leading
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
-        contentView!.addSubview(stack)
+        guard let contentView else { return }
+        contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: contentView!.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: contentView!.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: contentView!.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(equalTo: contentView!.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 24),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -24),
             message.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
     }

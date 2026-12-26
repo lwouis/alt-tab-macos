@@ -1,7 +1,5 @@
 import Cocoa
 
-/// this is a lightweight CALayer which displays an image
-/// it is an alternative to NSView-based image display, avoiding AppKit overhead (layout recursion, responder chain, drag-and-drop)
 class LightImageLayer: CALayer {
     override init() {
         super.init()
@@ -13,21 +11,17 @@ class LightImageLayer: CALayer {
         delegate = NoAnimationDelegate.shared
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder: NSCoder) { nil }
 
     override init(layer: Any) {
         super.init(layer: layer)
     }
 
-    func updateContents(_ caLayerContents: CALayerContents, _ size: NSSize) {
-        switch caLayerContents {
-        case .cgImage(let image?):
-            contents = image
-        case .pixelBuffer(let pixelBuffer?):
-            contents = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue()
-        default: break
+    func updateContents(_ image: CALayerContents?, _ size: NSSize) {
+        switch image {
+        case .cgImage(let cgImage): contents = cgImage
+        case .surface(let surface): contents = surface.contents
+        case nil: releaseImage()
         }
         if frame.size != size {
             frame.size = size

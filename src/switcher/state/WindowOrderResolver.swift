@@ -1,109 +1,150 @@
 import Foundation
 
-/// Decides the display order of windows in the switcher. When a search query is active, ranks by
-/// match-then-relevance; otherwise applies the user's chosen order (recently-focused / recently-created
-/// / alphabetical / by-space), after pushing any "show at the end" buckets (windowless / hidden /
-/// minimized) to the back, with a stable `lastFocusOrder` tiebreak. Pure kernel.
-///
-/// `OrderWindow` bundles the canonical `WindowState` + `ApplicationState` for a window with its
-/// **query-derived** search rank (`searchMatches` / `searchRelevance`) — that bundling earns its
-/// keep because `OrderWindow`s are precomputed once per window and read repeatedly during sort.
-/// The other config knobs are plain labeled params with defaults.
-
-/// A window's data + its app's data + its (query-dependent) search rank, for ordering.
-struct OrderWindow: Equatable {
-    let state: WindowState
-    let app: ApplicationState
-    let searchMatches: Bool       // Only meaningful when search is active
-    let searchRelevance: Double   // Search.relevance
-}
-
-struct ApplicationRepresentativeCandidate: Equatable {
-    let id: String
-    let isCurrentAttention: Bool
-    let isLastAttention: Bool
-    let isMainWindow: Bool
+struct SearchRank: Comparable {
+    let relevance: Double
     let lastFocusOrder: Int
-    let creationOrder: Int
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.relevance != rhs.relevance { return lhs.relevance > rhs.relevance }
+        return lhs.lastFocusOrder < rhs.lastFocusOrder
+    }
 }
 
-enum ApplicationRepresentativeResolver {
-    static func pick(_ candidates: [ApplicationRepresentativeCandidate], stableId: String?) -> String? {
-        guard !candidates.isEmpty else { return nil }
-        if let current = best(candidates.filter { $0.isCurrentAttention }) { return current.id }
-        if let stableId, candidates.contains(where: { $0.id == stableId }) { return stableId }
-        if let attended = best(candidates.filter { $0.isLastAttention }) { return attended.id }
-        if let main = best(candidates.filter { $0.isMainWindow }) { return main.id }
-        return best(candidates)?.id
+struct OrderWindow: Equatable {
+    enum Space: Comparable {
+        case all, indexed(Int), unknown
+
+        init(onAllSpaces: Bool, first: Int?) {
+            self = onAllSpaces ? .all : first.map(Self.indexed) ?? .unknown
+        }
     }
 
-    private static func best(_ candidates: [ApplicationRepresentativeCandidate])
-        -> ApplicationRepresentativeCandidate? {
-        candidates.min {
-            if $0.lastFocusOrder != $1.lastFocusOrder { return $0.lastFocusOrder < $1.lastFocusOrder }
-            if $0.creationOrder != $1.creationOrder { return $0.creationOrder > $1.creationOrder }
-            return $0.id < $1.id
+    let isWindowlessApp: Bool
+    let isHidden: Bool
+    let isMinimized: Bool
+    let space: Space
+    let lastFocusOrder: Int
+    let creationOrder: Int
+    let appName: String
+    let title: String
+}
+
+struct ApplicationRepresentativeResolver {
+    private enum Priority: Comparable {
+        case current, stable, attended, main, other, windowless
+    }
+
+    private struct Candidate {
+        let index: Int
+        let key: TrackedWindow.Key
+        let priority: Priority
+        let focus: Int
+        let creation: Int
+
+        func precedes(_ other: Self) -> Bool {
+            if priority != other.priority { return priority < other.priority }
+            if focus != other.focus { return focus < other.focus }
+            if creation != other.creation { return creation > other.creation }
+            return key.id < other.key.id
         }
+    }
+
+    let process: ProcessGeneration
+    private let current: UInt32?
+    private let stable: UInt32?
+    private let attended: UInt32?
+    private var winner: Candidate?
+    var representative: UInt32? { winner?.key.wid }
+
+    init(process: ProcessGeneration, current: CurrentUserContext, stable: UInt32?, attended: WindowIdentity?) {
+        self.process = process
+        if case .window(let active) = current, active.process == process {
+            self.current = active.wid
+        } else {
+            self.current = nil
+        }
+        self.stable = stable
+        self.attended = attended?.process == process ? attended?.wid : nil
+    }
+
+    private func priority(of key: TrackedWindow.Key, main: Bool) -> Priority {
+        guard let wid = key.wid else { return .windowless }
+        if wid == current { return .current }
+        if wid == stable { return .stable }
+        if wid == attended { return .attended }
+        return main ? .main : .other
+    }
+
+    mutating func indexToHide(considering index: Int, key: TrackedWindow.Key, main: Bool,
+                              focus: Int, creation: Int) -> Int? {
+        let candidate = Candidate(index: index, key: key, priority: priority(of: key, main: main),
+                                  focus: focus, creation: creation)
+        if let winner, !candidate.precedes(winner) { return index }
+        let previous = winner?.index
+        winner = candidate
+        return previous
     }
 }
 
 enum WindowOrderResolver {
-    /// Strict-weak-ordering "should `a` sort before `b`?"
+    static func sorted<Element, Key>(_ elements: [Element], by key: (Element) -> Key,
+                                     precedes: (Key, Key) -> Bool) -> [Element] {
+        guard elements.count > 1 else { return elements }
+        let keys = elements.map(key)
+        guard keys.indices.dropFirst().contains(where: { precedes(keys[$0], keys[$0 - 1]) }) else { return elements }
+        let order = keys.indices.sorted { precedes(keys[$0], keys[$1]) }
+        return order.map { elements[$0] }
+    }
+
     static func isOrderedBefore(_ a: OrderWindow, _ b: OrderWindow,
-                                searchActive: Bool = false,
-                                windowlessAtEnd: Bool = false,   // showWindowlessApps == .showAtTheEnd
-                                hiddenAtEnd: Bool = false,       // showHiddenWindows == .showAtTheEnd
-                                minimizedAtEnd: Bool = false,    // showMinimizedWindows == .showAtTheEnd
+                                windowlessAtEnd: Bool = false,
+                                hiddenAtEnd: Bool = false,
+                                minimizedAtEnd: Bool = false,
                                 sortType: WindowOrderPreference = .recentlyFocused) -> Bool {
-        if searchActive {
-            if a.searchMatches != b.searchMatches { return a.searchMatches }
-            if a.searchRelevance != b.searchRelevance { return a.searchRelevance > b.searchRelevance }
-            return a.state.lastFocusOrder < b.state.lastFocusOrder
+        if windowlessAtEnd && a.isWindowlessApp != b.isWindowlessApp { return b.isWindowlessApp }
+        if hiddenAtEnd && a.isHidden != b.isHidden { return b.isHidden }
+        if minimizedAtEnd && a.isMinimized != b.isMinimized { return b.isMinimized }
+        switch sortType {
+        case .recentlyFocused: return a.lastFocusOrder < b.lastFocusOrder
+        case .recentlyCreated: return b.creationOrder < a.creationOrder
+        case .space, .alphabetical:
+            if sortType == .space, a.space != b.space { return a.space < b.space }
+            let app = a.appName.localizedStandardCompare(b.appName)
+            if app != .orderedSame { return app == .orderedAscending }
+            let title = a.title.localizedStandardCompare(b.title)
+            if title != .orderedSame { return title == .orderedAscending }
+            return a.lastFocusOrder < b.lastFocusOrder
         }
-        // separate buckets for these window types (pushed to the end)
-        if windowlessAtEnd && a.state.isWindowlessApp != b.state.isWindowlessApp { return b.state.isWindowlessApp }
-        if hiddenAtEnd && a.app.isHidden != b.app.isHidden { return b.app.isHidden }
-        if minimizedAtEnd && a.state.isMinimized != b.state.isMinimized { return b.state.isMinimized }
-        // sort within each bucket
-        if sortType == .recentlyFocused { return a.state.lastFocusOrder < b.state.lastFocusOrder }
-        if sortType == .recentlyCreated { return b.state.creationOrder < a.state.creationOrder }
-        var order = ComparisonResult.orderedSame
-        if sortType == .alphabetical {
-            order = compareByAppNameThenTitle(a, b)
-        }
-        if sortType == .space {
-            if a.state.isOnAllSpaces && b.state.isOnAllSpaces {
-                order = .orderedSame
-            } else if a.state.isOnAllSpaces {
-                order = .orderedAscending
-            } else if b.state.isOnAllSpaces {
-                order = .orderedDescending
-            } else if let s0 = a.state.spaceIndexes.first, let s1 = b.state.spaceIndexes.first {
-                order = intOrder(s0, s1)
-            } else if a.state.spaceIndexes.first != nil {
-                order = .orderedAscending
-            } else if b.state.spaceIndexes.first != nil {
-                order = .orderedDescending
-            }
-            if order == .orderedSame {
-                order = compareByAppNameThenTitle(a, b)
-            }
-        }
-        if order == .orderedSame {
-            order = intOrder(a.state.lastFocusOrder, b.state.lastFocusOrder)
-        }
-        return order == .orderedAscending
     }
+}
 
-    static func compareByAppNameThenTitle(_ a: OrderWindow, _ b: OrderWindow) -> ComparisonResult {
-        let order = (a.app.localizedName ?? "").localizedStandardCompare(b.app.localizedName ?? "")
-        if order == .orderedSame {
-            return a.state.title.localizedStandardCompare(b.state.title)
+enum WindowRemoval {
+    static func detach<Item: AnyObject>(_ requested: [Item], from items: inout [Item],
+                                         rank: (Item) -> Int, assign: (Item, Int) -> Void) -> [Item] {
+        guard !requested.isEmpty else { return [] }
+        let targets = Set(requested.map(ObjectIdentifier.init))
+        let count = items.count
+        var removed = [Item]()
+        items.removeAll {
+            guard targets.contains(ObjectIdentifier($0)) else { return false }
+            removed.append($0)
+            return true
         }
-        return order
-    }
-
-    private static func intOrder(_ a: Int, _ b: Int) -> ComparisonResult {
-        a < b ? .orderedAscending : (a > b ? .orderedDescending : .orderedSame)
+        guard !removed.isEmpty else { return [] }
+        var indices = [Int?](repeating: nil, count: count)
+        for i in items.indices {
+            let position = rank(items[i])
+            guard indices.indices.contains(position), indices[position] == nil else {
+                for (rank, item) in items.sorted(by: { rank($0) < rank($1) }).enumerated() { assign(item, rank) }
+                return removed
+            }
+            indices[position] = i
+        }
+        var next = 0
+        for case let index? in indices {
+            if rank(items[index]) != next { assign(items[index], next) }
+            next += 1
+        }
+        return removed
     }
 }

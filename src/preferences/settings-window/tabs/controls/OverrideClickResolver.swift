@@ -1,42 +1,44 @@
 import Foundation
 
-/// Pure decision for a single click on an override segmented control / radio button / switch.
-/// `OverrideClickResolver.decide` is callable in tests with no AppKit / Preferences / UserDefaults
-/// dependencies, so we can pin the override state-machine semantics against regressions.
 enum OverrideClickDecision: Equatable {
-    /// The click landed on the currently-displayed value — leave override state untouched.
-    /// (User clicked the already-selected segment / toggled to its current state.)
     case skip
-    /// The click changed the displayed value — set the override to `value`.
     case write(value: String)
 }
 
 enum OverrideClickResolver {
-    /// Override-control state machine:
-    ///   - Override is either SET or UNSET. The displayed value follows the override when SET,
-    ///     and follows the global value when UNSET.
-    ///   - Clicking the currently-DISPLAYED value is a no-op (`.skip`) regardless of whether the
-    ///     override is set. The only way to UNSET an override is the link button.
-    ///   - Clicking ANY OTHER value writes the override (`.write`), even if that value happens
-    ///     to equal the global. Override SET state and override VALUE are independent: once a
-    ///     user has explicitly chosen a value for a shortcut, that shortcut stops auto-tracking
-    ///     the global, even if the override value coincidentally matches the global.
-    static func decide(
-        newIndex: Int,
-        hasOverride: Bool,
-        storedOverrideValue: String?,
-        globalIndex: Int,
-        valueAtIndex: (Int) -> String
-    ) -> OverrideClickDecision {
-        let displayedIndex: Int
-        if hasOverride {
-            displayedIndex = Int(storedOverrideValue ?? "") ?? -1
-        } else {
-            displayedIndex = globalIndex
+    static func decide(newIndex: Int, stored: Lookup<Int>, globalIndex: Int,
+                       valueAtIndex: (Int) -> String = String.init) -> OverrideClickDecision {
+        guard newIndex >= 0 else { return .skip }
+        switch stored {
+        case .absent where newIndex == globalIndex: return .skip
+        case .present(newIndex): return .skip
+        default: return .write(value: valueAtIndex(newIndex))
         }
-        if newIndex == displayedIndex {
-            return .skip
+    }
+}
+
+extension AppearanceOverride {
+    var indices: Range<Int> {
+        switch self {
+        case .appearanceStyle: AppearanceStylePreference.allCases.indices
+        case .appearanceSize: AppearanceSizePreference.allCases.indices
+        case .appearanceTheme: AppearanceThemePreference.allCases.indices
+        case .shortcutStyle: ShortcutStylePreference.allCases.indices
+        case .previewFocusedWindow: 0..<2
         }
-        return .write(value: valueAtIndex(newIndex))
+    }
+
+    func decode(_ value: String?) -> Lookup<Int> {
+        switch (self, value) {
+        case (.previewFocusedWindow, "true"): return .present(1)
+        case (.previewFocusedWindow, "false"): return .present(0)
+        default:
+            guard let value, let index = Int(value), indices.contains(index) else { return .unknown }
+            return .present(index)
+        }
+    }
+
+    func encode(_ index: Int) -> String {
+        self == .previewFocusedWindow ? String(index == 1) : String(index)
     }
 }

@@ -4,11 +4,7 @@ import ShortcutRecorder
 
 class CustomRecorderControl: RecorderControl {
     static let allowedModifiers = NSEvent.ModifierFlags(arrayLiteral: [.command, .control, .option, .shift])
-    var clearable: Bool!
-    /// The preference key this recorder edits. Derived from `identifier` (set in `init` and re-aimed
-    /// by `TriggerBinding.bind` as the recycled editor switches shortcuts) so it can never drift out
-    /// of sync with the key the write path (`controlWasChanged`) and the conflict detector key off.
-    var id: String { identifier!.rawValue }
+    private var clearable = false
 
     convenience init(_ shortcut: Shortcut?, _ clearable: Bool, _ id: String) {
         self.init(frame: .zero)
@@ -36,18 +32,7 @@ class CustomRecorderControl: RecorderControl {
         }
     }
 
-    // macOS 26 (Tahoe) stopped swallowing exceptions thrown during AppKit's constraint-update
-    // pass: it now routes them through `+[NSApplication _crashOnException:]`, turning a thrown
-    // NSException into a hard SIGTRAP. `RecorderControl`'s `updateActiveConstraints` /
-    // `updateLabelConstraints` can throw when the control is laid out before it's in a window
-    // (e.g. the `mainRow.fittingSize` snapshot in `TableGroupView.setMainRow` while building the
-    // Settings window): the alignment guide's frame isn't resolved yet, so `updateLabelConstraints`
-    // can compute a non-finite label width, and `-[NSLayoutConstraint setConstant:]` rejects NaN
-    // with an NSException. We catch it here, one frame below AppKit's crash-on-exception wrapper,
-    // so the worst case is a momentarily mis-sized label instead of a crash. Both calls still
-    // return normally, so `RecorderControl.updateConstraints` reaches its `[super updateConstraints]`
-    // and the pass completes (no relayout loop). Seen via applicationShouldHandleReopen building
-    // the Settings window's Controls tab (TableGroupView.setMainRow -> ShortcutEditor trigger row).
+    // Before a window is attached, ShortcutRecorder can set a NaN label width. Catch inside both hooks so macOS 26 completes the constraint pass instead of terminating.
     override func updateActiveConstraints() {
         ObjCExceptionCatcher.catching { super.updateActiveConstraints() }
     }
@@ -84,24 +69,24 @@ class CustomRecorderControl: RecorderControl {
         return false
     }
 
-    private func resolveConflicts(_ ids: [String], for candidate: Shortcut) -> Bool {
+    private func resolveConflicts(_ ids: [String], for candidate: Shortcut, id: String) -> Bool {
         let labels = ids.compactMap(ControlsTab.conflictLabel)
         guard labels.count == ids.count else { return false }
         let message = conflictMessage(labels)
         guard ControlsTab.confirmUnassigningConflict(message, in: window) else { return false }
-        ids.forEach(ControlsTab.unassignShortcut)
-        updateShortcut(self, candidate, self, id)
+        return apply(candidate, to: id, clearing: ids, confirmed: .conflicts(ids))
+    }
+
+    private func apply(_ candidate: Shortcut, to id: String, clearing conflicts: [String], confirmed: ShortcutAcceptance) -> Bool {
+        guard identifier?.rawValue == id, CustomRecorderControlTestable.isShortcutAcceptable(id, candidate) == confirmed else { return false }
+        conflicts.forEach(ControlsTab.unassignShortcut)
+        objectValue = candidate
+        LabelAndControl.controlWasChanged(self, id)
         return true
     }
 
-    func updateShortcut(_ control: CustomRecorderControl, _ objectValue: Shortcut?, _ senderControl: NSControl, _ id: String) {
-        control.objectValue = objectValue
-        LabelAndControl.controlWasChanged(senderControl, id)
-        ControlsTab.shortcutChangedCallback(senderControl)
-    }
-
-    func alertIfShortcutReservedByMacos(_ candidateShortcut: Shortcut, _ shortcutReservedByMacos: String) -> Bool {
-        let label = ControlsTab.conflictLabel(shortcutReservedByMacos) ?? "an unknown action"
+    private func alertIfShortcutReservedByMacos(_ candidateShortcut: Shortcut, _ shortcutReservedByMacos: String, id: String) -> Bool {
+        guard let label = ControlsTab.conflictLabel(shortcutReservedByMacos) else { return false }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = NSLocalizedString("Conflicting shortcut", comment: "")
@@ -112,28 +97,19 @@ class CustomRecorderControl: RecorderControl {
         cancelButton.setAccessibilityFocused(true)
         let userChoice = alert.runAttached(to: window)
         guard userChoice == .alertFirstButtonReturn else { return false }
-        ControlsTab.unassignShortcut(shortcutReservedByMacos)
-        updateShortcut(self, candidateShortcut, self, id)
-        return true
-    }
-
-    func save() {
-        LabelAndControl.controlWasChanged(self, id)
-        // shortcutChangedCallback is called automatically here
-        // setting objectValue also happens automatically
+        return apply(candidateShortcut, to: id, clearing: [shortcutReservedByMacos], confirmed: .reservedByMacos(shortcutUsingEscape: shortcutReservedByMacos))
     }
 }
 
 extension CustomRecorderControl: RecorderControlDelegate {
     func recorderControl(_ control: RecorderControl, canRecord shortcut: Shortcut) -> Bool {
+        guard let id = control.identifier?.rawValue else { return false }
         switch CustomRecorderControlTestable.isShortcutAcceptable(id, shortcut) {
         case .blocked(let ids, let reserved): return rejectEdit(ids, reserved)
-        case .accepted: save()
-        case .modifiersOnlyButContainsKeycode: return false
-        case .conflicts(let ids): return resolveConflicts(ids, for: shortcut)
-        case .reservedByMacos(let s): return alertIfShortcutReservedByMacos(shortcut, s)
+        case .accepted: return true
+        case .invalidBinding, .modifiersOnlyButContainsKeycode: return false
+        case .conflicts(let ids): return resolveConflicts(ids, for: shortcut, id: id)
+        case .reservedByMacos(let s): return alertIfShortcutReservedByMacos(shortcut, s, id: id)
         }
-        return true
     }
 }
-

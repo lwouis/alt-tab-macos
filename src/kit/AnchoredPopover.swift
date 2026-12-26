@@ -1,24 +1,47 @@
 import Cocoa
 import Carbon.HIToolbox.Events
 
-/// A status item can have a frame before its window and visible rect are ready. NSPopover.show
-/// silently does nothing in that state. Keep the request until layout makes it usable, or cancel it.
-/// An icon macOS never puts in the menu bar gets the same content, without the arrow, under the menu bar
-/// (`StatusItemAnchor`).
+// NSPopover.show silently ignores an anchor whose window or visible rect is not ready.
 class AnchoredPopover: NSPopover {
     #if DEBUG
     static var qaPositioningView: ((NSView) -> NSView)?
     #endif
-    var isWaitingForAnchor: Bool { pending != nil }
     var takesKeyboardFocus = true
     var dismissesOnEscapeAndOutsideClick = false
     var acknowledgesUserDismissal = false
     var settleTimeout = StatusItemAnchor.settleTimeout
-    private var generation = UInt64(0)
-    private var pending: (() -> Bool)?
-    private var scheduled = false
-    private var showingGeneration: UInt64?
-    private var onShown: (() -> Void)?
+    var isWaitingForAnchor: Bool {
+        guard let request else { return false }
+        if case .visible = request.phase { return false }
+        return true
+    }
+
+    private struct Target {
+        let content: NSView
+        weak var anchor: NSView?
+        let anchorIsHidden: () -> Bool
+        let canPresent: () -> Bool
+        let deadline: DispatchTime
+    }
+
+    private final class Request {
+        enum Phase {
+            case waiting(Target)
+            case scheduled(Target)
+            case showing(acknowledged: Bool)
+            case visible
+        }
+
+        var phase: Phase
+        var onShown: (() -> Void)?
+
+        init(_ target: Target, onShown: (() -> Void)?) {
+            phase = .waiting(target)
+            self.onShown = onShown
+        }
+    }
+
+    private var request: Request?
     private var viewObservations = [NSKeyValueObservation]()
     private var windowObservations = [NSKeyValueObservation]()
     private var updateObserver: NSObjectProtocol?
@@ -33,65 +56,55 @@ class AnchoredPopover: NSPopover {
     }
 
     func present(_ content: NSView, from anchor: NSView?, anchorIsHidden: @escaping () -> Bool = { false }, canPresent: @escaping () -> Bool = { true }, onShown: (() -> Void)? = nil) {
-        cancelPresentation()
-        // NSPopover defaults to vibrant light rather than inheriting NSApplication's appearance.
-        appearanceObservation = NSApplication.shared.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] app, _ in
+        if isShown { close() } else { cancelPresentation() }
+        let target = Target(content: content, anchor: anchor, anchorIsHidden: anchorIsHidden,
+            canPresent: canPresent, deadline: .now() + settleTimeout)
+        let request = Request(target, onShown: onShown)
+        self.request = request
+        // NSPopover defaults to vibrant light even in a dark application.
+        appearanceObservation = observeUI(NSApplication.shared, \.effectiveAppearance, initial: true) { [weak self] app in
             self?.appearance = app.effectiveAppearance
         }
-        self.onShown = onShown
-        let request = generation
-        let requestedAt = ProcessInfo.processInfo.systemUptime
         if let anchor { observe(anchor) }
-        shownObserver = NotificationCenter.default.addObserver(forName: NSPopover.didShowNotification, object: self, queue: nil) { [weak self] _ in
-            guard let self, self.generation == request, self.showingGeneration == request else { return }
+        shownObserver = NotificationCenter.default.observeOnMain(NSPopover.didShowNotification, object: self) { [weak self, weak request] in
+            guard let self, let request, self.request === request else { return }
             self.acknowledgePresentation()
         }
-        closedObserver = NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: self, queue: nil) { [weak self] _ in
-            guard let self, self.generation == request else { return }
-            self.cancelPresentation()
-            self.contentViewController = nil
-        }
-        pending = { [weak self, weak anchor] in
-            guard let self else { return false }
-            guard canPresent() else { self.cancelPresentation(); return false }
-            let deadlinePassed = ProcessInfo.processInfo.systemUptime - requestedAt >= self.settleTimeout
-            let readiness = anchor.map { self.readiness(of: $0, isHidden: anchorIsHidden(),
-                deadlinePassed: deadlinePassed) } ?? .unavailable
-            guard readiness != .settling else { return false }
-            let controller = NSViewController()
-            controller.view = content
-            self.contentViewController = controller
-            self.showingGeneration = request
-            if readiness == .ready, let anchor {
-                if self.showImmediately(from: anchor) { return true }
-                guard deadlinePassed else { return false }
+        closedObserver = NotificationCenter.default.observeOnMain(NSPopover.didCloseNotification, object: self) { [weak self, weak request] in
+            guard let self, let request, self.request === request else { return }
+            switch request.phase {
+            case .waiting, .scheduled: return
+            case .showing, .visible:
+                self.cancelPresentation()
+                self.contentViewController = nil
+                self.floatingAnchor?.orderOut(nil)
             }
-            guard self.showUnanchored() else {
-                self.close()
-                return false
-            }
-            return true
         }
-        retryAtSettleDeadline(request)
+        // A disabled menu bar item may never produce a layout event.
+        DispatchQueue.main.asyncAfter(deadline: target.deadline) { [weak self, weak request] in
+            guard let self, let request, self.request === request else { return }
+            self.retryPresentation()
+        }
         retryPresentation()
     }
 
-    /// A button or dismissal can precede didShow during the appearance animation.
-    /// Only the first acknowledgement of this presentation runs the callback.
     func acknowledgePresentation() {
-        guard showingGeneration == generation else { return }
-        let callback = onShown
-        onShown = nil
-        removeObserver(&shownObserver)
-        callback?()
+        guard let request else { return }
+        switch request.phase {
+        case .waiting, .scheduled: return
+        case .showing:
+            // didShow may run inside show(), before AppKit has returned its result.
+            request.phase = .showing(acknowledged: true)
+        case .visible:
+            let callback = request.onShown
+            request.onShown = nil
+            removeObserver(&shownObserver)
+            callback?()
+        }
     }
 
     func cancelPresentation() {
-        generation += 1
-        pending = nil
-        scheduled = false
-        showingGeneration = nil
-        onShown = nil
+        request = nil
         appearanceObservation = nil
         dismissalMonitors.forEach { NSEvent.removeMonitor($0) }
         dismissalMonitors = []
@@ -101,21 +114,53 @@ class AnchoredPopover: NSPopover {
     }
 
     func retryPresentation() {
-        guard pending != nil, !scheduled else { return }
-        scheduled = true
-        let request = generation
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.generation == request else { return }
-            self.scheduled = false
-            guard let pending = self.pending else { return }
-            let shown = pending()
-            guard self.generation == request else { return }
-            if shown {
-                self.pending = nil
-                self.stopObservingAnchor()
-                self.monitorDismissalEvents()
+        guard let request, case .waiting(let target) = request.phase else { return }
+        request.phase = .scheduled(target)
+        DispatchQueue.main.async { [weak self, weak request] in
+            guard let self, let request, self.request === request,
+                  case .scheduled(let target) = request.phase else { return }
+            self.attempt(request, target)
+        }
+    }
+
+    private func attempt(_ current: Request, _ target: Target) {
+        let eligible = target.canPresent()
+        guard request === current else { return }
+        guard eligible else { cancelPresentation(); return }
+        let expired = DispatchTime.now() >= target.deadline
+        let anchor = target.anchor
+        let status = anchor.map { readiness(of: $0, isHidden: target.anchorIsHidden(), deadlinePassed: expired) } ?? .unavailable
+        guard request === current else { return }
+        guard status != .settling else { current.phase = .waiting(target); return }
+        let controller = NSViewController()
+        controller.view = target.content
+        guard request === current else { return }
+        contentViewController = controller
+        guard request === current else { return }
+        if status == .ready, let anchor {
+            current.phase = .showing(acknowledged: false)
+            let accepted = showImmediately(from: anchor)
+            guard request === current else { return }
+            if accepted { finishShowing(current); return }
+            guard expired else {
+                current.phase = .waiting(target)
+                contentViewController = nil
+                return
             }
         }
+        current.phase = .showing(acknowledged: false)
+        let accepted = showUnanchored()
+        guard request === current else { return }
+        guard accepted else { close(); return }
+        finishShowing(current)
+    }
+
+    private func finishShowing(_ current: Request) {
+        guard case .showing(let acknowledged) = current.phase else { return }
+        current.phase = .visible
+        stopObservingAnchor()
+        monitorDismissalEvents()
+        if acknowledged { acknowledgePresentation() }
     }
 
     private func monitorDismissalEvents() {
@@ -146,17 +191,9 @@ class AnchoredPopover: NSPopover {
     }
 
     func dismissByUser() {
+        let current = request
         if acknowledgesUserDismissal && isShown { acknowledgePresentation() }
-        close()
-    }
-
-    /// An icon macOS never places produces no layout event to retry on (measured on macOS 27 with the item switched
-    /// off in System Settings), so the deadline itself has to trigger the fallback.
-    private func retryAtSettleDeadline(_ request: UInt64) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + settleTimeout) { [weak self] in
-            guard let self, self.generation == request else { return }
-            self.retryPresentation()
-        }
+        if request === current { close() }
     }
 
     func readiness(of anchor: NSView, isHidden: Bool, deadlinePassed: Bool) -> StatusItemAnchor.Readiness {
@@ -174,22 +211,24 @@ class AnchoredPopover: NSPopover {
         return display(relativeTo: anchor, hidingArrow: false)
     }
 
-    /// Centered under the menu bar of the screen the user works on. With no icon to point at, the arrow would
-    /// point at nothing, so it is hidden through the private `shouldHideAnchor` (checked on macOS 27). Without
-    /// that key, the arrow points up at the menu bar, which still says where the icon lives.
+    // On macOS 27 the private shouldHideAnchor hides the arrow pointing at an invisible window.
     func showUnanchored() -> Bool {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return false }
         let window = floatingAnchor ?? Self.makeFloatingAnchor()
         floatingAnchor = window
         window.setFrameOrigin(NSPoint(x: screen.frame.midX, y: screen.visibleFrame.maxY - 1))
+        guard let view = window.contentView else { return false }
         window.orderFrontRegardless()
-        return display(relativeTo: window.contentView!, hidingArrow: true)
+        return display(relativeTo: view, hidingArrow: true)
     }
 
     private func display(relativeTo view: NSView, hidingArrow: Bool) -> Bool {
+        guard let current = request, case .showing = current.phase else { return false }
         if responds(to: NSSelectorFromString("setShouldHideAnchor:")) { setValue(hidingArrow, forKey: "shouldHideAnchor") }
         if takesKeyboardFocus { NSApp.activate(ignoringOtherApps: true) }
+        guard request === current else { return false }
         show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        guard request === current else { return false }
         if isShown, let window = contentViewController?.view.window {
             if behavior == .applicationDefined { window.hidesOnDeactivate = false }
             if takesKeyboardFocus { window.makeKey() }
@@ -210,8 +249,7 @@ class AnchoredPopover: NSPopover {
 
     override func close() {
         cancelPresentation()
-        // performClose may refuse a popover with a child window. Dismissal must finish before
-        // opening Settings or replacing the content, rather than leaving an outgoing animation.
+        // performClose can refuse dismissal while a child window is open.
         let animated = animates
         animates = false
         super.close()
@@ -222,15 +260,15 @@ class AnchoredPopover: NSPopover {
 
     private func observe(_ anchor: NSView) {
         viewObservations = [
-            anchor.observe(\.frame, options: [.new]) { [weak self] _, _ in self?.retryPresentation() },
-            anchor.observe(\.bounds, options: [.new]) { [weak self] _, _ in self?.retryPresentation() },
-            anchor.observe(\.window, options: [.new]) { [weak self] anchor, _ in
+            observeUI(anchor, \.frame) { [weak self] _ in self?.retryPresentation() },
+            observeUI(anchor, \.bounds) { [weak self] _ in self?.retryPresentation() },
+            observeUI(anchor, \.window) { [weak self] anchor in
                 self?.observeWindow(of: anchor)
                 self?.retryPresentation()
             },
         ]
         observeWindow(of: anchor)
-        updateObserver = NotificationCenter.default.addObserver(forName: NSApplication.didUpdateNotification, object: nil, queue: nil) { [weak self] _ in
+        updateObserver = NotificationCenter.default.observeOnMain(NSApplication.didUpdateNotification, object: nil) { [weak self] in
             self?.retryPresentation()
         }
     }
@@ -239,8 +277,8 @@ class AnchoredPopover: NSPopover {
         windowObservations = []
         guard let window = anchor.window else { return }
         windowObservations = [
-            window.observe(\.frame, options: [.new]) { [weak self] _, _ in self?.retryPresentation() },
-            window.observe(\.isVisible, options: [.new]) { [weak self] _, _ in self?.retryPresentation() },
+            observeUI(window, \.frame) { [weak self] _ in self?.retryPresentation() },
+            observeUI(window, \.isVisible) { [weak self] _ in self?.retryPresentation() },
         ]
     }
 
@@ -256,24 +294,19 @@ class AnchoredPopover: NSPopover {
     }
 
     deinit {
-        dismissalMonitors.forEach { NSEvent.removeMonitor($0) }
-        for observer in [updateObserver, shownObserver, closedObserver].compactMap({ $0 }) {
-            NotificationCenter.default.removeObserver(observer)
+        deliverOnMain { [dismissalMonitors, updateObserver, shownObserver, closedObserver, floatingAnchor] in
+            dismissalMonitors.forEach { NSEvent.removeMonitor($0) }
+            for observer in [updateObserver, shownObserver, closedObserver].compactMap({ $0 }) {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            floatingAnchor?.orderOut(nil)
         }
-        floatingAnchor?.orderOut(nil)
     }
 }
 
-/// Whether a status item is somewhere the user can see it. Measured on macOS 27 (2026-10-03):
-/// - a new item has no height, then sits off-screen at (0, -33), for 50 to 300ms before macOS places it;
-/// - an item with no room left (the notch, too many items) or hidden with `isVisible = false` stays at (0, -33), with
-///   no screen, while its window still reports itself visible and unoccluded;
-/// - an item switched off in System Settings > Menu Bar before launch is never placed: it keeps no height. Switched
-///   back on, it is placed at once;
-/// - an item switched off while the app runs stays where it was, or moves elsewhere in the menu bar, and still
-///   reports itself visible. That case can't be told apart from a usable icon.
-/// So an icon counts as usable only once it lies inside a screen's menu bar, clear of the notch. Until
-/// `settleTimeout`, it may still be on its way there.
+// macOS 27 parks new items at (0, -33) for 50–300 ms. Items hidden by the notch can stay
+// there while still reporting themselves visible. Disabling an item in Settings during use
+// can leave a valid frame indistinguishable from the last visible one.
 enum StatusItemAnchor {
     static let settleTimeout = TimeInterval(1)
 
@@ -285,7 +318,6 @@ enum StatusItemAnchor {
 
     struct Screen {
         let frame: CGRect
-        /// The strip between the two halves of the menu bar on a screen with a camera housing.
         let notch: CGRect?
 
         init(frame: CGRect, notch: CGRect? = nil) {
@@ -306,7 +338,8 @@ enum StatusItemAnchor {
     static func readiness(isHidden: Bool, windowVisible: Bool, windowFrame: CGRect, bounds: CGRect, visibleRect: CGRect,
                           screens: [Screen], deadlinePassed: Bool) -> Readiness {
         if isHidden { return .unavailable }
-        if windowVisible && !windowFrame.isEmpty && !bounds.intersection(visibleRect).isEmpty
+        if windowVisible && windowFrame.isUsableWindowFrame && bounds.isUsableWindowFrame
+            && visibleRect.isUsableWindowFrame && !bounds.intersection(visibleRect).isEmpty
             && screens.contains(where: { isInMenuBar(windowFrame, $0) }) {
             return .ready
         }
@@ -314,7 +347,7 @@ enum StatusItemAnchor {
     }
 
     private static func isInMenuBar(_ frame: CGRect, _ screen: Screen) -> Bool {
-        screen.frame.contains(frame) && frame.maxY >= screen.frame.maxY - 1
+        screen.frame.isUsableWindowFrame && screen.frame.contains(frame) && frame.maxY >= screen.frame.maxY - 1
             && (screen.notch.map { frame.intersection($0).isEmpty } ?? true)
     }
 }

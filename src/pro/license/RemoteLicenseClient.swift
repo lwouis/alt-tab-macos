@@ -1,9 +1,6 @@
 import Foundation
 import SystemConfiguration
 
-/// Talks to our own licensing backend at `alt-tab.app/v1/license/*`. Provider-agnostic:
-/// the backend's active payment provider is a deployment-time choice that this client
-/// never sees. Same wire format regardless of who's actually handling payments.
 struct RemoteLicenseClient: LicenseAPI {
     let baseUrl: String
     let keychain: Keychain
@@ -21,131 +18,97 @@ struct RemoteLicenseClient: LicenseAPI {
         self.trialStartDate = trialStartDate
     }
 
+    private var displayName: String? {
+        guard let name = machineName() else { return nil }
+        let trimmed = name.components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : String(trimmed.unicodeScalars.prefix(64))
+    }
+
+    private struct Activation: Encodable {
+        let license_key: String
+        let fingerprint: String
+        let machine_name: String?
+        // The server takes the earliest local trial start across all machines on the license.
+        let trial_started_at: Int?
+    }
+
+    private struct Validation: Encodable {
+        let license_key: String
+        let instance_id: String
+        let machine_name: String?
+    }
+
+    private struct Deactivation: Encodable {
+        let license_key: String
+        let instance_id: String
+    }
+
     func activate(_ licenseKey: String, completion: @escaping (Result<ActivateResult, Error>) -> Void) {
-        var body: [String: Any] = [
-            "license_key": licenseKey,
-            "fingerprint": MachineFingerprint.get(keychain: keychain),
-        ]
-        // Pass the local trial-start timestamp so the backend can report
-        // trial-to-paid conversion latency. The backend takes MIN across
-        // machines; omitted when nil (e.g. after deactivation clears it).
-        if let trialStart = trialStartDate() {
-            body["trial_started_at"] = Int(trialStart.timeIntervalSince1970)
-        }
-        Logger.debug { "alt-tab-backend POST \(baseUrl)/activate" }
-        post("activate", body: body) { (result: Result<ActivateResponse, Error>) in
-            switch result {
-            case .success(let response):
-                if response.activated {
-                    Logger.debug { "alt-tab-backend activate OK: activated=true, variant_id=\(response.variant_id ?? "nil"), instance_id=\(response.instance_id ?? "nil")" }
-                    guard let instanceId = response.instance_id else {
-                        completion(.failure(LicenseAPIError.invalidResponse(debugInfo: "missing instance_id")))
-                        return
-                    }
-                    completion(.success(ActivateResult(
-                        instanceId: instanceId,
-                        variantId: response.variant_id,
-                        customerEmail: response.customer_email
-                    )))
-                    return
-                }
-                Logger.debug { "alt-tab-backend activate KO: activated=false, error=\(response.error ?? "nil")" }
-                switch response.error {
-                case "invalid_key":
-                    completion(.failure(LicenseAPIError.invalidKey))
-                case "seat_limit_exceeded":
-                    if response.seats != nil {
-                        completion(.failure(LicenseAPIError.teamSeatLimitExceeded))
-                    } else {
-                        let instances = (response.instances ?? []).map(\.asActiveInstance)
-                        completion(.failure(LicenseAPIError.seatLimitExceeded(instances: instances)))
-                    }
-                case .some(let reason):
-                    completion(.failure(LicenseAPIError.activationRejected(reason)))
-                case nil:
-                    completion(.failure(LicenseAPIError.activationRejected("unknown")))
-                }
-            case .failure(let error):
-                Logger.debug { "alt-tab-backend activate KO: \(error)" }
-                completion(.failure(error))
+        do {
+            let fingerprint = try MachineFingerprint.get(keychain: keychain)
+            let start = trialStartDate().flatMap { Int(exactly: $0.timeIntervalSince1970.rounded(.towardZero)) }
+            let body = Activation(license_key: licenseKey, fingerprint: fingerprint, machine_name: displayName, trial_started_at: start)
+            post("activate", body) { (result: Result<ActivateResponse, Error>) in
+                completion(result.flatMap { $0.decision })
             }
+        } catch {
+            completion(.failure(error))
         }
     }
 
     func validate(_ licenseKey: String, instanceId: String, completion: @escaping (Result<ValidateResult, Error>) -> Void) {
-        let body: [String: Any] = [
-            "license_key": licenseKey,
-            "instance_id": instanceId,
-        ]
-        Logger.debug { "alt-tab-backend POST \(baseUrl)/validate" }
-        post("validate", body: body) { (result: Result<ValidateResponse, Error>) in
-            switch result {
-            case .success(let response):
-                Logger.debug { "alt-tab-backend validate \(response.valid ? "OK" : "KO"): valid=\(response.valid), variant_id=\(response.variant_id ?? "nil")" }
-                completion(.success(ValidateResult(valid: response.valid, variantId: response.variant_id)))
-            case .failure(let error):
-                Logger.debug { "alt-tab-backend validate KO: \(error)" }
-                completion(.failure(error))
-            }
+        let body = Validation(license_key: licenseKey, instance_id: instanceId, machine_name: displayName)
+        post("validate", body) { (result: Result<ValidateResponse, Error>) in
+            completion(result.map { ValidateResult(valid: $0.valid, variantId: $0.variant_id) })
         }
     }
 
     func deactivate(_ licenseKey: String, instanceId: String, completion: @escaping (Result<Void, Error>) -> Void) {
-        let body: [String: Any] = [
-            "license_key": licenseKey,
-            "instance_id": instanceId,
-        ]
-        Logger.debug { "alt-tab-backend POST \(baseUrl)/deactivate" }
-        post("deactivate", body: body) { (result: Result<DeactivateResponse, Error>) in
-            switch result {
-            case .success(let response):
-                if response.deactivated {
-                    Logger.debug { "alt-tab-backend deactivate OK: deactivated=true" }
-                    completion(.success(()))
-                } else {
-                    Logger.debug { "alt-tab-backend deactivate KO: deactivated=false, error=\(response.error ?? "nil")" }
-                    completion(.failure(LicenseAPIError.deactivationRejected))
-                }
-            case .failure(let error):
-                Logger.debug { "alt-tab-backend deactivate KO: \(error)" }
-                completion(.failure(error))
-            }
+        post("deactivate", Deactivation(license_key: licenseKey, instance_id: instanceId)) { (result: Result<DeactivateResponse, Error>) in
+            completion(result.flatMap { $0.deactivated ? .success(()) : .failure(LicenseAPIError.deactivationRejected) })
         }
     }
 
-    private func post<T: Decodable>(_ endpoint: String, body: [String: Any], completion: @escaping (Result<T, Error>) -> Void) {
-        var request = URLRequest(url: URL(string: "\(baseUrl)/\(endpoint)")!)
-        request.httpMethod = "POST"
-        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.addValue("application/json", forHTTPHeaderField: "Accept")
-        var body = body
-        if endpoint == "activate" || endpoint == "validate", let name = machineName() {
-            let trimmed = name.components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { body["machine_name"] = String(trimmed.unicodeScalars.prefix(64)) }
+    private func post<T: Decodable>(_ endpoint: String, _ body: some Encodable,
+                                    completion: @escaping (Result<T, Error>) -> Void) {
+        guard let url = URL(string: "\(baseUrl)/\(endpoint)"), url.host != nil else {
+            completion(.failure(URLError(.badURL)))
+            return
         }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            request.httpBody = try JSONEncoder().encode(body)
+        } catch {
+            completion(.failure(error))
+            return
+        }
+        Logger.debug { "alt-tab-backend POST \(endpoint)" }
         session.dataTask(with: request) { data, response, error in
-            if let error { completion(.failure(error)); return }
-            guard let data else { completion(.failure(LicenseAPIError.noData)); return }
-            do {
-                let decoded = try JSONDecoder().decode(T.self, from: data)
-                completion(.success(decoded))
-            } catch {
-                let bodyString = String(data: data, encoding: .utf8) ?? "<non-UTF8 data, \(data.count) bytes>"
-                let statusCode = (response as? HTTPURLResponse)?.statusCode
-                Logger.error { "alt-tab-backend \(endpoint) failed: decodingError=\(error), statusCode=\(statusCode.map(String.init) ?? "nil"), body=\(bodyString)" }
-                let debugInfo = "statusCode=\(statusCode.map(String.init) ?? "nil"), body=\(bodyString)"
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let errorMessage = json["error"] as? String {
-                    completion(.failure(LicenseAPIError.apiError(errorMessage)))
-                } else {
-                    completion(.failure(LicenseAPIError.invalidResponse(debugInfo: debugInfo)))
+            let result: Result<T, Error> = Result {
+                if let error { throw error }
+                guard let data else { throw LicenseAPIError.noData }
+                do {
+                    return try JSONDecoder().decode(T.self, from: data)
+                } catch {
+                    if let message = try? JSONDecoder().decode(ServerError.self, from: data) {
+                        throw LicenseAPIError.apiError(message.error)
+                    }
+                    let status = (response as? HTTPURLResponse)?.statusCode
+                    let info = "\(endpoint), statusCode=\(status.map(String.init) ?? "nil"), bytes=\(data.count)"
+                    Logger.error { "alt-tab-backend invalid response: \(info)" }
+                    throw LicenseAPIError.invalidResponse(debugInfo: info)
                 }
             }
+            DispatchQueue.main.async { completion(result) }
         }.resume()
     }
 
-    // MARK: - Response DTOs
+    private struct ServerError: Decodable {
+        let error: String
+    }
 
     private struct ActivateResponse: Decodable {
         let activated: Bool
@@ -155,6 +118,22 @@ struct RemoteLicenseClient: LicenseAPI {
         let error: String?
         let instances: [InstanceDTO]?
         let seats: Int?
+
+        var decision: Result<ActivateResult, Error> {
+            if activated {
+                guard let id = instance_id, !id.isEmpty else {
+                    return .failure(LicenseAPIError.invalidResponse(debugInfo: "missing instance_id"))
+                }
+                return .success(ActivateResult(instanceId: id, variantId: variant_id, customerEmail: customer_email))
+            }
+            switch error {
+            case "invalid_key": return .failure(LicenseAPIError.invalidKey)
+            case "seat_limit_exceeded":
+                if seats != nil { return .failure(LicenseAPIError.teamSeatLimitExceeded) }
+                return .failure(LicenseAPIError.seatLimitExceeded(instances: (instances ?? []).map(\.asActiveInstance)))
+            default: return .failure(LicenseAPIError.activationRejected(error ?? "unknown"))
+            }
+        }
     }
 
     private struct ValidateResponse: Decodable {
@@ -164,10 +143,9 @@ struct RemoteLicenseClient: LicenseAPI {
 
     private struct DeactivateResponse: Decodable {
         let deactivated: Bool
-        let error: String?
     }
 
-    fileprivate struct InstanceDTO: Decodable {
+    private struct InstanceDTO: Decodable {
         let id: String
         let machineName: String?
         let lastSeenAt: Int

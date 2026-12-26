@@ -13,7 +13,7 @@ class TileUnderLayer: CALayer {
         }
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { nil }
 
     func updateHighlight(focusedView: TileView?, hoveredView: TileView?) {
         updateLayer(focusedLayer, for: focusedView, isFocused: true)
@@ -33,14 +33,14 @@ class TileUnderLayer: CALayer {
             height: hf.height
         )
         highlightLayer.frame = rect
-        highlightLayer.cornerRadius = Appearance.cellCornerRadius
+        highlightLayer.cornerRadius = Appearance.layout.cellCornerRadius
         highlightLayer.backgroundColor = (isFocused
             ? Appearance.highlightFocusedBackgroundColor
             : Appearance.highlightHoveredBackgroundColor).cgColor
         highlightLayer.borderColor = (isFocused
             ? Appearance.highlightFocusedBorderColor
             : Appearance.highlightHoveredBorderColor).cgColor
-        highlightLayer.borderWidth = Appearance.highlightBorderWidth
+        highlightLayer.borderWidth = Appearance.layout.highlightBorderWidth
         highlightLayer.isHidden = false
     }
 }

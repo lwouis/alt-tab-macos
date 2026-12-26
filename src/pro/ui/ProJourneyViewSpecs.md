@@ -1,30 +1,17 @@
-# Pro journey presentation
+# Native presentation review
 
-The expiration announcement, final reminder and Settings page share the same feature views.
+Review light and dark screenshots at native size, with long translations, Arabic and VoiceOver.
+Use illustrative data in the gallery and keep native window chrome and 32-point margins. Open
+both feedback forms without submitting or checking for updates.
 
-- Opening-tab ranking and migration follow `ProTransitionSpecs.md`. Explicit requests and Day 35 recent intent override historical evidence; all four tabs remain explorable, and visible selections do not change after an asynchronous refresh.
-- Settings shows the shared localized “One-time purchase” under Get Pro, trailing-aligned with it. The expiration and Day 35 windows show no purchase terms; Maybe later sits just before Get Pro at the trailing edge; Day 35's Don't mention again sits alone at the leading edge, level with them. Native wrapping labels use semantic colors and remain readable by VoiceOver; no Return purchase binding or new motion is added.
-- Every illustration fills its rounded canvas with the website's blue desktop. Menu bars and other website page chrome are omitted. The desktop is independent of the switcher scene and never shrinks with it.
-- Auto Size compares the same two windows on identical stationary desktops. Only the switcher changes scale. Historical configuration controls whether the heading says “During your trial” or “With Pro”.
-- Every tab compares Pro availability on the left with the free alternative on the right, separated by an arrow centered vertically on the illustration canvases. Each tab reflects the trial on its own, whichever tab opened first: Search and Shortcuts with at least one use during the trial, an adopted style, and active Auto use “During your trial” and show their count when there is one. Unused features and unknown history use “With Pro”, with no count, without claiming a lost setting.
-- Search shows two matching Japan window thumbnails below a centered query inside the switcher, compared with twelve smaller unfiltered windows. Yellow marks tightly surround the query word in each matching title; the search field has no caret. White captions are centered below the graphics.
-- Shortcuts shows Option-Tab beside All Windows and Option-backtick beside Active App Only, followed by continuation dots with space above and below. The captions below read “Up to 9 shortcuts” and “Only 1 shortcut”. The free side has just the all-windows row. These are illustrative examples, not claims about the user's configured shortcuts. Discovery tips use actual configured keys.
-- Comparison headings are centered above the images, without subtitles. Styles and Auto use large centered white SVG captions inside their canvases; style captions follow the illustrated Titles/App Icons/Thumbnails choice. Styles and Auto thumbnail scenes contain two windows with larger title text. Titles and App Icons retain three entries; the icons have compact equal gaps and are centered vertically in their switcher, with room for the selected title below. The Search scene and all comparison scenes reuse website artwork. The Titles variant uses a narrower vector switcher with its empty right side removed, preserving text/icon proportions and enlarging the list.
-- Each Pro illustration has the existing badge at its bottom trailing corner; free illustrations have none. Only the Settings Search tab during an active trial shows a keyboard instruction below the illustration. It uses the actual Search key for the primary switcher, with a spoken equivalent. Omit it for automatic search, missing, conflicting or unprintable keys. Usage appears only when known. In Settings it sits at the bottom leading edge, vertically centered beside the trailing purchase action; in the windows it has its own line above the buttons, kept empty for tabs without usage so switching tabs doesn't resize the window. Settings puts its license links on the leading side under the usage, so the whole page fits without scrolling.
-- The trial-ended window leads with the cheerful feedback mascot. Its bubble shows the trial status (“Your AltTab Pro trial has ended”, naming the app since the window is away from its menu bar icon) discreetly above the emphasized “Get Pro to keep these features”. Settings uses the same bubble with current trial/license status, refreshed when that status changes. Only the Pro word in the Get Pro headline uses the existing gradient; the status line remains plain. License-version expiry uses distinct context, and active licenses retain their customer information.
-- The style tour on days 4–7 invites people to try a different style and says it can be changed in Settings. A subtle native separator has 20 points of space on either side and is inset 20 points from the top and bottom of the cards, distinguishing the current Thumbnails choice from the two alternatives. The Settings reminder has no terminal period.
-- Style tour cards share a width of at least 164 points, expanded to fit the widest translated button at its native size. Their illustrations keep their aspect ratio. Choice labels must remain complete in all 21 languages.
-- The final reminder uses the existing gradient for “Pro” in its AltTab title.
-- All user-facing copy and illustration labels use the app's 21 supported languages, including right-to-left layouts. Unknown history uses generic translated examples without inventing usage counts.
-
-# Speech bubbles
-
-Discovery tips, feedback, trial announcements and Settings use `SpeechBubbleView` for their outline and content geometry. All use an 18-point content inset from the body on all four sides, a 4-point line gap and circular corners with a 24-point radius, reduced only for short bubbles. The tail and outline thickness are accounted for separately by the shared inset calculation. No consumer supplies its own padding or corner radius. Tips retain the switcher's material; other bubbles retain their native control background.
-
-Tip titles use their natural single-line height instead of a padded fixed-height row. The title and instructions each occupy exactly one line. The 24-point close hit target sits within the shared content area beside the title and never overlaps the instructions. Width hugs both lines up to the existing cap and screen limit; unusually long text truncates visually while retaining the full accessibility wording. Tips never accept keyboard focus. Only the cross is visible at rest; its circular background appears on hover and clears when the panel closes. Search reads “Press [key]”. The extra-shortcut instruction reads “Keep holding [modifiers] then press [key]”. Neither instruction has a comma or trailing period. Both held modifiers and cycling keys are keycaps, with readable accessibility names and reordered placeholders supported. Dismissal semantics are unchanged. Trial/Settings and feedback mascots share a subtle silhouette shadow; discovery tips do not add this shadow.
-
-Apple's WWDC26 AppKit guidance recommends relating corner shapes to their containers. The 24-point radius is an AltTab design choice for these separate speech bubbles, not an Apple-mandated value or a use of macOS 27's container-concentric API.
-
-# Native review
-
-The isolated gallery includes both adopted Titles and App Icons comparisons, the feedback picker and both the bug and suggestion forms. Captures include native chrome and 32-point margins, in light and dark appearances. The harness opens forms without submitting feedback or starting an update check. Gallery data is illustrative; no usage or conversion claim is inferred from it.
+- In Settings, keep the current license status and purchase terms legible. Check that customer
+  details, license links and the purchase action remain visible without scrolling. The trial-ended
+  and final reminder windows omit purchase terms. Keep the opt-out visible at the leading edge.
+- Inspect the adopted Titles and App Icons comparisons alongside the generic examples. Keep the
+  arrow centered on the canvases, the badge clear of captions, and the window steady between tabs.
+  A shortcut illustration can use example keys. The interactive hint must match the user's keys.
+- Check every style-tour choice in all supported languages at native button size. Look for clipped
+  text, stretched artwork and uneven margins around the separator.
+- Compare the mascot, speech bubble outline and gradient on the emphasized Pro word across screens.
+  Keep a subtle mascot shadow in trial, Settings and feedback. On discovery tips, check for seams
+  where the tail meets the switcher material. Review both text directions with increased contrast.

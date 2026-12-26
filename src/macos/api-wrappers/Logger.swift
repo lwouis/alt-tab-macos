@@ -1,6 +1,6 @@
 import Foundation
 
-enum LogLevel: Int, Comparable {
+enum LogLevel: Int, Comparable, CaseIterable {
     case debug = 0
     case info
     case warning
@@ -17,7 +17,6 @@ enum LogLevel: Int, Comparable {
         }
     }
 
-    /// xterm-256 color codes that match SwiftyBeaver's defaults (useTerminalColors = true).
     var ansiColorStart: String {
         switch self {
             case .debug: return "\u{001B}[38;5;35m"
@@ -30,17 +29,15 @@ enum LogLevel: Int, Comparable {
 
 class Logger {
     static let flag = "--logs="
-    static var minLevel: LogLevel = .error
-    /// Is `.debug` being emitted? Callers use this to skip building an expensive line (the per-show tile
-    /// dump walks every window).
-    ///
-    /// There is exactly ONE log channel, deliberately. A second stream bypassing `minLevel` splits a bug
-    /// report in half — a reporter on `--logs=debug` gets everything except what the second channel took —
-    /// and `open --args` drops arguments when AltTab is already running, so "relaunch with the extra flag"
-    /// produces a capture that merely looks complete (#5785). Gate a noisy line instead of forking the
-    /// stream.
+    private static let threshold = Locked<LogLevel>(.error)
+    static var minLevel: LogLevel {
+        get { threshold.snapshot }
+        set { threshold.snapshot = newValue }
+    }
+    // LaunchServices drops additional open --args when the app is already running. A separate log switch can silently leave a report incomplete.
     static var debugEnabled: Bool { minLevel <= .debug }
-    private static var tap: ((LogLevel, String, Date) -> Void)?
+    typealias Listener = (LogLevel, String, Date) -> Void
+    private static let tap = Locked<Listener?>(nil)
     private static let ansiReset = "\u{001B}[0m"
     private static let writeQueue = DispatchQueue(label: "Logger.writeQueue", qos: .utility)
     private static let dateFormatter: DateFormatter = {
@@ -64,7 +61,7 @@ class Logger {
         }
     }
 
-    static func setTap(_ tap: ((LogLevel, String, Date) -> Void)?) { self.tap = tap }
+    static func setTap(_ tap: Listener?) { self.tap.snapshot = tap }
 
     static func debug(_ message: () -> Any?, file: String = #fileID, function: String = #function, line: Int = #line) {
         emit(.debug, message, file, function, line)
@@ -107,16 +104,13 @@ class Logger {
             // Modern terminals (Terminal.app, iTerm2, VS Code, etc.) all render them; logs piped
             // to files keep the codes harmlessly inline.
             print("\(level.ansiColorStart)\(head)\(ansiReset) \(body)")
-            if let tap {
+            if let tap = tap.snapshot {
                 // DebugLogsWindow already does its own per-level coloring; pass the uncolored line.
                 tap(level, "\(head) \(body)", now)
             }
         }
     }
 
-    /// Swift's #function returns the full signature, including "_:" placeholders for unnamed
-    /// parameters (e.g. "init(_:_:_:_:)"). Strip those — the log already has file:line, the
-    /// arity is noise. Functions with labeled arguments keep their labels.
     private static func cleanFunctionName(_ s: String) -> String {
         guard let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")"), open < close else { return s }
         let args = s[s.index(after: open)..<close]

@@ -1,114 +1,113 @@
 import Foundation
 
-/// Pure decision logic for the Pro transition state machine.
-/// No singletons, no Date(), no UI, no side effects — just inputs → outputs.
-/// This makes the complex state machine fully unit-testable.
-enum ProTransitionManagerTestable {
+enum StyleTourStatus: CaseIterable {
+    case unoffered, awaitingPresentation, presented
+}
 
-    // MARK: - State snapshot (all inputs the decisions depend on)
+struct ProMessages {
+    enum Flag: String, CaseIterable {
+        case hasSeenWelcome, hasSeenDay4Tour, day4TourDeferred, freePassUsed, hasSeenFullUpgrade
+        case hasSeenProactiveDay15, hasSeenDay35, userOptedOut, hasTriggeredPostExpirationSwitcher, isFreshInstall
 
-    struct State {
-        var isAwaitingTrial = false
-        var isPro: Bool
-        var isTrialActive: Bool // true for .trial, false for .trialExpired
-        var daysSinceTrialStart: Int // 0-indexed: Day 1 = 0, Day 15 = 14
-        var hasSeenWelcome: Bool
-        var hasSeenDay4Tour: Bool
-        /// The Day 4 tour was queued and has not yet acknowledged visible presentation.
-        var day4TourDeferred = false
-        var freePassUsed: Bool
-        var hasSeenFullUpgrade: Bool
-        var hasSeenProactiveDay15: Bool
-        var hasSeenDay35: Bool
-        var userOptedOut: Bool
-        var hasTriggeredPostExpirationSwitcher: Bool
-        var usesThumbnails = true
-        var recentIntent = false
-        var messageShownToday = false
+        var key: String { "proTransition." + rawValue }
+    }
 
-        // periphery:ignore - the factory every ProTransitionTests case starts from
-        static func fresh() -> State {
-            State(isPro: false, isTrialActive: true, daysSinceTrialStart: 0,
-                  hasSeenWelcome: false, hasSeenDay4Tour: false, freePassUsed: false,
-                  hasSeenFullUpgrade: false, hasSeenProactiveDay15: false,
-                  hasSeenDay35: false,
-                  userOptedOut: false,
-                  hasTriggeredPostExpirationSwitcher: false)
+    let defaults: UserDefaults
+
+    subscript(flag: Flag) -> Bool {
+        get { defaults.bool(forKey: flag.key) }
+        nonmutating set { defaults.set(newValue, forKey: flag.key) }
+    }
+
+    var styleTour: StyleTourStatus {
+        get {
+            if self[.day4TourDeferred] { return .awaitingPresentation }
+            return self[.hasSeenDay4Tour] ? .presented : .unoffered
+        }
+        nonmutating set {
+            self[.day4TourDeferred] = newValue == .awaitingPresentation
+            self[.hasSeenDay4Tour] = newValue != .unoffered
         }
     }
 
-    // MARK: - Action enums (outputs)
+    var announcedExpiry: Bool {
+        get { self[.hasSeenFullUpgrade] || self[.hasSeenProactiveDay15] }
+        nonmutating set {
+            self[.hasSeenFullUpgrade] = newValue
+            self[.hasSeenProactiveDay15] = newValue
+        }
+    }
+}
+
+enum ProTransitionManagerTestable {
+    struct State {
+        var license: LicenseState
+        var daysSinceTrialStart: Int
+        var hasSeenWelcome = false
+        var styleTour = StyleTourStatus.unoffered
+        var freePassUsed = false
+        var announcedExpiry = false
+        var hasSeenDay35 = false
+        var userOptedOut = false
+        var hasTriggeredPostExpirationSwitcher = false
+        var usesThumbnails = true
+        var recentIntent = false
+        var messageShownToday = false
+    }
 
     enum TimedAction: Equatable {
-        case showWelcome          // [A]
-        case showDay35Final       // [G]
+        case showWelcome
         case none
     }
 
     enum HardGateAction: Equatable {
-        case unavailable          // setup is unresolved; no free pass or purchase prompt
-        case allow                // pro or trial active
-        case freePass             // first hard-gate after expiry — allow once, then show [C]
-        case showFullUpgrade      // [C]
-        case showHardGatePopover  // [E] — shown on every post-[C] hard-gate attempt
+        case unavailable
+        case allow
+        case freePass
+        case showFullUpgrade
+        case showHardGatePopover
     }
 
-    /// What should happen when the switcher is opened (a fresh summon, not a cycle)?
     enum SwitcherOpenAction: Equatable {
-        case showDay4Tour          // [H] — once on days 4–7
+        case showDay4Tour
         case showDay35Final
         case showExpiration
-        case triggerFreePass       // post-expiration first summon when a Pro style or shortcut was configured
+        case triggerFreePass
         case noop
     }
 
-    // MARK: - Pure decision functions
-
-    /// What should happen on a timed evaluation (scheduler fire or app launch)?
     static func evaluateTimedAction(_ s: State) -> TimedAction {
-        if s.isAwaitingTrial || s.isPro || !s.isTrialActive || s.userOptedOut { return .none }
+        guard case .trial = s.license, !s.userOptedOut else { return .none }
 
-        // Day 1: Welcome letter
-        if !s.hasSeenWelcome {
-            return .showWelcome
-        }
-
-        return .none
+        return s.hasSeenWelcome ? .none : .showWelcome
     }
 
-    /// The scheduler's next trial deadline: the start of the badge days, then the trial's end. Days are 24-hour
-    /// steps from the trial start; the extra second lands each deadline inside its day.
+    // The extra second puts each wake inside its day even when persisted dates have fractional seconds.
     static func nextTrialDeadline(after now: Date, trialStart: Date) -> Date? {
         [badgeDotDays.lowerBound, LicenseManager.trialDuration]
             .map { trialStart.addingTimeInterval(Double($0) * 86400 + 1) }
             .first { $0 > now }
     }
 
-    /// What should happen when a hard-gated feature is attempted?
     static func evaluateHardGate(_ s: State) -> HardGateAction {
-        if s.isAwaitingTrial { return .unavailable }
-        if s.isPro || s.isTrialActive { return .allow }
+        if s.license.isPending { return .unavailable }
+        if s.license.isProAvailable { return .allow }
         if !s.freePassUsed { return .freePass }
-        if !s.hasSeenFullUpgrade && !s.hasSeenProactiveDay15 { return .showFullUpgrade }
+        if !s.announcedExpiry { return .showFullUpgrade }
         return .showHardGatePopover
     }
 
-    /// Fresh-session opportunities are presented only after dismissal. An interrupted expiration
-    /// announcement remains eligible; an interrupted Day 35 reminder retries only on that day.
     static func evaluateSwitcherOpen(_ s: State) -> SwitcherOpenAction {
-        if s.isAwaitingTrial || s.isPro { return .noop }
-        if s.isTrialActive {
-            if day4TourDays.contains(s.daysSinceTrialStart), !s.hasSeenDay4Tour || s.day4TourDeferred,
+        if s.license.isPending || s.license == .pro { return .noop }
+        if case .trial = s.license {
+            if day4TourDays.contains(s.daysSinceTrialStart), s.styleTour != .presented,
                s.usesThumbnails, !s.userOptedOut, !s.messageShownToday { return .showDay4Tour }
             return .noop
         }
-        // Trial expired: trigger free-pass + [C] on first summon, regardless of which Pro features were
-        // configured. For users with no remembered* values, the reason resolves to `.nonEngaged` and the
-        // free-pass session is a harmless no-op (read() falls back to stored Free defaults).
         if !s.hasTriggeredPostExpirationSwitcher && !s.freePassUsed {
             return .triggerFreePass
         }
-        if !s.hasSeenFullUpgrade && !s.hasSeenProactiveDay15 && !s.userOptedOut {
+        if !s.announcedExpiry && !s.userOptedOut {
             return .showExpiration
         }
         if s.daysSinceTrialStart == 34 && !s.hasSeenDay35 && !s.userOptedOut && s.recentIntent &&
@@ -118,27 +117,21 @@ enum ProTransitionManagerTestable {
         return .noop
     }
 
-    /// Focusing a window on another Space changes the active Space during the delay between dismissal and a
-    /// queued prompt. That move is the switch the user asked for, so the prompt follows them to that Space.
-    /// While the switcher is open, or with nothing armed, a Space change still cancels.
+    // Focusing a selected window can change Spaces during the dismissal delay.
     static func spaceChangeCancelsPendingPrompt(switcherIsShown: Bool, awaitingDismissalDelay: Bool) -> Bool {
         switcherIsShown || !awaitingDismissalDelay
     }
 
-    /// Days 4 through 7, zero-based.
     static let day4TourDays = 3 ... 6
 
-    /// Days 13 and 14, zero-based.
     static let badgeDotDays = 12 ... 13
 
-    /// Should the menubar icon show a badge dot?
-    /// Pro users never see the badge — spec: "Purchase at any point → all indicators cleared."
     static func shouldShowBadgeDot(_ s: State) -> Bool {
-        !s.isAwaitingTrial && !s.isPro && s.isTrialActive && badgeDotDays.contains(s.daysSinceTrialStart)
+        guard case .trial = s.license else { return false }
+        return badgeDotDays.contains(s.daysSinceTrialStart)
     }
 }
 
-/// Local evidence only. Missing or pruned history cannot be interpreted as zero usage.
 enum ProJourneyFeature: String, CaseIterable {
     case search, styles, shortcuts, autoSize
 }
@@ -149,7 +142,6 @@ struct ProJourneyEvidence {
     var adoptedStyle: Int?
     var usedAuto: Bool?
 
-    /// Unknown history and a count of zero both read as unused: no tab claims use that did not happen.
     func used(_ feature: ProJourneyFeature) -> Bool {
         switch feature {
         case .search: return (searches ?? 0) > 0
@@ -159,8 +151,6 @@ struct ProJourneyEvidence {
         }
     }
 
-    /// Adopted style, then repeated actions by count (Search breaks ties), then Auto, then single use.
-    /// Counts measure actions, not success or value. Explicit requests always override this fallback.
     func openingFeature(requested: ProJourneyFeature?) -> ProJourneyFeature {
         requested ?? preferredFeature
     }
@@ -178,31 +168,34 @@ struct ProJourneyEvidence {
 
     static func count(_ timestamps: [Int]?, start: Date?, end: Date?, now: Date) -> Int? {
         guard let timestamps, let start, let end, end >= start,
-              start >= now.addingTimeInterval(-365 * 86400),
-              timestamps.allSatisfy({ $0 >= 0 }) else { return nil }
-        return timestamps.filter {
-            $0 >= Int(start.timeIntervalSince1970) && $0 < Int(end.timeIntervalSince1970) &&
-                $0 <= Int(now.timeIntervalSince1970)
-        }.count
+              start.isValidPersistedDate, end.isValidPersistedDate, now.isValidPersistedDate,
+              start >= now.addingTimeInterval(-365 * 86400) else { return nil }
+        let first = Int(start.timeIntervalSince1970)
+        let expiry = Int(end.timeIntervalSince1970)
+        let current = Int(now.timeIntervalSince1970)
+        var count = 0
+        for stamp in timestamps {
+            guard stamp >= 0 else { return nil }
+            if stamp >= first && stamp < expiry && stamp <= current { count += 1 }
+        }
+        return count
     }
 
-    /// The style and size the trial last used, captured once before the downgrade. Thumbnails (index 0) is
-    /// the free style, so it adopts nothing. An install an earlier version already downgraded has lost its
-    /// overrides, so it claims nothing at all and the journey shows generic examples.
     static func capture(styleIndex: Int, autoSize: Bool, previouslyDowngraded: Bool) -> (adoptedStyle: Int?, usedAuto: Bool?) {
         guard !previouslyDowngraded else { return (nil, nil) }
         return (styleIndex == 0 ? nil : styleIndex, autoSize)
     }
 
-    /// A shortcut removed since the trial falls back to the first one.
     static func captureShortcutIndex(_ lastUsed: Int, shortcutCount: Int) -> Int {
         (0 ..< shortcutCount).contains(lastUsed) ? lastUsed : 0
     }
 
-    /// A message dated in the future (the clock was set back) also counts, rather than allowing a second one.
-    static func isMessageToday(_ last: Date?, now: Date, calendar: Calendar) -> Bool {
-        guard let last else { return false }
-        return calendar.isDate(last, inSameDayAs: now) || last > now
+    static func isMessageToday(_ last: Lookup<Date>, now: Date, calendar: Calendar) -> Bool {
+        switch last {
+        case .unknown: return true
+        case .absent: return false
+        case .present(let date): return date > now || calendar.isDate(date, inSameDayAs: now)
+        }
     }
 
     static func hasRecentIntent(at date: Date?, now: Date) -> Bool {

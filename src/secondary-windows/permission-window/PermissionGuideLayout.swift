@@ -1,19 +1,26 @@
 import Foundation
 
 enum PermissionGuideLayout {
-    /// WindowServer and AppKit both report points. Their Y axes meet at the top of the menu-bar display,
-    /// even when the Settings window is on a display above or to the left of it.
+    // AppKit and WindowServer use opposite Y axes with the same menu-bar display as reference.
     static func appKitFrame(_ bounds: CGRect, primaryTop: CGFloat) -> CGRect {
         CGRect(x: bounds.minX, y: primaryTop - bounds.maxY, width: bounds.width, height: bounds.height)
     }
 
     static func screen(for window: CGRect, in frames: [CGRect]) -> Int? {
-        frames.indices.filter { frames[$0].intersects(window) }.max {
-            area(frames[$0].intersection(window)) < area(frames[$1].intersection(window))
+        guard window.isUsableWindowFrame else { return nil }
+        var best: Int?
+        var area: CGFloat = 0
+        for (index, display) in frames.enumerated() where display.isUsableWindowFrame {
+            let overlap = display.intersection(window)
+            guard !overlap.isNull, !overlap.isEmpty else { continue }
+            let candidate = overlap.width * overlap.height
+            if candidate > area {
+                best = index
+                area = candidate
+            }
         }
+        return best
     }
-
-    private static func area(_ rect: CGRect) -> CGFloat { rect.width * rect.height }
 
     // Before consent the pane title can be withheld. Sidebar selection or toolbar navigation
     // invalidates the current request even when Settings reuses the same window number.
@@ -30,6 +37,7 @@ enum PermissionGuideLayout {
 
     // On the 27.3 English empty-list pane the plus is 263.5 pt from the leading edge
     // and 208 pt from the top. The minus is one 25-pt button farther along the toolbar.
+    // Before consent, extra rows and scrolling can move both controls away from these estimates.
     static func listControl(in window: CGRect, removing: Bool, rightToLeft: Bool) -> CGRect {
         let leading: CGFloat = removing ? 288.5 : 263.5
         let x = rightToLeft ? window.maxX - leading : window.minX + leading
@@ -50,6 +58,8 @@ enum PermissionGuideLayout {
     }
 
     static func fits(_ size: CGSize, near target: CGRect, in screen: CGRect, on side: Side) -> Bool {
+        guard CGRect(origin: .zero, size: size).isUsableWindowFrame, target.isUsableWindowFrame,
+              screen.isUsableWindowFrame, screen.width > 16, screen.height > 16 else { return false }
         let room = screen.insetBy(dx: 8, dy: 8)
         guard screen.intersects(target), size.width <= room.width, size.height <= room.height else { return false }
         let arrow: CGFloat = 8
@@ -66,11 +76,11 @@ enum PermissionGuideLayout {
 struct PermissionGuideStages {
     enum Stage { case list, existingEntry, picker, scope, limited, review, recording, later }
 
-    private var choiceID: UInt32?
-    private var choiceSize: CGSize?
+    private var choice: (id: UInt32, initial: CGSize)?
     private var limitedID: UInt32?
 
     mutating func stage(step: PermissionFlow.Step, id: UInt32, size: CGSize, windowCount: Int, isPicker: Bool, recordingGrantAlert: Bool = false) -> Stage? {
+        guard WindowNumber.isValid(id), CGRect(origin: .zero, size: size).isUsableWindowFrame else { return nil }
         if step == .screenRecording {
             if windowCount == 2 && recordingGrantAlert { return .later }
             return windowCount == 1 ? .recording : nil
@@ -89,19 +99,64 @@ struct PermissionGuideStages {
             limitedID = id
             return .limited
         }
-        if let choiceID, choiceID != id, let choiceSize, size.width < choiceSize.width {
+        if let choice, choice.id != id, size.width < choice.initial.width {
             limitedID = id
             return .limited
         }
-        if choiceID != id {
-            choiceID = id
-            choiceSize = size
-        }
+        if choice?.id != id { choice = (id, size) }
         // The scope choice becomes a taller review in the same window. Compare to the initial
         // sheet in the user's language. A tall first snapshot also covers resuming on the review.
-        if size.height > size.width || (choiceSize.map { size.width == $0.width && size.height > $0.height * 1.22 } ?? false) {
+        if size.height > size.width || (choice.map { size.width == $0.initial.width && size.height > $0.initial.height * 1.22 } ?? false) {
             return .review
         }
         return .scope
+    }
+}
+
+struct PermissionRecordingList<Node> {
+    enum Item {
+        case heading(matchesPane: Bool), group, container, scroll, outline, appSwitch, other
+    }
+
+    let item: (Node) -> Item
+    let children: (Node) -> [Node]
+    let visibleRows: (Node) -> [Node]
+    let frame: (Node) -> CGRect?
+
+    func switchFrame(in root: Node, viewport: CGRect) -> CGRect? {
+        guard viewport.isUsableWindowFrame else { return nil }
+        return find(in: root, viewport: viewport, recording: false, depth: 0)
+    }
+
+    private func find(in node: Node, viewport: CGRect, recording: Bool, depth: Int) -> CGRect? {
+        guard depth < 64 else { return nil }
+        var followsHeading = false
+        for child in children(node) {
+            switch item(child) {
+            case .heading(let matches):
+                if recording && !matches { return nil }
+                followsHeading = matches
+            case .appSwitch where recording:
+                guard let target = frame(child), target.isUsableWindowFrame, viewport.contains(target) else { continue }
+                return target
+            case .scroll:
+                guard let area = frame(child), area.isUsableWindowFrame else { continue }
+                let clip = viewport.intersection(area)
+                if clip.isUsableWindowFrame, let target = find(in: child, viewport: clip, recording: recording, depth: depth + 1) {
+                    return target
+                }
+            case .outline where recording:
+                for row in visibleRows(child) {
+                    if let target = find(in: row, viewport: viewport, recording: true, depth: depth + 1) { return target }
+                }
+            case .group where followsHeading:
+                // The audio-only section reuses the same app switch identifier.
+                return find(in: child, viewport: viewport, recording: true, depth: depth + 1)
+            case .group, .container:
+                if let target = find(in: child, viewport: viewport, recording: recording, depth: depth + 1) { return target }
+            default: continue
+            }
+        }
+        return nil
     }
 }

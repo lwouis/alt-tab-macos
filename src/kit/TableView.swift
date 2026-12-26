@@ -1,7 +1,5 @@
 import Cocoa
 
-/// The scrolling list of rows both sidebar tabs put inside their `SidebarListContainer`. The caller
-/// still constrains `scrollView` against its own section, and fills `rows`.
 struct SidebarRowsList {
     let scrollView: ForwardingVerticalScrollView
     let documentView: ForwardingVerticalDocumentView

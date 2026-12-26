@@ -1,7 +1,8 @@
 import Cocoa
 
-class ScreenLockEvents {
-    @LockedSnapshot private(set) static var isScreenLocked = false
+final class ScreenLockEvents {
+    private static let locked = Locked(false)
+    static var isScreenLocked: Bool { locked.snapshot }
 
     static func observe() {
         let dnc = DistributedNotificationCenter.default()
@@ -9,20 +10,23 @@ class ScreenLockEvents {
         dnc.addObserver(self, selector: #selector(handleUnlocked), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, suspensionBehavior: .deliverImmediately)
         // seed the state in case AltTab (re)starts while already locked, so we don't capture-storm until the first unlock
         if let dict = CGSessionCopyCurrentDictionary() as? [String: Any] {
-            isScreenLocked = (dict["CGSSessionScreenIsLocked"] as? Bool) ?? false
+            locked.snapshot = (dict["CGSSessionScreenIsLocked"] as? Bool) ?? false
+            ScreenRecordingPermission.setLocked(locked.snapshot)
         }
     }
 
     @objc private static func handleLocked() {
         Logger.info { "" }
-        isScreenLocked = true
+        locked.snapshot = true
+        ScreenRecordingPermission.setLocked(true)
         ProPromptHost.cancelTransientPrompts()
     }
 
     @objc private static func handleUnlocked() {
         Logger.info { "" }
-        isScreenLocked = false
-        AxObserverRegistry.shared.recoverAll(.unlock)
+        locked.snapshot = false
+        ScreenRecordingPermission.setLocked(false)
+        AxObserverRegistry.recoverAll(.unlock)
         // Whatever the OS reported while the screen was dark was measured on apps publishing zero windows;
         // re-enumerate now that they answer again, instead of waiting for the next summon's throttled pass
         // (#6021). Cheap: the same four passes a show already runs, behind the same throttle.

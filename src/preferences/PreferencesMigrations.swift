@@ -1,17 +1,14 @@
 import Cocoa
 
 class PreferencesMigrations {
-    /// Injectable so tests can run migrations against an isolated `UserDefaults` suite.
-    /// Production keeps `.standard`; behavior is unchanged.
     static var defaults = UserDefaults.standard
     private(set) static var didUpdate = false
 
     static func removeCorruptedPreferences() {
-        // from v5.1.0+, there are crash reports of users somehow having their hold shortcuts set to ""
-        ["holdShortcut", "holdShortcut2", "holdShortcut3", "holdShortcut4", "holdShortcut5"].forEach {
-            if let s = Self.defaults.string(forKey: $0), s == "" {
-                Self.defaults.removeObject(forKey: $0)
-            }
+        // Crash reports include empty modifier strings on systems upgraded from v5.1.
+        for slot in ShortcutSlot.allCases {
+            let key = slot.key(.holdShortcut)
+            if defaults.string(forKey: key) == "" { defaults.removeObject(forKey: key) }
         }
     }
 
@@ -33,7 +30,9 @@ class PreferencesMigrations {
         return previous.compare(current, options: .numeric) == .orderedAscending
     }
 
-    static func updateToNewPreferences(_ versionInPlist: String) {
+    static func updateToNewPreferences(_ versionInPlist: String, removeLoginItem: @escaping () -> Void = {
+        (PreferencesMigrations.self as AvoidDeprecationWarnings.Type).migrateLoginItem()
+    }) {
         Logger.debug { "App-version:\(App.version), Plist-version:\(versionInPlist)" }
         for (version, migration) in [
             ("10.13.0", migrateGroupingToPerShortcut),
@@ -49,40 +48,29 @@ class PreferencesMigrations {
             ("7.0.0", migratePreferencesIndexes),
             ("6.43.0", migrateExceptions),
             ("6.28.1", migrateMinMaxWindowsWidthInRow),
-            // "Start at login" new implem doesn't use Login Items; we remove the entry from previous versions
-            ("6.27.1", { (PreferencesMigrations.self as AvoidDeprecationWarnings.Type).migrateLoginItem() }),
-            // "Show windows from:" got the "Active Space" option removed
+            ("6.27.1", removeLoginItem),
             ("6.23.0", migrateShowWindowsFrom),
-            // nextWindowShortcut used to be able to have modifiers already present in holdShortcut; we remove these
             ("6.18.1", migrateNextWindowShortcuts),
-            // dropdowns preferences used to store English text; now they store indexes
             ("6.18.1", migrateDropdownsFromTextToIndexes),
-            // the "Hide menubar icon" checkbox was replaced with a dropdown of: icon1, icon2, hidden
             ("6.18.1", migrateMenubarIconFromCheckboxToDropdown),
-            // "Show minimized/hidden/fullscreen windows" checkboxes were replaced with dropdowns
             ("6.18.1", migrateShowWindowsCheckboxToDropdown),
-            // "Max size on screen" was split into max width and max height
             ("6.18.1", migrateMaxSizeOnScreenToWidthAndHeight),
-            // shortcuts were stored as key equivalents ("⌘", "⇥"); last, because migrations above read them as strings
-            ("10.4.0", migrateShortcutsFromKeyEquivalents),
         ] {
             if shouldRun(versionInPlist, version) {
                 migration()
             }
         }
+        if shouldRun(versionInPlist, "10.4.0") { migrateShortcutsFromKeyEquivalents() }
     }
 
     static func shouldRun(_ versionInPlist: String, _ versionThreshold: String) -> Bool {
-        // x.compare(y) is .orderedDescending if x > y
         versionInPlist.compare(versionThreshold, options: .numeric) != .orderedDescending
     }
 
-    // Shortcut 1 reads the base keys. Keep them while filling unset indexed keys, and convert
-    // Bool strings to GroupTabsPreference indexes: "true" → "1", "false" → "0".
     static func migrateGroupingToPerShortcut() {
         if let old = Self.defaults.string(forKey: "showAppsOrWindows") {
-            for i in 0...Preferences.maxShortcutCount {
-                let key = Preferences.indexToName("showAppsOrWindows", i)
+            for profile in SwitcherProfile.allCases {
+                let key = profile.key("showAppsOrWindows")
                 if Self.defaults.string(forKey: key) == nil {
                     Self.defaults.set(old, forKey: key)
                 }
@@ -90,8 +78,8 @@ class PreferencesMigrations {
         }
         let oldGlobal = Self.defaults.string(forKey: "showTabsAsWindows")
         let convertedGlobal = oldGlobal.map { $0 == "true" ? "1" : ($0 == "false" ? "0" : $0) }
-        for i in 0...Preferences.maxShortcutCount {
-            let key = Preferences.indexToName("showTabsAsWindows", i)
+        for profile in SwitcherProfile.allCases {
+            let key = profile.key("showTabsAsWindows")
             if let existing = Self.defaults.string(forKey: key) {
                 if existing == "true" || existing == "false" {
                     Self.defaults.set(existing == "true" ? "1" : "0", forKey: key)
@@ -102,10 +90,8 @@ class PreferencesMigrations {
         }
     }
 
-    /// `CachedUserDefaults.shortcut` deletes a value it can't decode, so an unconverted string resets that
-    /// shortcut to its default on first read. An empty string meant "no shortcut", and stays so.
     static func migrateShortcutsFromKeyEquivalents() {
-        let perShortcutKeys = (0..<Preferences.maxShortcutCount).flatMap { [Preferences.indexToName("holdShortcut", $0), Preferences.indexToName("nextWindowShortcut", $0)] }
+        let perShortcutKeys = ShortcutSlot.allCases.flatMap { slot in ShortcutSlot.Binding.allCases.map(slot.key) }
         for key in Preferences.staticShortcutKeys + perShortcutKeys {
             guard let keyEquivalent = Self.defaults.object(forKey: key) as? String else { continue }
             Self.defaults.set(Preferences.shortcutStorage(Preferences.shortcutFromKeyEquivalent(keyEquivalent), keyEquivalent), forKey: key)
@@ -122,8 +108,6 @@ class PreferencesMigrations {
         Self.defaults.removeObject(forKey: oldKey)
     }
 
-    // LanguagePreference enum dropped from 59 to 21 cases; stored indexes need remapping.
-    // Removed languages map to systemDefault (0). Map below uses the pre-trim enum order.
     static func migrateLanguagePreferenceIndex() {
         let oldToNew: [Int: Int] = [
             0: 0, 1: 1, 5: 2, 7: 3, 8: 4, 9: 5, 13: 6, 19: 7, 23: 8, 25: 9,
@@ -135,7 +119,6 @@ class PreferencesMigrations {
         Self.defaults.set(String(newIndex), forKey: "language")
     }
 
-    // gesture index moved from 3 (suffix "4") to 9 (suffix "10"); set shortcutCount for users who had a 3rd shortcut
     static func migrateShortcutIndexes() {
         let gesturePrefs = [
             "nextWindowGesture", "appsToShow", "spacesToShow", "screensToShow",
@@ -157,18 +140,12 @@ class PreferencesMigrations {
         }
     }
 
-    // cursorFollowFocus was a toggle. It's now a dropdown
-    // before: cursorFollowFocusEnabled: true/false
-    // after: cursorFollowFocus: 0 (never), 1 (always), 2 (differentScreen)
     static func migrateCursorFollowFocus() {
         if let old = Self.defaults.string(forKey: "cursorFollowFocusEnabled") {
             Self.defaults.set(old == "true" ? 1 : 0, forKey: "cursorFollowFocus")
         }
     }
 
-    // allow showWindowlessApps to have the third value `show`, in addition to `hide` and `showAtTheEnd`
-    // before: showAtTheEnd: 0, hide: 1
-    // after: show: 0, hide: 1, showAtTheEnd: 2
     static func migrateShowWindowlessApps() {
         for index in ["", "2", "3", "4"] {
             if let old = Self.defaults.string(forKey: "showWindowlessApps" + index) {
@@ -177,7 +154,6 @@ class PreferencesMigrations {
         }
     }
 
-    // we moved from global to per-shortcut
     static func migrateHideWindowlessApps() {
         if let old = Self.defaults.string(forKey: "hideWindowlessApps") {
             for index in ["", "2", "3", "4"] {
@@ -186,20 +162,15 @@ class PreferencesMigrations {
         }
     }
 
-    // we split gestures from disabled, 3-finger, 4-finger to: disabled, 3-finger-horizontal, 3-finger-vertical, 4-finger-horizontal, 4-finger-vertical
-    // no need to map 0 -> 0 (disabled -> disabled)
-    // no need to map 1 -> 1 (3-finger -> 3-finger-horizontal)
-    // we need to map 2 -> 3 (4-finger -> 4-finger-horizontal)
     static func migrateGestures() {
         if let old = Self.defaults.string(forKey: "nextWindowGesture") {
-            if old == "2" { // 2 (4-finger) -> 3 (4-finger-horizontal)
+            if old == "2" {
                 Self.defaults.set("3", forKey: "nextWindowGesture")
             }
         }
     }
 
-    /// Before 7.8.0, index 3 hid the icon. The version gate keeps this migration
-    /// from interpreting the current legacy icon at index 3 as hidden.
+    // Index 3 meant hidden through 7.8.0. It now selects an icon.
     static func migrateMenubarIconWithNewShownToggle() {
         if let old = Self.defaults.string(forKey: "menubarIcon") {
             if old == "3" {
@@ -209,9 +180,7 @@ class PreferencesMigrations {
         }
     }
 
-    // we want to rely on preferences numbers to match the enum indexes. This migration realigns existing desyncs
     static func migratePreferencesIndexes() {
-        // migrate spacesToShow from 1 to 2. 1 was removed a while ago. 1=active => 2=>visible
         ["", "2", "3", "4", "5"].forEach { suffix in
             if let spacesToShow = Self.defaults.string(forKey: "spacesToShow" + suffix) {
                 if spacesToShow == "1" {
@@ -219,7 +188,6 @@ class PreferencesMigrations {
                 }
             }
         }
-        // migrate spacesToShow from 0 to 2 and 2 to 0. 0 used to be end, 2 used to be start; they got switch for the UI order
         ["", "2", "3", "4", "5"].forEach { suffix in
             if let spacesToShow = Self.defaults.string(forKey: "titleTruncation" + suffix) {
                 if spacesToShow == "0" {
@@ -259,30 +227,26 @@ class PreferencesMigrations {
         }
     }
 
-    // windowTitleContains went from String? to [String]? to support multiple title patterns per app.
-    // Idempotent: when the data is already in array form, decoding into LegacyExceptionEntry fails and we early-return.
     static func migrateExceptionsTitleArray() {
-        struct LegacyExceptionEntry: Codable {
-            var bundleIdentifier: String
-            var hide: ExceptionHidePreference
-            var ignore: ExceptionIgnorePreference
-            var windowTitleContains: String?
-        }
-        guard let raw = Self.defaults.string(forKey: "exceptions"),
-              let data = raw.data(using: .utf8),
-              let legacy = try? JSONDecoder().decode([LegacyExceptionEntry].self, from: data) else {
-            return
-        }
-        let migrated = legacy.map { old -> ExceptionEntry in
-            let patterns: [String]?
-            if let s = old.windowTitleContains, !s.isEmpty {
-                patterns = [s]
-            } else {
-                patterns = nil
+        guard let raw = defaults.string(forKey: "exceptions") else { return }
+        let data = Data(raw.utf8)
+        guard (try? JSONDecoder().decode([ExceptionEntry].self, from: data)) != nil,
+              var rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+        var modified = false
+        for i in rows.indices {
+            if let value = rows[i]["windowTitleContains"], !(value is NSNull) {
+                guard let legacy = value as? String else { return }
+                rows[i]["windowTitleContains"] = legacy.isEmpty ? nil : [legacy]
+                modified = true
             }
-            return ExceptionEntry(bundleIdentifier: old.bundleIdentifier, hide: old.hide, ignore: old.ignore, windowTitleContains: patterns)
+            if rows[i]["hide"] as? String == ExceptionHidePreference.windowTitleDoesNotContain.rawValue {
+                rows[i]["hide"] = ExceptionHidePreference.none.rawValue
+                rows[i]["windowTitleDoesNotContain"] = true
+                modified = true
+            }
         }
-        Self.defaults.set(Preferences.jsonEncode(migrated), forKey: "exceptions")
+        guard modified, let updated = try? JSONSerialization.data(withJSONObject: rows) else { return }
+        defaults.set(String(decoding: updated, as: UTF8.self), forKey: "exceptions")
     }
 
     static func migrateMinMaxWindowsWidthInRow() {
@@ -297,28 +261,18 @@ class PreferencesMigrations {
 
     @available(OSX, deprecated: 10.11)
     static func migrateLoginItem() {
-        do {
-            if let loginItemsWrapped = LSSharedFileListCreate(nil, kLSSharedFileListSessionLoginItems.takeRetainedValue(), nil) {
-                let loginItems = loginItemsWrapped.takeRetainedValue()
-                if let loginItemsSnapshotWrapped = LSSharedFileListCopySnapshot(loginItems, nil) {
-                    let loginItemsSnapshot = loginItemsSnapshotWrapped.takeRetainedValue() as! [LSSharedFileListItem]
-                    let itemName = Bundle.main.bundleURL.lastPathComponent as CFString
-                    let itemUrl = URL(fileURLWithPath: Bundle.main.bundlePath) as CFURL
-                    // resolve without mounting so a login item bookmark pointing to a dead SMB share
-                    // can't freeze the main thread mounting it synchronously (#5773)
-                    let flags = LSSharedFileListResolutionFlags(kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes)
-                    loginItemsSnapshot.forEach {
-                        if (LSSharedFileListItemCopyDisplayName($0).takeRetainedValue() == itemName) ||
-                               (LSSharedFileListItemCopyResolvedURL($0, flags, nil)?.takeRetainedValue() == itemUrl) {
-                            LSSharedFileListItemRemove(loginItems, $0)
-                        }
-                    }
-                }
+        guard let key = SystemString.loginItems.value,
+              let list = LSSharedFileListCreate(nil, key, nil)?.takeRetainedValue(),
+              let items = LSSharedFileListCopySnapshot(list, nil)?.takeRetainedValue() as? [LSSharedFileListItem] else { return }
+        let name = Bundle.main.bundleURL.lastPathComponent as CFString
+        let url = Bundle.main.bundleURL as CFURL
+        // Resolving a bookmark on an unreachable SMB share can hang startup while mounting the volume (#5773).
+        let flags = LSSharedFileListResolutionFlags(kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes)
+        for item in items {
+            if LSSharedFileListItemCopyDisplayName(item).takeRetainedValue() == name ||
+                      LSSharedFileListItemCopyResolvedURL(item, flags, nil)?.takeRetainedValue() == url {
+                LSSharedFileListItemRemove(list, item)
             }
-            throw MigrationControlFlow.done // remove compiler warning
-        } catch {
-            // the LSSharedFile API is deprecated, and has a runtime crash on M1 Monterey
-            // we catch any exception to void the app crashing
         }
     }
 
@@ -369,7 +323,6 @@ class PreferencesMigrations {
     }
 
     static func migrateDropdownsFromTextToIndexes() {
-        // "Main screen" was renamed to "Active screen"
         migratePreferenceValue("showOnScreen", ["Main screen": "0", "Active screen": "0", "Screen including mouse": "1"])
         migratePreferenceValue("appsToShow", ["All apps": "0", "Active app": "1"])
         migratePreferenceValue("spacesToShow", ["All spaces": "0", "Active space": "1"])
@@ -392,16 +345,8 @@ class PreferencesMigrations {
     }
 }
 
-/// workaround to silence compiler warning
 private protocol AvoidDeprecationWarnings {
     static func migrateLoginItem()
 }
 
 extension PreferencesMigrations: AvoidDeprecationWarnings {}
-
-/// Not a failure: the login-item cleanup above ends with a throw purely to satisfy the compiler, and the
-/// surrounding `catch` exists to swallow the deprecated LSSharedFile API's M1 Monterey crash. Its own type,
-/// so it cannot be mistaken for an Accessibility error (it used to borrow `AxError`).
-enum MigrationControlFlow: Error {
-    case done
-}

@@ -1,113 +1,109 @@
 import Cocoa
 
-class StatusIconsView: FlippedView {
-    struct Icon {
-        var symbol: String
-        var tooltip: String?
-        var visible = false
+final class StatusIconsView: NSView {
+    enum Space: Equatable {
+        struct Number: Equatable {
+            let value: Int32
+
+            init?(_ index: Int?) {
+                guard let index, index > 0, let valid = Int32(exactly: index) else { return nil }
+                value = valid
+            }
+        }
+
+        case suppressed, unknown, all, numbered(Number)
+
+        init(show: Bool, all: Bool, first: Int?) {
+            if !show { self = .suppressed }
+            else if all { self = .all }
+            else if let number = Number(first) { self = .numbered(number) }
+            else { self = .unknown }
+        }
+
+        var symbol: String? {
+            switch self {
+            case .suppressed, .unknown: return nil
+            case .all: return Symbols.circledStar.rawValue
+            case .numbered(let number):
+                let index = Int(number.value) - 1
+                return Self.numbers.indices.contains(index) ? Self.numbers[index] : Symbols.circledStar.rawValue
+            }
+        }
+
+        var tooltip: String? {
+            switch self {
+            case .suppressed, .unknown: nil
+            case .all: NSLocalizedString("Window is on every Space", comment: "")
+            case .numbered(let number): String(format: NSLocalizedString("Window is on Space %d", comment: ""), number.value)
+            }
+        }
+
+        // The bundled font uses noncontiguous private code points for the first ten digits.
+        static let numbers = "􀀺􀀼􀀾􀁀􀁂􀁄􀁆􀁈􀁊􀓵􀓶􀓷􀓸􀓹􀓺􀓻􀓼􀓽􀓾􀓿􀔀􀔁􀔂􀔃􀔄􀔅􀔆􀔇􀔈􀔉".map(String.init)
     }
 
-    static let spaceIdx = 0
-    static let hiddenIdx = 1
-    static let fullscreenIdx = 2
-    static let minimizedIdx = 3
+    struct State: Equatable {
+        let space: Space
+        let hidden: Bool
+        let fullscreen: Bool
+        let minimized: Bool
 
-    private static let defaultSymbols: [(Symbols, String?)] = [
-        (.circledNumber0, nil),
-        (.circledSlashSign, NSLocalizedString("App is hidden", comment: "")),
-        (.circledPlusSign, NSLocalizedString("Window is fullscreen", comment: "")),
-        (.circledMinusSign, NSLocalizedString("Window is minimized", comment: "")),
-    ]
+        var count: Int {
+            (space.symbol == nil ? 0 : 1) + (hidden ? 1 : 0) + (fullscreen ? 1 : 0) + (minimized ? 1 : 0)
+        }
+    }
 
-    var icons: [Icon]
-    private var visibleCount = 0
+    private struct Palette {
+        let size: CGFloat
+        let color: NSColor
+        let glyphs: [String: NSAttributedString]
+        let cellSize: NSSize
+
+        init(size: CGFloat, color: NSColor) {
+            self.size = size
+            self.color = color
+            let attributes = Symbols.attributes(size: size, color: color)
+            let symbols: [Symbols] = [.circledPlusSign, .circledMinusSign, .circledSlashSign, .circledStar]
+            glyphs = Dictionary(uniqueKeysWithValues: (symbols.map(\.rawValue) + Space.numbers).map {
+                ($0, NSAttributedString(string: $0, attributes: attributes))
+            })
+            cellSize = NSAttributedString(string: Symbols.circledNumber0.rawValue, attributes: attributes).size()
+        }
+    }
+
+    private static var palette = Palette(size: 16, color: .labelColor)
+    static func prepare(size: CGFloat, color: NSColor) {
+        guard size != palette.size || color != palette.color else { return }
+        palette = Palette(size: size, color: color)
+    }
+
+    private(set) var state = State(space: .suppressed, hidden: false, fullscreen: false, minimized: false)
     private var tooltipsDirty = true
     private var tooltipStrings: [NSView.ToolTipTag: String] = [:]
-    /// Single-character cell size, recomputed on appearance changes for the layout cache
-    var iconCellSize: NSSize
+    override var isFlipped: Bool { true }
+    var totalWidth: CGFloat { CGFloat(state.count) * Self.palette.cellSize.width }
 
-    // periphery:ignore - AppKit private overrides, found by the ObjC runtime rather than called
+    // periphery:ignore - AppKit private override
     @objc func _windowChangedKeyState() {}
-    // periphery:ignore - AppKit private overrides, found by the ObjC runtime rather than called
+    // periphery:ignore - AppKit private override
     @objc func _layoutSubtreeWithOldSize(_ oldSize: NSSize) {}
 
-    convenience init() {
-        self.init(frame: .zero)
-    }
-
-    override init(frame: NSRect) {
-        icons = Self.defaultSymbols.map { Icon(symbol: $0.0.rawValue, tooltip: $0.1) }
-        iconCellSize = Self.measureIconCellSize()
-        super.init(frame: frame)
-    }
-
-    private static func measureIconCellSize() -> NSSize {
-        let font = NSFont(name: "SF Pro Text", size: (Appearance.fontHeight * 0.85).rounded())!
-        let measureAttrs: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: TileFontIconView.paragraphStyle]
-        return NSAttributedString(string: Symbols.circledNumber0.rawValue, attributes: measureAttrs).size()
-    }
-
-    /// Re-apply appearance-baked metrics so a recycled instance survives an appearance change
-    /// without being reallocated (which would free this tooltip owner; see TileView.reapplyAppearance).
-    func reapplyAppearance() {
-        iconCellSize = Self.measureIconCellSize()
+    func update(_ next: State) {
+        guard next != state else { return }
+        state = next
         tooltipsDirty = true
+        needsDisplay = true
     }
-
-    static func cachedAttrString(for symbol: String) -> NSAttributedString {
-        let size = Appearance.fontHeight
-        let color = Appearance.fontColor
-        let key = TileFontIconView.SymbolCacheKey(symbol: symbol, size: size, colorKey: TileFontIconView.symbolColorKey(color))
-        if let cached = TileFontIconView.symbolCache[key] { return cached }
-        let font = NSFont(name: "SF Pro Text", size: (size * 0.85).rounded())!
-        let str = NSAttributedString(string: symbol, attributes: [
-            .font: font,
-            .foregroundColor: color,
-            .paragraphStyle: TileFontIconView.paragraphStyle,
-        ])
-        TileFontIconView.symbolCache[key] = str
-        return str
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    var totalWidth: CGFloat { CGFloat(visibleCount) * TilesView.layoutCache.iconWidth }
-
-    func update(isHidden: Bool, isFullscreen: Bool, isMinimized: Bool, showSpace: Bool) {
-        icons[Self.hiddenIdx].visible = isHidden
-        icons[Self.fullscreenIdx].visible = isFullscreen
-        icons[Self.minimizedIdx].visible = isMinimized
-        icons[Self.spaceIdx].visible = showSpace
-        visibleCount = icons.count(where: { $0.visible })
-    }
-
-    func setSpaceStar() {
-        icons[Self.spaceIdx].symbol = Symbols.circledStar.rawValue
-        icons[Self.spaceIdx].tooltip = NSLocalizedString("Window is on every Space", comment: "")
-    }
-
-    func setSpaceNumber(_ number: Int) {
-        icons[Self.spaceIdx].symbol = Self.symbolForSpace(number)
-        icons[Self.spaceIdx].tooltip = String(format: NSLocalizedString("Window is on Space %d", comment: ""), number)
-    }
-
-    static func symbolForSpace(_ number: Int) -> String {
-        let (base, offset) = number <= 9
-            ? (Symbols.circledNumber0.rawValue, number * 2)
-            : (Symbols.circledNumber10.rawValue, number - 10)
-        return String(UnicodeScalar(Int(base.unicodeScalars.first!.value) + offset)!)
-    }
-
-    var spaceVisible: Bool { icons[Self.spaceIdx].visible }
 
     func layoutIcons(hWidth: CGFloat, hHeight: CGFloat, edgeInsets: CGFloat) {
         let indicatorSpace = totalWidth
-        assignIfDifferent(&frame.size.width, indicatorSpace)
-        assignIfDifferent(&frame.size.height, hHeight)
-        let isLTR = App.shared.userInterfaceLayoutDirection == .leftToRight
-        assignIfDifferent(&frame.origin.x, isLTR ? edgeInsets + hWidth - indicatorSpace : edgeInsets)
-        assignIfDifferent(&frame.origin.y, edgeInsets)
-        tooltipsDirty = true
+        let isLTR = NSApplication.shared.userInterfaceLayoutDirection == .leftToRight
+        let x = isLTR ? edgeInsets + hWidth - indicatorSpace : edgeInsets
+        let target = NSRect(x: x, y: edgeInsets, width: indicatorSpace, height: hHeight)
+        if frame != target {
+            frame = target
+            tooltipsDirty = true
+        }
         needsDisplay = true
     }
 
@@ -115,38 +111,60 @@ class StatusIconsView: FlippedView {
         guard tooltipsDirty else { return }
         tooltipsDirty = false
         removeAllToolTips()
-        tooltipStrings.removeAll()
+        tooltipStrings.removeAll(keepingCapacity: true)
         forEachVisibleIcon { icon, rect in
             guard let tooltip = icon.tooltip else { return }
             tooltipStrings[addToolTip(rect, owner: self, userData: nil)] = tooltip
         }
     }
 
-    /// The tooltip rects and the glyphs must land in the same slots, so both get their geometry
-    /// here: icons fill from the trailing edge inwards, one `iconWidth` cell each.
-    private func forEachVisibleIcon(_ body: (Icon, NSRect) -> Void) {
-        let iconWidth = TilesView.layoutCache.iconWidth
-        let iconHeight = TilesView.layoutCache.iconHeight
-        let isLTR = App.shared.userInterfaceLayoutDirection == .leftToRight
-        let yOffset = ((frame.height - iconHeight) / 2).rounded()
-        var offset = CGFloat(0)
-        for icon in icons {
-            guard icon.visible else { continue }
-            offset += iconWidth
-            let x = isLTR ? frame.width - offset : offset - iconWidth
-            body(icon, NSRect(x: x, y: yOffset, width: iconWidth, height: iconHeight))
+    private enum Icon {
+        case space(Space), hidden, fullscreen, minimized
+
+        var symbol: String? {
+            switch self {
+            case .space(let space): space.symbol
+            case .hidden: Symbols.circledSlashSign.rawValue
+            case .fullscreen: Symbols.circledPlusSign.rawValue
+            case .minimized: Symbols.circledMinusSign.rawValue
+            }
+        }
+
+        var tooltip: String? {
+            switch self {
+            case .space(let space): space.tooltip
+            case .hidden: NSLocalizedString("App is hidden", comment: "")
+            case .fullscreen: NSLocalizedString("Window is fullscreen", comment: "")
+            case .minimized: NSLocalizedString("Window is minimized", comment: "")
+            }
         }
     }
 
-    // periphery:ignore - NSViewToolTipOwner, called by AppKit through the ObjC runtime
+    private func forEachVisibleIcon(_ body: (Icon, NSRect) -> Void) {
+        let size = Self.palette.cellSize
+        let isLTR = NSApplication.shared.userInterfaceLayoutDirection == .leftToRight
+        let y = ((frame.height - size.height) / 2).rounded()
+        var offset: CGFloat = 0
+        func visit(_ icon: Icon) {
+            let x = isLTR ? frame.width - offset - size.width : offset
+            body(icon, NSRect(origin: NSPoint(x: x, y: y), size: size))
+            offset += size.width
+        }
+        if state.space.symbol != nil { visit(.space(state.space)) }
+        if state.hidden { visit(.hidden) }
+        if state.fullscreen { visit(.fullscreen) }
+        if state.minimized { visit(.minimized) }
+    }
+
+    // periphery:ignore - NSViewToolTipOwner
     @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        return tooltipStrings[tag] ?? ""
+        tooltipStrings[tag] ?? ""
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard visibleCount > 0 else { return }
+        guard state.count > 0 else { return }
         forEachVisibleIcon { icon, rect in
-            Self.cachedAttrString(for: icon.symbol).draw(at: rect.origin)
+            if let symbol = icon.symbol { Self.palette.glyphs[symbol]?.draw(at: rect.origin) }
         }
     }
 }

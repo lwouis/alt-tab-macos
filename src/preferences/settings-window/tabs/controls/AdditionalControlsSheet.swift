@@ -4,7 +4,7 @@ class AdditionalControlsSheet: SheetWindow {
     // Localized labels live here once. `searchableStrings` and `makeContentView` both reference
     // these constants so changing a string takes one edit, and search can't silently miss a row
     // because of a typo divergence between the two paths.
-    private static let title = NSLocalizedString("Additional controls", comment: "")
+    static let title = NSLocalizedString("Additional controls", comment: "")
     private static let titleMiscellaneous = NSLocalizedString("Miscellaneous", comment: "")
     private static let labelArrows = NSLocalizedString("Select windows using arrow keys", comment: "")
     private static let labelVim = NSLocalizedString("Select windows using vim keys", comment: "")
@@ -12,7 +12,6 @@ class AdditionalControlsSheet: SheetWindow {
     private static let labelCursorFollow = NSLocalizedString("Cursor follows focus", comment: "")
     private static let labelTrackpad = NSLocalizedString("Trackpad haptic feedback", comment: "")
 
-    /// Pre-build search index for the open-button. See `SettingsSearchIndex.sheetSearchableStrings`.
     static let searchableStrings: [String] = [
         title, titleMiscellaneous,
         labelArrows, labelVim, labelMouse,
@@ -26,7 +25,7 @@ class AdditionalControlsSheet: SheetWindow {
     }
 
     private func navigationSwitch(_ group: NavigationKeys) -> Switch {
-        let button = Switch(CachedUserDefaults.bool(group.rawValue))
+        let button = Switch(Preferences.store.bool(group.rawValue))
         button.identifier = NSUserInterfaceItemIdentifier(group.rawValue)
         button.onAction = { sender in
             guard let toggle = sender as? Switch else { return }

@@ -1,6 +1,5 @@
 import Cocoa
 
-/// Presents coordinator actions and cancels stale requests when the workspace changes.
 class ProPromptHost {
     static let shared = ProPromptHost()
     static let windowPresentation = ProPromptPresentation()
@@ -30,13 +29,13 @@ class ProPromptHost {
     }
 
     deinit {
-        observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        deliverOnMain { [observers] in
+            observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        }
     }
 
     private func observe(_ name: Notification.Name, _ action: @escaping () -> Void) {
-        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { _ in
-            action()
-        })
+        observers.append(NSWorkspace.shared.notificationCenter.observeOnMain(name, action))
     }
 
     static func cancelTransientPrompts() {
@@ -65,7 +64,7 @@ class ProPromptHost {
             sessionAvailable: sessionIsAvailable,
             isPro: LicenseManager.shared.state == .pro,
             switcherActive: SwitcherSession.isActive,
-            onboarding: state.onboardingInProgress || LicenseManager.shared.state == .trialNotStarted,
+            onboarding: state.onboardingInProgress || LicenseManager.shared.state.isPending,
             competingUI: ContextMenuEvents.isMenuOpen || ProPromptPopover.isShowing(excluding: popover) ||
                 NSApp.modalWindow != nil || NSApp.windows.contains {
                     $0.isVisible && ($0 is ProPromptWindow || $0 is PermissionsWindow ||

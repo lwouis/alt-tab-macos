@@ -8,16 +8,9 @@ final class DebugMenu: NSPanel {
     static var shared: DebugMenu?
 
     private let graphView = QueueGraphView()
-    private var timer: DispatchSourceTimer?
-    private let samplers: [Sampler]
+    private var sampling: (timer: DispatchSourceTimer, peaks: Locked<QueuePeaks>)?
+    private let samplers: [QueuePeaks.Sampler]
 
-    struct Sampler {
-        let label: String
-        let read: () -> Double
-    }
-
-    // Single entry point, driven by the QAMenu "Live queue graph" checkbox (and restored on launch
-    // when previously left on). `on` creates+shows+starts; `off` stops all sampling and hides.
     static func setEnabled(_ on: Bool) {
         if on {
             if shared == nil { shared = DebugMenu(makeSamplers()) }
@@ -29,30 +22,19 @@ final class DebugMenu: NSPanel {
         }
     }
 
-    // Queue depths only — each spikes with work and falls back to 0 when idle. cgsCall is the WindowServer
-    // read lane (discovery + per-window state + Space topology); a sustained backlog there is the signal a
-    // slow WindowServer query is starving reads. The AX pools (firstTry/scan/retry) carry the remaining
-    // on-demand AX reads + element acquires.
-    private static func makeSamplers() -> [Sampler] {
-        let scheduler = AXCallScheduler.shared
-        let queues: [LabeledOperationQueue] = [
-            BackgroundWork.screenshotsQueue,
-            BackgroundWork.accessibilityCommandsQueue,
-            scheduler.axQueryFirstTryQueue,
-            scheduler.axQueryScanQueue,
-            scheduler.axQueryRetryQueue,
-            CGSCallScheduler.debugQueue,
-            ProcessCallScheduler.debugQueue,
-        ]
-        return queues.map { queue in
-            Sampler(label: queue.strongUnderlyingQueue.label) { Double(queue.operationCount) }
+    private static func makeSamplers() -> [QueuePeaks.Sampler] {
+        BackgroundWork.queues.compactMap { queue in
+            switch queue.role {
+            case .crashReports, .permissionsCheck, .permissionsSystemCalls, .inputRecovery: return nil
+            default: return QueuePeaks.Sampler(label: queue.label) { Double(queue.operationCount) }
+            }
         }
     }
 
-    init(_ samplers: [Sampler]) {
+    init(_ samplers: [QueuePeaks.Sampler]) {
         self.samplers = samplers
 
-        let screenHeight = NSScreen.main!.frame.height
+        let screenHeight = NSScreen.main?.frame.height ?? DebugMenu.height
         let frame = NSRect(x: 0, y: screenHeight - DebugMenu.height, width: DebugMenu.width, height: DebugMenu.height)
         super.init(contentRect: frame, styleMask: [.nonactivatingPanel], backing: .buffered, defer: false)
 
@@ -66,44 +48,31 @@ final class DebugMenu: NSPanel {
         contentView = graphView
     }
 
-    // A cancelable timer source (not a hand-rolled Thread+sleep): `stop()` cancels it and no handler can
-    // fire afterward, so "toggled off → stops all computation" holds, and a fast off→on can't leave a
-    // zombie sampler running.
     func start() {
-        guard timer == nil else { return }
+        guard sampling == nil else { return }
         graphView.reset()
         let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "debugMenuSampler", qos: .utility))
-        // Sample depth often so short-lived spikes register (off-main, just atomic reads), but coalesce into
-        // a graph frame only ~every 32ms: point count + main-thread redraw scale with the DRAW rate, not the
-        // sample rate, so this stays cheap. We graph the PEAK depth seen since the last frame. ~1ms is the
-        // practical sampling floor — a DispatchSourceTimer can't fire reliably below it and faster just burns
-        // power. Stamp the frame at sample time, not when the main-thread draw runs, so a spike lands at its
-        // true X even if the main thread is briefly busy (otherwise late draws bunch every spike at the edge).
-        let sampleMs = 1, drawEveryNTicks = 32 // 1ms × 32 ≈ 32ms ≈ 30fps draw
-        var peak: [String: Double] = [:]
-        var ticksSinceDraw = 0
-        t.schedule(deadline: .now(), repeating: .milliseconds(sampleMs))
-        t.setEventHandler { [weak self] in
-            guard let self else { return }
-            for s in self.samplers { peak[s.label] = max(peak[s.label] ?? 0, s.read()) }
-            ticksSinceDraw += 1
-            guard ticksSinceDraw >= drawEveryNTicks else { return }
-            let frame = peak, sampledAt = Date()
-            peak.removeAll(keepingCapacity: true)
-            ticksSinceDraw = 0
-            DispatchQueue.main.async { self.graphView.addData(frame, at: sampledAt) }
+        // A 1 ms sample catches short spikes. Keep the peak over 32 ticks and timestamp it before queuing the draw.
+        let peaks = Locked(QueuePeaks(samplers))
+        let sample: () -> Void = { [weak self] in
+            guard let frame = peaks.withLock({ $0.sample() }) else { return }
+            let timestamp = Date()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, sampling?.peaks === peaks else { return }
+                graphView.addData(frame, at: timestamp)
+            }
         }
+        t.schedule(deadline: .now(), repeating: .milliseconds(1))
+        t.setEventHandler(handler: sample)
+        sampling = (t, peaks)
         t.resume()
-        timer = t
     }
 
     func stop() {
-        timer?.cancel()
-        timer = nil
+        sampling?.timer.cancel()
+        sampling = nil
     }
 }
-
-// MARK: - Graph View
 
 private final class QueueGraphView: NSView {
     private var history: [(timestamp: Date, data: [String: Double])] = []
@@ -209,9 +178,6 @@ private final class QueueGraphView: NSView {
         }
     }
 
-    // The clickable band for a legend entry (swatch + label), in the view's bottom-left coords; used both to
-    // lay the legend out and to hit-test clicks. Width is clamped to the label so clicks on the graph area
-    // (which drag the panel) aren't swallowed.
     private func legendItemRect(_ i: Int) -> CGRect {
         let rowsPerColumn = max(1, Int(floor((DebugMenu.height - 2*padding) / legendRowHeight)))
         let columns = max(1, (orderedQueues.count + rowsPerColumn - 1) / rowsPerColumn)
@@ -225,7 +191,6 @@ private final class QueueGraphView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    // Click a legend entry to toggle that series; clicks elsewhere keep dragging the panel as before.
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         for i in orderedQueues.indices where legendItemRect(i).contains(p) {

@@ -1,36 +1,28 @@
 import Cocoa
 
-// allow using a closure for NSControl action, instead of selector
-class SelectorWrapper<T> {
-    let selector: Selector
-    let closure: (T) -> Void
+typealias ActionClosure = (NSControl) -> Void
 
-    init(withClosure closure: @escaping (T) -> Void) {
-        selector = #selector(callClosure)
-        self.closure = closure
-    }
+private final class ControlAction {
+    let closure: ActionClosure
 
-    @objc
-    private func callClosure(sender: AnyObject) {
-        closure(sender as! T)
-    }
+    init(_ closure: @escaping ActionClosure) { self.closure = closure }
+
+    @objc func performAction(_ sender: NSControl) { closure(sender) }
 }
 
-fileprivate var handle: Int = 0
-
-typealias ActionClosure = (NSControl) -> Void
+private var handle: UInt8 = 0
 
 extension NSControl {
     var onAction: ActionClosure? {
         get {
-            return (objc_getAssociatedObject(self, &handle) as? SelectorWrapper<NSControl>)?.closure
+            return (objc_getAssociatedObject(self, &handle) as? ControlAction)?.closure
         }
         set {
             if let newValue {
-                let selectorWrapper = SelectorWrapper<NSControl>(withClosure: newValue)
-                objc_setAssociatedObject(self, &handle, selectorWrapper, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-                action = selectorWrapper.selector
-                target = selectorWrapper
+                let handler = ControlAction(newValue)
+                objc_setAssociatedObject(self, &handle, handler, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                action = #selector(ControlAction.performAction(_:))
+                target = handler
             } else {
                 objc_setAssociatedObject(self, &handle, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
                 action = nil
@@ -41,50 +33,193 @@ extension NSControl {
 }
 
 extension NSWindow {
-    /// AppKit persists window frames in `UserDefaults` as space-separated numbers ("x y w h",
-    /// optionally followed by the save-time screen "x y w h"). On restore it rejects any frame that
-    /// isn't finite or escapes Int32 bounds (CGRectContainsRect against INT_MIN..INT_MAX) by
-    /// throwing NSInternalInconsistencyException — which aborts the app. Mirror that exact rule so a
-    /// poison value (seen in the field after display reconfiguration) can be dropped before AppKit
-    /// ever applies it. See `setFrameAutosaveNameSafely`.
+    // AppKit immediately applies the saved window and screen frames. A non-finite edge or one outside Int32 raises NSInternalInconsistencyException.
     static func isValidPersistedFrame(_ string: String) -> Bool {
-        let n = string.split(separator: " ").compactMap { Double($0) }
-        guard n.count >= 4 else { return false } // need at least the window frame
-        let lo = Double(Int32.min), hi = Double(Int32.max)
-        guard n.allSatisfy({ $0.isFinite && $0 >= lo && $0 <= hi }) else { return false }
-        let x = n[0], y = n[1], w = n[2], h = n[3]
-        return w >= 0 && h >= 0 && (x + w) <= hi && (y + h) <= hi // w/h non-negative, no overflow
+        let fields = string.split(separator: " ")
+        guard fields.count == 4 || fields.count == 8 else { return false }
+        let bounds = Double(Int32.min)...Double(Int32.max)
+        for i in stride(from: 0, to: fields.count, by: 4) {
+            guard let x = Double(fields[i]), let y = Double(fields[i + 1]),
+                  let w = Double(fields[i + 2]), let h = Double(fields[i + 3]),
+                  bounds.contains(x), bounds.contains(y), bounds.contains(w), bounds.contains(h),
+                  w >= 0, h >= 0, bounds.contains(x + w), bounds.contains(y + h) else { return false }
+        }
+        return true
     }
 }
 
+enum ProcessStatus { case running, zombie }
+
 extension pid_t {
-    /// Whether the process still exists, asked of the kernel. `NSRunningApplication.isTerminated` is not an
-    /// answer: it still reads `false` 1-3s after the process is gone (measured on macOS 27), while
-    /// `NSWorkspace.runningApplications` announces the removal immediately. `EPERM` means the process
-    /// exists but isn't ours to signal. A terminated `NSRunningApplication` reports pid `-1`, and
-    /// `kill(-1, 0)` would probe every process the user owns, hence the sign check.
-    /// A zombie still exists to the kernel and answers alive here; `isZombie` is the separate question.
+    // NSRunningApplication.isTerminated can lag a removal by 1–3 s on macOS 27. A reported PID of -1 would signal every accessible process.
     func isAlive() -> Bool {
         guard self > 0 else { return false }
         return kill(self, 0) == 0 || errno == EPERM
     }
 
-    func isZombie() -> Bool {
+    var mayBeRunning: Bool {
+        switch processStatus {
+        case .absent, .present(.zombie): false
+        case .present(.running): true
+        case .unknown: isAlive()
+        }
+    }
+
+    var processStatus: Lookup<ProcessStatus> {
+        guard self > 0 else { return .absent }
         var kinfo = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, self]
-        sysctl(&mib, u_int(mib.count), &kinfo, &size, nil, 0)
-        return kinfo.kp_proc.p_stat == SZOMB
+        guard sysctl(&mib, u_int(mib.count), &kinfo, &size, nil, 0) == 0 else {
+            return errno == ESRCH ? .absent : .unknown
+        }
+        guard size > 0 else { return .absent }
+        guard size == MemoryLayout<kinfo_proc>.stride, kinfo.kp_proc.p_pid == self else { return .unknown }
+        return kinfo.kp_proc.p_stat == SZOMB ? .present(.zombie) : .present(.running)
     }
 }
 
 extension NSView {
-    /// Run `block` with this view's appearance installed as the current one. `NSColor.cgColor`
-    /// resolves a dynamic color against `NSAppearance.current`, which is NOT the view being drawn
-    /// unless AppKit is inside that view's own `draw` / `updateLayer`. Any layer color assigned
-    /// outside that window (from an update method, a notification handler, a timer) picks the wrong
-    /// appearance and stops following dark mode.
+    // Dynamic colors outside draw or updateLayer resolve against NSAppearance.current, which can differ from this view’s appearance.
     func withDrawingAppearance(_ block: () -> Void) {
         effectiveAppearance.performAsCurrentDrawingAppearance(block)
+    }
+}
+
+extension NSView {
+    func fit() {
+        addOrUpdateConstraint(widthAnchor, fittingSize.width)
+        addOrUpdateConstraint(heightAnchor, fittingSize.height)
+    }
+
+    func fit(_ width: CGFloat, _ height: CGFloat) {
+        addOrUpdateConstraint(widthAnchor, width)
+        addOrUpdateConstraint(heightAnchor, height)
+    }
+
+    func addOrUpdateConstraint(_ anchor: NSLayoutDimension, _ constant: CGFloat) {
+        if let constraint = (constraints.first { $0.firstAnchor == anchor && $0.secondAnchor == nil }) {
+            constraint.constant = constant
+        } else {
+            anchor.constraint(equalToConstant: constant).isActive = true
+        }
+    }
+
+    func observeWindowKeyChanges(replacing previous: [NSObjectProtocol], _ onChange: @escaping () -> Void) -> [NSObjectProtocol] {
+        previous.forEach { NotificationCenter.default.removeObserver($0) }
+        guard let window = window else { return [] }
+        return [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification].map { name in
+            NotificationCenter.default.observeOnMain(name, object: window, onChange)
+        }
+    }
+}
+
+func deliverOnMain(_ action: @escaping () -> Void) {
+    if Thread.isMainThread { action() }
+    else { DispatchQueue.main.async(execute: action) }
+}
+
+func deliverOnMain(retaining owner: AnyObject, _ action: @escaping () -> Void) {
+    deliverOnMain { withExtendedLifetime(owner, action) }
+}
+
+extension NotificationCenter {
+    func observeOnMain(_ name: Notification.Name, object: Any? = nil,
+                       _ action: @escaping () -> Void) -> NSObjectProtocol {
+        addObserver(forName: name, object: object, queue: nil) { _ in deliverOnMain(action) }
+    }
+}
+
+func observeUI<Source: NSObject, Value>(_ source: Source, _ key: KeyPath<Source, Value>,
+                                        initial: Bool = false,
+                                        change: @escaping (Source) -> Void) -> NSKeyValueObservation {
+    let notify: () -> Void = { [weak source] in
+        if let source { change(source) }
+    }
+    return source.observe(key, options: initial ? [.initial, .new] : [.new]) { _, _ in deliverOnMain(notify) }
+}
+
+enum SystemString: String {
+    case prompt = "kAXTrustedCheckOptionPrompt"
+    case target = "kAXTrustedCheckOptionTargetBundleIdentifier"
+    case all = "kAXTrustedCheckTargetAllApplications"
+    case loginItems = "kLSSharedFileListSessionLoginItems"
+
+    var value: CFString? {
+        let handle = UnsafeMutableRawPointer(bitPattern: -2)
+        return dlsym(handle, rawValue)?.load(as: Unmanaged<CFString>?.self)?.takeUnretainedValue()
+    }
+}
+
+enum Lookup<Value> {
+    case unknown, absent, present(Value)
+
+    init(_ known: Value?) {
+        self = known.map(Self.present) ?? .absent
+    }
+
+    var value: Value? {
+        if case .present(let value) = self { return value }
+        return nil
+    }
+
+    var isKnown: Bool {
+        if case .unknown = self { return false }
+        return true
+    }
+
+    func preserving(_ previous: @autoclosure () -> Value?) -> Value? {
+        isKnown ? value : previous()
+    }
+
+    mutating func resolve(_ read: () -> Self) -> Self {
+        if case .unknown = self { self = read() }
+        return self
+    }
+}
+
+extension Lookup: Equatable where Value: Equatable {}
+// The Hebrew OK label can also begin the Allow label. Both visual and spoken instructions use the argument positions.
+struct LocalizedInstruction<Control> {
+    enum Part {
+        case text(String)
+        case control(Control)
+    }
+
+    let lines: [[Part]]
+
+    init(_ template: String, _ controls: [Control]) {
+        var next = 0
+        lines = template.components(separatedBy: "\n").map { line in
+            var parts = [Part]()
+            var rest = line[...]
+            while let marker = rest.firstIndex(of: "%") {
+                if marker > rest.startIndex { parts.append(.text(String(rest[..<marker]))) }
+                rest = rest[marker...]
+                let index: Int
+                if rest.hasPrefix("%1$@") { index = 0; rest = rest.dropFirst(4) }
+                else if rest.hasPrefix("%2$@") { index = 1; rest = rest.dropFirst(4) }
+                else if rest.hasPrefix("%@") { index = next; next += 1; rest = rest.dropFirst(2) }
+                else {
+                    parts.append(.text("%"))
+                    rest = rest.dropFirst(rest.hasPrefix("%%") ? 2 : 1)
+                    continue
+                }
+                if controls.indices.contains(index) { parts.append(.control(controls[index])) }
+            }
+            if !rest.isEmpty { parts.append(.text(String(rest))) }
+            return parts
+        }
+    }
+
+    func message(title: (Control) -> String) -> String {
+        lines.map { line in
+            line.map { part in
+                switch part {
+                case .text(let string): string
+                case .control(let item): title(item)
+                }
+            }.joined()
+        }.joined(separator: "\n")
     }
 }

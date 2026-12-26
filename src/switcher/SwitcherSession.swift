@@ -1,59 +1,175 @@
 import Cocoa
 
-/// Holds all state scoped to a single switcher invocation: from when the user
-/// first triggers the shortcut to when the panel is dismissed.
-///
-/// `current` is non-nil iff the switcher panel is conceptually shown to the
-/// user. Lifetime is owned by `App.showUiOrCycleSelection` (creates) and
-/// `App.hideUi` (destroys).
+struct WindowArrival {
+    private(set) static var latest = WindowArrival(order: 0)
+    let order: Int
+
+    private init(order: Int) { self.order = order }
+
+    static func record() -> Self {
+        precondition(Thread.isMainThread)
+        latest = WindowArrival(order: latest.order + 1)
+        return latest
+    }
+}
+
 final class SwitcherSession {
-    /// Only main may access the session object. Input taps and capture workers read this
-    /// identity without retaining the session or racing its destruction.
-    @LockedSnapshot private(set) static var activeId: UUID? = nil
+    private static let identity = Locked<UUID?>(nil)
+    static var activeId: UUID? { identity.snapshot }
     static var current: SwitcherSession? {
+        precondition(Thread.isMainThread)
+        return session
+    }
+
+    private static var session: SwitcherSession? {
         didSet {
-            guard current !== oldValue else { return }
-            activeId = current?.previewCaptureId
-            ModifierReleaseLog.trackWindowCommands(in: current)
+            guard session !== oldValue else { return }
+            oldValue?.opening.cancel()
+            oldValue?.repaints.cancel()
+            oldValue?.endKeyboardGesture()
+            identity.snapshot = session?.previewCaptureId
+            ModifierReleaseLog.trackHoldCommands(in: session)
         }
     }
-    /// The tap timestamp of the opening shortcut. Carbon can start a new session before
-    /// main receives the previous session’s queued modifier changes (#6210).
-    var openingPress: DispatchTime?
+
+    @discardableResult
+    static func open(profile: SwitcherProfile = .keyboard(.first), pressedAt: DispatchTime? = nil) -> (session: SwitcherSession, isNew: Bool) {
+        if let current { return (current, false) }
+        let session = SwitcherSession(profile: profile, pressedAt: pressedAt)
+        self.session = session
+        return (session, true)
+    }
+
+    func close() {
+        guard Self.current === self else { return }
+        Self.session = nil
+    }
+
+    // Carbon can start a session before main delivers modifier changes from the previous one.
+    let openingPress: DispatchTime?
     var pendingRelease: ModifierReleaseLog.ReleaseWait?
-    var holdReleaseRecheck: DispatchWorkItem?
+    var holdReleaseRecheck: MainQueueAction?
     static var isActive: Bool { activeId != nil }
-    /// The shortcut index of the currently-active session, or 0 when no session is active.
-    /// Used by every per-shortcut effective preference read in `Appearance`, `TileView`, etc.
     static var activeShortcutIndex: Int { current?.shortcutIndex ?? 0 }
 
-    var shortcutIndex: Int = 0 {
-        didSet { if oldValue != shortcutIndex && Self.current === self { ModifierReleaseLog.trackWindowCommands(in: self) } }
-    }
-    let searchDiscovery = SearchDiscoveryPolicy.Opportunity()
-    var isFirstSummon: Bool = true
-    var forceDoNothingOnRelease: Bool = false {
-        didSet { if oldValue != forceDoNothingOnRelease && Self.current === self { ModifierReleaseLog.trackWindowCommands(in: self) } }
+    private(set) var profile: SwitcherProfile
+    var shortcutIndex: Int { profile.index }
+
+    init(profile: SwitcherProfile = .keyboard(.first), pressedAt: DispatchTime? = nil) {
+        self.profile = profile
+        openingPress = pressedAt
     }
 
-    /// `systemUptime` at which the panel's pixels actually reached the screen this summon — set when our own
-    /// panel's WindowServer `orderedIn` arrives (WindowServerEvents), which can lag the show's main-thread work
-    /// by ~500ms when the WindowServer is busy settling a Space transition. The artificial key-repeat
-    /// (`KeyRepeatTimer`) measures its initial-delay grace from here, not from arm time, so a slow show can't
-    /// consume the grace and auto-advance the selection before the user has even seen the switcher.
-    ///
-    /// **Not set today**, and `panelShownAt` exists because of it: order-in is only delivered for wids in the
-    /// per-window opt-in set (`WindowServerEvents.wsWindows`), which the panel is not in, and putting it there
-    /// would feed our own panel's events into the reducer. Kept as the accurate correction should that change.
+    func changeProfile(to next: SwitcherProfile) {
+        precondition(Thread.isMainThread)
+        guard profile != next else { return }
+        opening.cancel()
+        opening = Opening()
+        repaints.cancel()
+        catalogueNeedsRefresh = false
+        profile = next
+        search = SearchModeResolver()
+        resetSelection()
+        presentation = SelectionPresentation()
+        navigation = SwitcherGridNavigation()
+        responderTarget = nil
+        responderScheduled = false
+        discardPreviewFrames()
+        panelShownAt = nil
+        panelBecameVisibleAt = nil
+        guard Self.current === self else { return }
+        endKeyboardGesture()
+        Self.identity.snapshot = previewCaptureId
+        ModifierReleaseLog.trackHoldCommands(in: self)
+    }
+
+    private func endKeyboardGesture() {
+        holdReleaseRecheck?.cancel()
+        holdReleaseRecheck = nil
+        pendingRelease = nil
+        KeyRepeatTimer.stopRepeating()
+    }
+
+    let searchDiscovery = SearchDiscoveryPolicy.Opportunity()
+    private var releaseSuppressed = false
+    var forceDoNothingOnRelease: Bool {
+        get { releaseSuppressed || search.mode == .editing }
+        set {
+            guard releaseSuppressed != newValue else { return }
+            releaseSuppressed = newValue
+            if Self.current === self { ModifierReleaseLog.trackHoldCommands(in: self) }
+        }
+    }
+
+    // WindowServer order-in can trail show by ~500 ms during a Space transition or never arrive for a panel outside the opt-in set.
     var panelBecameVisibleAt: TimeInterval?
-    /// `systemUptime` at which `TilesPanel.show()` ordered the panel front this summon. The anchor for the
-    /// key-repeat grace that cannot go missing, where `panelBecameVisibleAt` can and does — without it every
-    /// tick fell through to the 1s `missedVisibleSignalBudget` and hold-to-cycle started 1377ms in instead of
-    /// the system's 417ms.
     var panelShownAt: TimeInterval?
 
     lazy var repaints = RepaintCoalescer()
-    var gridIsPresented = false
+    private(set) var opening = Opening()
+    var gridIsPresented: Bool { opening.isPresented }
+
+    final class Opening {
+        enum Wait { case delay, activation }
+        private enum Phase {
+            case ready
+            case waiting(Wait, MainQueueAction)
+            case presenting
+            case presented
+            case cancelled
+        }
+        let id = UUID()
+        let viewport = CaptureViewport()
+        var viewportUpdateScheduled = false
+        private var phase = Phase.ready
+        var session: SwitcherSession? {
+            guard let current = SwitcherSession.current, current.opening === self else { return nil }
+            return current
+        }
+        var isPresented: Bool {
+            if case .presented = phase { return true }
+            return false
+        }
+        var awaitsActivation: Bool {
+            if case .waiting(.activation, _) = phase { return true }
+            return false
+        }
+
+        func wait(_ reason: Wait, until deadline: DispatchTime, then action: @escaping (Opening) -> Void) {
+            guard case .ready = phase else { return }
+            let work = MainQueueAction { [weak self] in
+                guard let self else { return }
+                phase = .ready
+                action(self)
+            }
+            phase = .waiting(reason, work)
+            work.schedule(at: deadline)
+        }
+
+        func resume(_ reason: Wait) {
+            guard case .waiting(reason, let work) = phase else { return }
+            work.perform()
+        }
+
+        func beginPresentation() -> Bool {
+            guard case .ready = phase else { return false }
+            phase = .presenting
+            return true
+        }
+
+        func didPresent() -> Bool {
+            guard case .presenting = phase else { return false }
+            phase = .presented
+            return true
+        }
+
+        func cancel() {
+            if case .waiting(_, let work) = phase { work.cancel() }
+            viewport.clear()
+            phase = .cancelled
+        }
+    }
+
     var catalogueNeedsRefresh = false
     var navigation = SwitcherGridNavigation()
     var responderTarget: String?
@@ -74,20 +190,18 @@ final class SwitcherSession {
 
     enum SelectionSource: Equatable { case keyboard, pointer(selects: Bool), catalogue }
 
-    /// Logical selection is available from the first press, including throughout the display delay.
-    /// A trailing presentation reads the latest intent. Pointer navigation never scrolls an edge tile.
     @discardableResult
     func select(index: Int, id: String, from source: SelectionSource) -> Bool {
         let previousHover = hoveredTarget
         let canSelect: Bool
         switch source {
         case .pointer(let selects):
-            userPickedSelection = true
+            commitSelection()
             searchDiscovery.lastNavigationAt = ProcessInfo.processInfo.systemUptime
-            hoveredIndex = index
-            hoveredTarget = id
+            hover = Anchor(index: index, id: id)
             canSelect = selects
         case .keyboard:
+            commitSelection()
             clearHover()
             canSelect = true
         case .catalogue:
@@ -95,9 +209,8 @@ final class SwitcherSession {
         }
         let moved = canSelect && (selectedTarget != id || selectedIndex != index)
         if moved {
-            if source != .catalogue { removalFallback = nil }
-            selectedIndex = index
-            selectedTarget = id
+            if source != .catalogue { commitSelection(after: nil) }
+            selection = .bound(Anchor(index: index, id: id))
             presentation.refreshPreview = true
         }
         guard moved || previousHover != hoveredTarget else { return false }
@@ -107,99 +220,164 @@ final class SwitcherSession {
         return true
     }
 
-    func clearHover() {
-        hoveredIndex = nil
-        hoveredTarget = nil
+    private typealias Anchor = SelectionAnchor
+
+    private enum Selection {
+        case unbound(index: Int)
+        case bound(Anchor)
+
+        var target: String? {
+            guard case .bound(let anchor) = self else { return nil }
+            return anchor.id
+        }
+
+        var index: Int {
+            switch self {
+            case .unbound(let index): index
+            case .bound(let anchor): anchor.index
+            }
+        }
     }
 
-    var selectedIndex: Int = 0
-    var hoveredIndex: Int?
-    var selectedTarget: String? {
-        didSet { if oldValue != selectedTarget && Self.current === self { ModifierReleaseLog.updateWindowCommandTarget(selectedTarget) } }
+    private var selection = Selection.unbound(index: 0) {
+        didSet {
+            if oldValue.target != selection.target, Self.current === self {
+                ModifierReleaseLog.updateWindowCommandTarget(selection.target)
+            }
+        }
     }
+    private var hover: Anchor?
+    var selectedIndex: Int { selection.index }
+    var selectedTarget: String? { selection.target }
+    var hoveredIndex: Int? { hover?.index }
+    var hoveredTarget: String? { hover?.id }
     var expiringWindowCommand: UInt64?
-    /// The window `hoveredIndex` MEANS, so the highlight can be re-anchored when the list changes under it.
-    /// An index alone survives a structural change as a valid number pointing at a different window: insert
-    /// or remove a tile before the hovered one and the hover silently moves to its neighbour, which the
-    /// bounds check cannot catch because the index is still in range.
-    var hoveredTarget: String?
-    /// True once the USER moved the selection themselves (cycled with the shortcut/arrows, or hovered) or
-    /// acted on it (`ShortcutActions`), as opposed to it sitting on the default pick untouched. It decides
-    /// whether `selectedTarget` is a commitment to
-    /// follow or just where the default landed: a user's pick must stay on ITS window however the list
-    /// reorders (#5665), while the default must keep tracking the model — the window set is still settling
-    /// when the switcher opens, and locking the default onto whatever occupied the slot mid-churn made the
-    /// selection trail that window to a nonsense position as the list reordered.
-    var userPickedSelection = false
-    /// Set by a shortcut action on the selected window; see `SelectionRemovalFallback`. Any selection move
-    /// the user makes afterwards supersedes it.
-    var removalFallback: SelectionRemovalFallback?
+
+    func clearHover() { hover = nil }
+
+    func reanchorHover<Rows: RandomAccessCollection<String>>(in ids: Rows) where Rows.Index == Int {
+        guard let hover else { return }
+        self.hover = SelectionResolver.reanchorHover(target: hover.id, hint: hover.index, in: ids).map { Anchor(index: $0, id: hover.id) }
+    }
+
+    func clearSelection() {
+        selection = .unbound(index: selectedIndex)
+        clearHover()
+    }
+
+    func resetSelection() {
+        selection = .unbound(index: 0)
+        intent = .automatic
+        clearHover()
+    }
+
+    private enum Intent {
+        case automatic
+        case chosen(SelectionRemovalFallback?)
+    }
+
+    private var intent = Intent.automatic
+
+    var selectionRequest: SelectionRequest {
+        if case .bound(let anchor) = selection, case .chosen(let fallback) = intent {
+            return SelectionRequest(search: searchSelection, choice: anchor, after: fallback)
+        }
+        if searchSelection == .preserve, !searchQuery.isEmpty { return .bestMatch }
+        return SelectionRequest(search: searchSelection, choice: nil)
+    }
+
+    func commitSelection() {
+        if case .automatic = intent { intent = .chosen(nil) }
+    }
+
+    func commitSelection(after removal: SelectionRemovalFallback?) {
+        intent = .chosen(removal)
+    }
 
     func performUserSelection(_ update: () -> Void) {
         searchDiscovery.lastNavigationAt = ProcessInfo.processInfo.systemUptime
-        userPickedSelection = true
+        commitSelection()
         update()
     }
 
-    /// Every window id the model held when the shortcut was pressed. A window in here is one the user was
-    /// already choosing among, so it can never be a "newcomer" the default pick steps over, however its
-    /// focus moves afterwards.
-    ///
-    /// Gaining focus is NOT enough on its own, which cost a live bug: a tab group re-elected its
-    /// representative mid-session (one tab of a window handing off to another tab of the SAME window), the
-    /// incoming tab was focused and therefore stepped over, and the pick slid one tile further — repeatedly,
-    /// so the selection walked away from where the user was aiming. No tile appeared; only which member of
-    /// an existing group was drawn changed. Presence at the summon is what tells a genuine newcomer from a
-    /// reshuffle of what was already on screen.
-    var windowIdsAtSummon = Set<String>()
-    /// How many windows were DRAWN when the shortcut was pressed, measured on the first selection pass of the
-    /// summon (see `Windows.selectionInputs`). Newcomers only push the default pick along while the list is
-    /// longer than this — one that merely took the tile of a window that left it moved nothing.
-    var visibleWindowCountAtSummon: Int?
-    /// Keeps one-per-app tiles from changing identity while discovery, grouping and search settle.
-    var representativeByPid = [pid_t: String]()
-    var searchQuery = SearchQuery.empty
-    /// Where the pointer was at the press, in Quartz coordinates. The cursor scopes filter against it for the
-    /// whole session: read again at a repaint, it would follow the pointer onto the switcher's own tiles.
-    let cursorAtSummon = CGEvent(source: nil)?.location
-    /// What `Windows.pidUnderCursor` found at `cursorAtSummon`: `nil` until a shortcut scoped to the app
-    /// under the cursor first asks, `.some(nil)` when no window was drawn there.
-    var pidUnderCursorAtSummon: pid_t??
+    private let inventoryAtSummon = WindowArrival.latest
+    private var initialVisibleCount: Int?
 
-    /// Full-resolution frames for the Preview panel, fetched just-in-time for the selected window and
-    /// its cycling neighbors (`WindowThumbnails.fetchPreviewFrames`, #5861). Living on the session, they
-    /// are released wholesale when it ends, so idle RAM only holds thumbnail-scale images. Capped +
-    /// least-recently-used-evicted so a long session arrow-keying through many windows stays bounded.
-    private static let maxPreviewFrames = 10
-    /// A preview capture can outlive dismissal. Its identifier does not retain the old session or its images.
-    let previewCaptureId = UUID()
-    /// Only this selection can open a missing preview when its image or keyboard focus arrives.
-    var pendingPreviewId: CGWindowID?
-    /// each frame with the area its capture covered (`Window.capturedArea`)
-    private var previewFrames = [CGWindowID: (contents: CALayerContents, area: CGRect?)]()
-    private var previewFramesLru = [CGWindowID]() // most recently used last
-
-    func hasPreviewFrame(_ wid: CGWindowID) -> Bool { previewFrames[wid] != nil }
-
-    func previewFrame(_ wid: CGWindowID) -> (contents: CALayerContents, area: CGRect?)? {
-        guard let frame = previewFrames[wid] else { return nil }
-        previewFramesLru.removeAll { $0 == wid }
-        previewFramesLru.append(wid)
-        return frame
+    func arrivedAfterSummon(_ arrival: WindowArrival) -> Bool {
+        arrival.order > inventoryAtSummon.order
     }
 
-    func storePreviewFrame(_ wid: CGWindowID, _ frame: CALayerContents, _ area: CGRect?) {
-        previewFrames[wid] = (frame, area)
-        previewFramesLru.removeAll { $0 == wid }
-        previewFramesLru.append(wid)
-        if previewFramesLru.count > Self.maxPreviewFrames {
-            previewFrames.removeValue(forKey: previewFramesLru.removeFirst())
+    func visibleCountAtSummon(_ count: @autoclosure () -> Int) -> Int {
+        if let initialVisibleCount { return initialVisibleCount }
+        let visible = count()
+        initialVisibleCount = visible
+        return visible
+    }
+
+    var representativeByProcess = [ProcessGeneration: CGWindowID]()
+    private(set) var search = SearchModeResolver()
+    var searchQuery: SearchQuery { search.query }
+    var searchSelection: SearchSelection { search.selection }
+
+    func startSearchSession(_ startInSearch: Bool) {
+        search = SearchModeResolver(startInSearch: startInSearch)
+        if startInSearch { forceDoNothingOnRelease = true }
+    }
+
+    func enableSearch(canSearch: Bool) -> SearchModeDecision {
+        let result = search.enableEditing(canSearch: canSearch)
+        if result == .enterEditing { forceDoNothingOnRelease = true }
+        return result
+    }
+
+    func disableSearch() -> Bool { search.disable() }
+
+    @discardableResult
+    func updateSearch(_ raw: String) -> Bool {
+        guard search.update(raw) else { return false }
+        if search.selection == .selectBestMatch {
+            commitSelection(after: nil)
+            clearHover()
         }
+        return true
+    }
+
+    func selectionReconciled() { search.selectionReconciled() }
+
+    let cursorAtSummon = CGEvent(source: nil)?.location
+    var pidUnderCursorAtSummon = Lookup<pid_t>.unknown
+
+    var previewCaptureId: UUID { opening.id }
+    var pendingPreviewId: CGWindowID?
+    private static let maxPreviewFrames = 10
+    private var previewFrames = [(id: CGWindowID, frame: CapturedFrame)]()
+
+    func discardPreviewFrames() {
+        pendingPreviewId = nil
+        previewFrames.removeAll()
+    }
+
+    func forgetPreview(_ id: CGWindowID) {
+        if pendingPreviewId == id { pendingPreviewId = nil }
+        previewFrames.removeAll { $0.id == id }
+    }
+
+    func hasPreviewFrame(_ id: CGWindowID) -> Bool { previewFrames.contains { $0.id == id } }
+
+    func previewFrame(_ id: CGWindowID) -> CapturedFrame? {
+        guard let index = previewFrames.firstIndex(where: { $0.id == id }) else { return nil }
+        let entry = previewFrames.remove(at: index)
+        previewFrames.append(entry)
+        return entry.frame
+    }
+
+    func storePreviewFrame(_ id: CGWindowID, _ contents: CALayerContents, _ area: CGRect?) {
+        previewFrames.removeAll { $0.id == id }
+        previewFrames.append((id, CapturedFrame(contents: contents, area: area)))
+        if previewFrames.count > Self.maxPreviewFrames { previewFrames.removeFirst() }
     }
 }
 
-/// Horizontal bounds from the last complete layout. Navigation can identify a neighbour even if its
-/// recycled view has moved to another index since that frame.
 struct SwitcherGridNavigation {
     struct Cell {
         let id: String

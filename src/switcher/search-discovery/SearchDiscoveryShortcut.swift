@@ -18,6 +18,27 @@ enum SearchDiscoveryShortcut {
     }
 }
 
+extension LocalizedInstruction {
+    func keycaps(attributes: [NSAttributedString.Key: Any], dark: Bool, highContrast: Bool,
+                 label: (Control) -> String) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        for (index, line) in lines.enumerated() {
+            if index > 0 { text.append(NSAttributedString(string: "\n", attributes: attributes)) }
+            for part in line {
+                switch part {
+                case .text(let string): text.append(NSAttributedString(string: string, attributes: attributes))
+                case .control(let key):
+                    let image = SearchDiscoveryPanel.keycap(label(key), dark: dark, highContrast: highContrast)
+                    let attachment = NSTextAttachment()
+                    attachment.attachmentCell = SearchDiscoveryKeycapCell(imageCell: image)
+                    text.append(NSAttributedString(attachment: attachment))
+                }
+            }
+        }
+        return text
+    }
+}
+
 final class ProSearchInstruction: NSTextField {
     private var key: String?
 
@@ -31,7 +52,7 @@ final class ProSearchInstruction: NSTextField {
             return
         }
         key = label
-        setAccessibilityLabel(String(format: Self.message, spokenLabel(shortcut)))
+        setAccessibilityLabel(LocalizedInstruction(Self.message, [shortcut]).message(title: spokenLabel))
         render()
         isHidden = false
     }
@@ -48,18 +69,10 @@ final class ProSearchInstruction: NSTextField {
 
     private func render() {
         guard let key else { return }
-        let marker = "\u{E000}"
-        let text = NSMutableAttributedString(string: String(format: Self.message, marker),
-            attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
-        let range = (text.string as NSString).range(of: marker)
-        guard range.location != NSNotFound else { return }
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let image = SearchDiscoveryPanel.keycap(key, dark: dark,
-            highContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
-        let attachment = NSTextAttachment()
-        attachment.attachmentCell = SearchDiscoveryKeycapCell(imageCell: image)
-        text.replaceCharacters(in: range, with: NSAttributedString(attachment: attachment))
-        attributedStringValue = text
+        attributedStringValue = LocalizedInstruction(Self.message, [key]).keycaps(
+            attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor],
+            dark: dark, highContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast) { $0 }
         alignment = .center
     }
 }

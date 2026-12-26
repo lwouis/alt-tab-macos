@@ -2,20 +2,22 @@ import Cocoa
 
 class Menubar {
     static var statusItem: NSStatusItem? { statusItemLifecycle.item }
-    private(set) static var isInitialized = false
-    static var menu: NSMenu!
-    static var permissionCalloutMenuItems: [NSMenuItem]?
-    private static var permissionCallout: PermissionCallout?
-    private static var upgradeToProMenuItem: NSMenuItem!
-    private static var supportProjectMenuItem: NSMenuItem!
-    private static var myAccountMenuItem: NSMenuItem!
+    private struct Commands {
+        let upgrade: NSMenuItem
+        let support: NSMenuItem
+        let account: NSMenuItem
+        let callout: PermissionCallout
+        let permissionItems: [NSMenuItem]
+    }
+
+    private static var commands: Commands?
+    static var isInitialized: Bool { commands != nil }
+    static let menu = NSMenu(title: App.name)
     private static let menuDelegate = MenubarMenuDelegate()
     private static let statusItemLifecycle = StatusItemLifecycle(
         create: makeStatusItem, update: loadPreferredIcon, observeRemoval: observeRemovalFromMenubar,
         remove: removeStatusItem, onUserRemoval: {
             Preferences.set("menubarIconShown", "false")
-            GeneralTab.menuIconShownToggle?.setSilently(.off)
-            GeneralTab.menubarIconDropdown?.isEnabled = false
         })
 
     @discardableResult
@@ -29,15 +31,11 @@ class Menubar {
     }
 
     static func initialize() {
-        menu = NSMenu()
-        menu.title = App.name // perf: prevent going through expensive code-path within appkit
+        guard !isInitialized else { return }
         menu.delegate = menuDelegate
         let permissionCalloutMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         let callout = PermissionCallout()
-        permissionCallout = callout
         permissionCalloutMenuItem.view = callout
-        let calloutSeparator = NSMenuItem.separator()
-        permissionCalloutMenuItems = [permissionCalloutMenuItem, calloutSeparator]
         addMenuItem(NSLocalizedString("Show", comment: "Menubar option"), #selector(App.showUiFromShortcut0), "", App.self)
         menu.addItem(NSMenuItem.separator())
         addMenuItem(NSLocalizedString("Settings…", comment: "Menubar option"), #selector(App.showSettingsWindow), ",", App.self)
@@ -47,18 +45,16 @@ class Menubar {
         addMenuItem(String(format: NSLocalizedString("About %@", comment: "Menubar option. %@ is AltTab"), App.name), #selector(presentApplicationInfo), "", self)
         addMenuItem(NSLocalizedString("Debug Logs", comment: "Menubar option"), #selector(App.showDebugLogsWindow), "", App.self)
         addMenuItem(NSLocalizedString("Send feedback", comment: "Menubar option") + "…", #selector(App.showFeedbackPanel), "", App.self)
-        upgradeToProMenuItem = addMenuItem(NSLocalizedString("Get Pro", comment: "Menubar option"), App.upgradeToProAction, "", App.self)
-        upgradeToProMenuItem.view = UpgradeMenuItemView()
-        myAccountMenuItem = addMenuItem(NSLocalizedString("My Account", comment: ""), App.openAccountAction, "", App.self)
-        supportProjectMenuItem = addMenuItem(NSLocalizedString("Support this project", comment: "Menubar option"), App.supportProjectAction, "", App.self)
-        refreshLicenseMenuItems()
+        let upgrade = addMenuItem(NSLocalizedString("Get Pro", comment: "Menubar option"), App.upgradeToProAction, "", App.self)
+        upgrade.view = UpgradeMenuItemView()
+        let account = addMenuItem(NSLocalizedString("My Account", comment: ""), App.openAccountAction, "", App.self)
+        let support = addMenuItem(NSLocalizedString("Support this project", comment: "Menubar option"), App.supportProjectAction, "", App.self)
         menu.addItem(NSMenuItem.separator())
         addMenuItem(String(format: NSLocalizedString("Quit %@", comment: "%@ is AltTab"), App.name), #selector(quit(_:)), "q", self)
-        isInitialized = true
-        // Apply icon prefs eagerly here, while the status item is still being added to the
-        // menubar. Doing it later (from PreferencesEvents.initialize) sets `button.image` after
-        // the WindowServer has already laid the menubar out at its imageless default size, then
-        // invalidates NSStatusBarContentView mid-FBS-scene-update — `_NSDetectedLayoutRecursion`.
+        commands = Commands(upgrade: upgrade, support: support, account: account, callout: callout,
+                            permissionItems: [permissionCalloutMenuItem, .separator()])
+        refreshLicenseMenuItems()
+        // Configure the icon during insertion. Changing the imageless button after the first layout can trigger _NSDetectedLayoutRecursion.
         applyMenubarIconPreferences()
         #if DEBUG
         installQAMenuMiddleClickMonitor()
@@ -77,8 +73,7 @@ class Menubar {
     #if DEBUG
     private static var qaMenuMiddleClickMonitor: Any?
 
-    // NSStatusBarButton doesn't forward `.otherMouseDown` to its action even when added to
-    // `sendAction(on:)`. A local event monitor sees the click before the button can swallow it.
+    // NSStatusBarButton does not forward middle clicks to its action.
     private static func installQAMenuMiddleClickMonitor() {
         qaMenuMiddleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .otherMouseDown) { event in
             guard event.buttonNumber == 2,
@@ -91,67 +86,31 @@ class Menubar {
     #endif
 
     static func refreshLicenseMenuItems() {
-        guard upgradeToProMenuItem != nil else { return }
+        guard let commands else { return }
         let state = LicenseManager.shared.state
-        switch state {
-        case .trialNotStarted:
-            toggleUpgradeMenuItem(false)
-            supportProjectMenuItem.isHidden = true
-            myAccountMenuItem.isHidden = true
-        case .trial:
-            toggleUpgradeMenuItem(true)
-            supportProjectMenuItem.isHidden = true
-            myAccountMenuItem.isHidden = true
-        case .pro:
-            toggleUpgradeMenuItem(false)
-            supportProjectMenuItem.isHidden = true
-            myAccountMenuItem.isHidden = false
-        case .proExpired:
-            toggleUpgradeMenuItem(true)
-            supportProjectMenuItem.isHidden = false
-            myAccountMenuItem.isHidden = false
-        case .trialExpired:
-            toggleUpgradeMenuItem(true)
-            supportProjectMenuItem.isHidden = false
-            myAccountMenuItem.isHidden = true
-        }
-        if case .pro = state { return }
-        (upgradeToProMenuItem.view as? UpgradeMenuItemView)?.updateContent(state)
-    }
-
-    private static func toggleUpgradeMenuItem(_ show: Bool) {
-        if show && !menu.items.contains(upgradeToProMenuItem) {
-            if let i = menu.items.firstIndex(of: supportProjectMenuItem) {
-                menu.insertItem(upgradeToProMenuItem, at: i)
+        let visible = state.menuCommands
+        commands.support.isHidden = !visible.contains(.support)
+        commands.account.isHidden = !visible.contains(.account)
+        if visible.contains(.upgrade) {
+            if !menu.items.contains(commands.upgrade), let index = menu.items.firstIndex(of: commands.support) {
+                menu.insertItem(commands.upgrade, at: index)
             }
-        }
-        if !show && menu.items.contains(upgradeToProMenuItem) {
-            menu.removeItem(upgradeToProMenuItem)
+            (commands.upgrade.view as? UpgradeMenuItemView)?.updateContent(state)
+        } else if menu.items.contains(commands.upgrade) {
+            menu.removeItem(commands.upgrade)
         }
     }
 
-    // The callout is only useful when the user lacks Screen Recording AND has settings that need it
-    // (Thumbnails style or window previews). Users who skipped the permission but use neither aren't
-    // nagged (see #5623). Its copy names whichever of the two features are actually affected, so we
-    // refresh the text before showing it. Re-evaluated on permission checks and on each menu open
-    // (settings can change). Decision logic lives in `PermissionCalloutResolver` (unit-tested).
     static func refreshPermissionCallout() {
-        let dependentFeatures = Preferences.screenRecordingDependentFeatures
-        let show = PermissionCalloutResolver.shouldShowCallout(
-            screenRecordingGranted: ScreenRecordingPermission.status == .granted,
-            dependentFeatures: dependentFeatures)
-        if show { permissionCallout?.update(dependentFeatures) }
-        togglePermissionCallout(show)
-    }
-
-    // NSMenuItem.isHidden isn't reliable with custom views. We add/remove to hide/show these items
-    static func togglePermissionCallout(_ show: Bool) {
-        permissionCalloutMenuItems?.enumerated().forEach { offset, element in
-            if show && !menu.items.contains(element) {
-                menu.insertItem(element, at: offset)
-            }
-            if !show && menu.items.contains(element) {
-                menu.removeItem(element)
+        guard let commands else { return }
+        let subject = PermissionCalloutResolver.subject(ScreenRecordingPermission.status, using: Preferences.recordingFeatures)
+        if let subject { commands.callout.update(subject) }
+        // AppKit can still show hidden menu items with a custom view.
+        for (index, item) in commands.permissionItems.enumerated() {
+            if subject == nil {
+                if menu.items.contains(item) { menu.removeItem(item) }
+            } else if !menu.items.contains(item) {
+                menu.insertItem(item, at: index)
             }
         }
     }
@@ -165,28 +124,17 @@ class Menubar {
         }
     }
 
-    /// Replaces `NSStatusItem.popUpStatusItemMenu`, deprecated in 10.14. Neither documented
-    /// alternative works on its own: leaving `statusItem.menu` assigned makes macOS open the menu on
-    /// every click, swallowing the right-click that must show the switcher, and `NSMenu.popUp` puts
-    /// the menu at the wrong place on a status item (it lands over the menubar, offset sideways).
-    /// Assigning the menu only for the duration of a synthesized click keeps the branch above while
-    /// letting AppKit position the menu and highlight the icon. Clearing `menu` on the next line is
-    /// safe because `performClick` doesn't return until menu tracking ends.
+    // A permanent menu swallows right clicks. performClick anchors the menu to the icon and returns after tracking ends.
     static func popUpMenu() {
-        guard let statusItem else { return }
+        guard let statusItem, let button = statusItem.button else { return }
         statusItem.menu = menu
-        statusItem.button!.performClick(nil)
-        statusItem.menu = nil
+        defer { statusItem.menu = nil }
+        button.performClick(nil)
     }
 
     static func menubarIconCallback(_: NSControl?) {
-        // License state changes can arrive before the menu is initialized. A hidden icon,
-        // however, must still allow preference changes to recreate the status item.
         guard isInitialized else { return }
         applyMenubarIconPreferences()
-        if let menubarIconDropdown = GeneralTab.menubarIconDropdown {
-            menubarIconDropdown.isEnabled = Preferences.menubarIconShown
-        }
     }
 
     static private func applyMenubarIconPreferences() {
@@ -195,28 +143,24 @@ class Menubar {
 
     private static func makeStatusItem() -> NSStatusItem {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button!.target = self
-        item.button!.action = #selector(statusItemOnClick)
-        item.button!.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        item.button?.target = self
+        item.button?.action = #selector(statusItemOnClick)
+        item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         return item
     }
 
     private static func removeStatusItem(_ item: NSStatusItem) {
         badgeDotLayer?.removeFromSuperlayer()
         badgeDotLayer = nil
-        // A retained hidden item was reported to intercept Apple-menu clicks on macOS 15.8.1
-        // (#6142). Remove it from NSStatusBar and release our reference when hiding it.
+        // On macOS 15.8.1 a hidden status item could intercept Apple-menu clicks (#6142). Remove it completely.
         NSStatusBar.system.removeStatusItem(item)
     }
 
-    // The user can ⌘-drag the icon off the menubar (enabled by `.removalAllowed`). When that
-    // happens, `isVisible` flips true→false and we persist the preference. Observing here in
-    // `Menubar` rather than in `GeneralTab` means we react whether or not Settings is open.
     static private func observeRemovalFromMenubar(_ item: NSStatusItem, onRemoval: @escaping () -> Void) -> (() -> Void) {
         item.behavior = .removalAllowed
         let observation = item.observe(\.isVisible, options: [.old, .new]) { _, change in
             if change.oldValue == true && change.newValue == false {
-                onRemoval()
+                deliverOnMain(onRemoval)
             }
         }
         return { observation.invalidate() }
@@ -224,26 +168,15 @@ class Menubar {
 
     private(set) static var badgeDotLayer: CALayer?
 
-    /// `NSStatusBar.system.thickness`: the status item working area, 22pt on every macOS so far
-    /// (the visible menubar is taller since Tahoe, but items stay in a centred 22pt band).
-    /// Keep the image's logical size at 22pt so the selection pill stays inside that band.
-    /// The vector PDFs render at the screen's backing scale without changing the button's size.
-    private static let iconSize = CGFloat(22)
-
-    static private func loadPreferredIcon(_ statusItem: NSStatusItem) {
-        let i = Preferences.menubarIcon.indexAsString
-        let image = NSImage(named: "menubar-\(i)")!
-        image.isTemplate = Preferences.menubarIcon.isTemplate
-        image.size = NSSize(width: iconSize, height: iconSize)
-        statusItem.button!.image = image
+    private static func loadPreferredIcon(_ statusItem: NSStatusItem) {
+        guard let button = statusItem.button else { return }
+        button.image = Preferences.menubarIcon.image()
         statusItem.isVisible = true
-        statusItem.button!.imageScaling = .scaleProportionallyUpOrDown
+        button.imageScaling = .scaleProportionallyUpOrDown
         updateBadgeDotOverlay()
     }
 
-    // CALayer rather than NSView subview: adding an NSView to NSStatusBarButton triggers
-    // NSStatusBarContentView layout cascades that race with FBSScene updates at launch,
-    // tripping `_NSDetectedLayoutRecursion`. CALayers don't post frame-change notifications.
+    // An NSStatusBarButton subview can cause recursive layout during scene updates. A CALayer avoids frame-change notifications.
     static private func updateBadgeDotOverlay() {
         badgeDotLayer?.removeFromSuperlayer()
         badgeDotLayer = nil
@@ -251,13 +184,8 @@ class Menubar {
         button.wantsLayer = true
         guard let buttonLayer = button.layer else { return }
         let dotSize: CGFloat = 7
-        // Anchor to the icon's bottom-right corner (not the button bounds). The button is
-        // typically taller than the icon — especially on macOS Tahoe — so positioning relative
-        // to button.bounds leaves the dot in the empty space below the icon. `imageRect`
-        // returns the icon's actual rendered rect in NSView coords (y up).
         let imageRect = button.cell?.imageRect(forBounds: button.bounds) ?? button.bounds
-        // CALayer uses y-down (origin top-left); imageRect is in NSView y-up. Convert the
-        // icon's bottom edge to layer space: `button.bounds.height - imageRect.minY`.
+        // AppKit reports the image in y-up coordinates. The layer is y-down.
         let dot = CALayer()
         dot.frame = NSRect(
             x: imageRect.maxX - dotSize,
@@ -272,17 +200,21 @@ class Menubar {
     }
 }
 
-class UpgradeMenuItemView: NSView {
-    /// Insets of the gradient backdrop relative to the menu row bounds. Sized to align with the
-    /// rounded highlight rect AppKit draws on hover for the other menu rows; values live in
-    /// `NSEdgeInsets` so the constraint code below stays free of inline pixel literals.
+extension MenubarIconPreference {
+    func image() -> NSImage {
+        // AppKit keeps a 22-point working band even on the taller menu bar in Tahoe.
+        let image = NSImage.initCopy(asset)
+        image.isTemplate = isTemplate
+        image.size = NSSize(width: 22, height: 22)
+        return image
+    }
+}
+
+final class UpgradeMenuItemView: NSView {
     private static let backdropInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
     private static let labelInsets = NSEdgeInsets(top: 3, left: 16, bottom: 3, right: 14)
 
     private let label = NSTextField(labelWithString: "")
-    /// Auto-layout host for the gradient. Constrained to the row edges with `backdropInsets`,
-    /// so the gradient layer (sized to `backdrop.bounds` in `layout()`) follows from the
-    /// constraint system rather than from manual `bounds.insetBy(...)` math.
     private let backdrop = NSView()
     private var highlightObservation: NSKeyValueObservation?
     private let gradientLayer = ProGradient.makeLayer()
@@ -319,9 +251,7 @@ class UpgradeMenuItemView: NSView {
         ])
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder: NSCoder) { nil }
 
     override var intrinsicContentSize: NSSize {
         let labelSize = label.intrinsicContentSize
@@ -337,7 +267,7 @@ class UpgradeMenuItemView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         highlightObservation = enclosingMenuItem?.observe(\.isHighlighted, options: [.new]) { [weak self] _, change in
-            if change.newValue == true { self?.playShineAnimation() }
+            if change.newValue == true { deliverOnMain { [weak self] in self?.playShineAnimation() } }
         }
     }
 
@@ -358,8 +288,6 @@ class UpgradeMenuItemView: NSView {
     }
 
     func updateContent(_ state: LicenseState) {
-        // "Get Pro" matches the standard menubar item size; the trial subtitle matches the smaller,
-        // dimmed-white styling used by the SettingsWindow upgrade button.
         let menuFontSize = NSFont.menuFont(ofSize: 0).pointSize
         let mainAttrs: [NSAttributedString.Key: Any] = [
             .foregroundColor: NSColor.white,
@@ -370,8 +298,8 @@ class UpgradeMenuItemView: NSView {
             .font: NSFont.systemFont(ofSize: 11, weight: .regular),
         ]
         let trialText: String
-        if case .trial(let daysRemaining) = state {
-            trialText = String(format: NSLocalizedString("Trial: %d days remaining", comment: ""), daysRemaining)
+        if case .trial(let days) = state {
+            trialText = String(format: NSLocalizedString("Trial: %d days remaining", comment: ""), days.remaining)
         } else if case .proExpired = state {
             trialText = NSLocalizedString("License doesn't cover this version", comment: "")
         } else {
@@ -396,39 +324,34 @@ class UpgradeMenuItemView: NSView {
 }
 
 private final class MenubarMenuDelegate: NSObject, NSMenuDelegate {
-    // Trial day count is baked into `LicenseManager.state`; recompute right before the menu
-    // opens so the dropdown subtitle reflects the current clock instead of the launch-day value.
+    // Recompute trial days at opening because the date can change while the menu is closed.
     func menuWillOpen(_ menu: NSMenu) {
         LicenseManager.shared.refreshState()
         Menubar.refreshPermissionCallout()
     }
 }
 
-class PermissionCallout: StackView {
-    private var label: NSTextField!
-    private var button: NSButton!
+final class PermissionCallout: StackView {
+    private let label = NSTextField(wrappingLabelWithString: "")
+    private let button = NSButton()
 
     convenience init() {
-        let label = NSTextField(wrappingLabelWithString: "")
+        self.init([], .vertical, false, top: 8, right: 15, bottom: 10, left: 15)
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textColor = .white
         label.preferredMaxLayoutWidth = 250
         label.isSelectable = false
         label.addOrUpdateConstraint(label.widthAnchor, 250)
-        let button = NSButton()
         button.translatesAutoresizingMaskIntoConstraints = false
         button.attributedTitle = NSAttributedString(string: NSLocalizedString("Grant permission", comment: "Menubar callout button"), attributes: [NSAttributedString.Key.foregroundColor: NSColor.white])
-        self.init([label, button], .vertical, true, top: 8, right: 15, bottom: 10, left: 15)
-        self.label = label
-        self.button = button
+        addArrangedSubview(label)
+        addArrangedSubview(button)
+        fit()
         wantsLayer = true
-        layer!.backgroundColor = NSColor.purple.cgColor
+        layer?.backgroundColor = NSColor.purple.cgColor
     }
 
-    // NSControl target/action never fires inside an NSMenuItem custom view: the menu's modal
-    // tracking loop swallows the click before the button's own mouse-tracking can call sendAction.
-    // So we route the click through the container exactly like `UpgradeMenuItemView` — `hitTest`
-    // keeps the button visual-only, and `mouseUp` runs the action and dismisses the menu. (#5771)
+    // AppKit menu tracking swallows button actions in custom views. Route the mouse release through the container (#5771).
     override func hitTest(_ point: NSPoint) -> NSView? {
         super.hitTest(point) != nil ? self : nil
     }
@@ -440,31 +363,23 @@ class PermissionCallout: StackView {
         PermissionsWindow.grantScreenRecording()
     }
 
-    // Name only the feature(s) the user actually enabled, so we never promise back a feature they
-    // don't use. The wrapped label's height depends on the message, so re-fit after setting it.
-    func update(_ dependentFeatures: PermissionCalloutResolver.DependentFeatures) {
-        label.stringValue = PermissionCallout.message(dependentFeatures)
-        // The earlier fit() pinned our height with a required constraint sized for the previous
-        // (initially empty) message. While it stays active, fittingSize keeps reporting that stale
-        // height, so re-fitting can't grow to fit the new text and the last line clips. Drop the
-        // self-imposed size constraints first so fit() measures the real content. (#5771)
+    func update(_ dependentFeatures: PermissionCalloutResolver.Features) {
+        let message = Self.message(dependentFeatures)
+        guard label.stringValue != message else { return }
+        label.stringValue = message
+        // The last required height would otherwise constrain fittingSize and clip the final line (#5771).
         constraints.filter {
             ($0.firstAnchor == widthAnchor || $0.firstAnchor == heightAnchor) && $0.secondAnchor == nil
         }.forEach { $0.isActive = false }
         fit()
     }
 
-    // One reusable sentence template + a feature subject inserted at `%@`, so translators localize the
-    // shared sentence (and the spacing/punctuation between its two clauses) once and only the subject
-    // varies. The Thumbnails subject reuses the existing appearance-style string, already translated
-    // everywhere. `.none` is unreachable here — the callout is hidden when no feature needs it.
-    static func message(_ dependentFeatures: PermissionCalloutResolver.DependentFeatures) -> String {
+    static func message(_ dependentFeatures: PermissionCalloutResolver.Features) -> String {
         let subject: String
         switch dependentFeatures {
             case .thumbnails: subject = NSLocalizedString("Thumbnails", comment: "")
             case .previews: subject = NSLocalizedString("Window previews", comment: "Menubar callout subject: the preview-selected-window feature")
             case .both: subject = NSLocalizedString("Thumbnails and window previews", comment: "Menubar callout subject")
-            case .none: return ""
         }
         return String(format: NSLocalizedString("AltTab is running without Screen Recording permissions. %@ won’t show.", comment: "Menubar callout. %@ is one or more feature names, e.g. Thumbnails"), subject)
     }

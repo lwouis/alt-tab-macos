@@ -1,401 +1,243 @@
 import Cocoa
 import ShortcutRecorder
 
-/// A single recycled editor for the per-shortcut settings. Built once at ControlsTab init.
-///
-/// The user can configure N shortcuts (each its own modifier combo, filter rules, appearance
-/// overrides, ordering rules). One editor per shortcut would keep N × (~50 NSViews) resident, and
-/// every AppKit layout / key-state walk pays for all of them — especially on macOS Tahoe, where
-/// AppKit's per-control work routes through SwiftUI internals.
-///
-/// So this recycles, like `ExceptionEditorView` and the switcher's `TilesView.recycledViews`
-/// pool: one editor exists, `bind(toShortcut:)` re-aims each of its bound controls at a different
-/// preference key (and refreshes the displayed value). View identity and tree shape stay constant
-/// across shortcut switches.
+private protocol ShortcutPane {
+    var view: NSView { get }
+    func bind(to profile: SwitcherProfile)
+}
+
 final class ShortcutEditor {
-    let view: NSView
+    private enum Section: Int, CaseIterable {
+        case filtering, appearance, ordering
 
-    private let trigger: TriggerBinding
-    /// Panes are constructed lazily on first selection — only one is visible at a time, so
-    /// building the other two upfront is pure cost (~30 controls each in the cascade walk).
-    /// `bind(toShortcut:)` only re-binds panes that exist; the search index is populated with
-    /// every pane's static `searchableStrings` at `init` time so cross-pane search still works
-    /// before a pane is built.
-    private var filteringPane: FilteringPane?
-    private var appearancePane: AppearancePane?
-    private var orderingPane: OrderingPane?
-    private let tabControl: NSSegmentedControl
-    private let outerContainer: NSStackView
-    /// Flexible NSView pinned at the bottom of `outerContainer`. Absorbs the slack between the
-    /// natural content height and `contentMinHeight` so the gap stays at the bottom (invisible)
-    /// rather than between gravity areas (visible).
-    private var bottomSpacer: NSView!
-    private let editorWidth: CGFloat
-    private(set) var currentIndex: Int = 0
+        var title: String {
+            switch self {
+            case .filtering: NSLocalizedString("Filtering", comment: "")
+            case .appearance: NSLocalizedString("Appearance", comment: "")
+            case .ordering: NSLocalizedString("Ordering & Grouping", comment: "")
+            }
+        }
 
-    /// Currently selected tab segment (Filtering = 0, Appearance = 1, Ordering = 2). Shared
-    /// across editor instances and persisted on the type so that re-opening Settings keeps the
-    /// last-viewed segment.
-    static var selectedTabSegment: Int = 0
-    /// Minimum height for an editor's content block — anchored roughly to the Filtering pane
-    /// (the tallest of the three tabs) so switching to a short tab like Ordering doesn't make
-    /// the surrounding rounded section visibly snap up. The bottom just gets whitespace instead.
-    private static let contentMinHeight: CGFloat = 400
-    /// Fixed height for the Trigger row content (recorder + labels). Pinned rather than derived
-    /// from `mainRow.fittingSize.height`: `RecorderControl`'s intrinsic height isn't guaranteed to be
-    /// set when `TableGroupView.setMainRow` snapshots it, so deriving it makes the Trigger row a
-    /// different height per shortcut.
-    static let triggerRowContentHeight: CGFloat = 22
+        var keywords: [String] {
+            switch self {
+            case .filtering: FilterPane.keywords(for: .filtering)
+            case .appearance: AppearancePane.searchableStrings
+            case .ordering: FilterPane.keywords(for: .ordering)
+            }
+        }
 
-    /// Localized labels shared between the recycled shortcut editor and the fixed-bind gesture
-    /// editor in `ControlsTab.makeGestureEditor`. Both build the same Trigger row + tab control
-    /// shape, so exposing the strings here keeps a single source of truth for each one.
+        func makePane(width: CGFloat) -> any ShortcutPane {
+            switch self {
+            case .filtering: FilterPane(.filtering, width: width)
+            case .appearance: AppearancePane(width: width)
+            case .ordering: FilterPane(.ordering, width: width)
+            }
+        }
+    }
+
     static let triggerLabel = NSLocalizedString("Trigger", comment: "")
-    static let tabLabelFiltering = NSLocalizedString("Filtering", comment: "")
-    static let tabLabelAppearance = NSLocalizedString("Appearance", comment: "")
-    static let tabLabelOrdering = NSLocalizedString("Ordering & Grouping", comment: "")
+    // RecorderControl may have no intrinsic height when the table first measures its rows.
+    static let triggerRowContentHeight: CGFloat = 22
+    private static var selected = Section.filtering
 
-    init(width: CGFloat) {
-        editorWidth = width
-        trigger = TriggerBinding()
+    let view = NSStackView()
+    private let trigger = TriggerBinding()
+    private let keyboardTrigger: TableGroupView
+    private let gestureTrigger: NSView
+    private let tabs: NSSegmentedControl
+    private let spacer = NSView()
+    private let minimumHeight: NSLayoutConstraint
+    private let width: CGFloat
+    private var profile = SwitcherProfile.keyboard(.first)
+    private var panes = [Section: any ShortcutPane]()
 
-        // Populate the active SettingsSearchIndex with every pane's static strings — this is the
-        // section-level search registration that lets queries match content in panes that haven't
-        // been lazily built yet. The panes themselves register their highlight targets only once
-        // they're constructed (so live highlights inside a built pane work as usual).
-        SettingsSearchIndex.registerStrings(FilteringPane.searchableStrings)
-        SettingsSearchIndex.registerStrings(AppearancePane.searchableStrings)
-        SettingsSearchIndex.registerStrings(OrderingPane.searchableStrings)
-
-        let triggerTable = TableGroupView(width: width)
-        triggerTable.addRow(TableGroupView.Row(
-            leftTitle: ShortcutEditor.triggerLabel,
-            rightViews: [trigger.view]))
-
-        let labels = [
-            ShortcutEditor.tabLabelFiltering,
-            ShortcutEditor.tabLabelAppearance,
-            ShortcutEditor.tabLabelOrdering,
-        ]
-        tabControl = NSSegmentedControl(labels: labels, trackingMode: .selectOne, target: nil, action: nil)
-        tabControl.selectedSegment = ShortcutEditor.selectedTabSegment
-        tabControl.widthAnchor.constraint(equalToConstant: width).isActive = true
-        let segmentWidth = width / CGFloat(labels.count)
-        for i in 0..<labels.count { tabControl.setWidth(segmentWidth, forSegment: i) }
-
-        // The view tree is: triggerTable / tabControl / one of the three lazily-built panes.
-        // With `distribution = .gravityAreas` (NSStackView's default) plus the `contentMinHeight`
-        // constraint, NSStackView distributes the slack between gravity areas in ways that don't
-        // match the simple "pack at the top" mental model — leaving a gap between the trigger
-        // row and the tab control + visible pane. Switching to `.fill` distribution + a trailing
-        // flexible spacer puts the slack at the bottom, where it's invisible, regardless of how
-        // many panes have been built.
-        let bottomSpacer = NSView()
-        bottomSpacer.translatesAutoresizingMaskIntoConstraints = false
-        // The spacer must absorb slack ahead of any sibling. The triggerTable / tabControl /
-        // pane views default to `.defaultLow` (250) hugging on the vertical axis, so we pin the
-        // spacer well below that (1) — under `distribution = .fill`, NSStackView stretches the
-        // lowest-hugging view first, which is what we want.
-        bottomSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        bottomSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        self.bottomSpacer = bottomSpacer
-
-        outerContainer = NSStackView()
-        outerContainer.orientation = .vertical
-        outerContainer.alignment = .leading
-        outerContainer.spacing = TableGroupSetView.tableGroupSpacing
-        outerContainer.distribution = .fill
-        outerContainer.addArrangedSubview(triggerTable)
-        outerContainer.addArrangedSubview(tabControl)
-        outerContainer.addArrangedSubview(bottomSpacer)
-        // Extra breathing room below the Trigger row — it's the headline action of the editor
-        // and the tab control / content tables that follow are secondary configuration.
-        outerContainer.setCustomSpacing(10, after: triggerTable)
-        outerContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: ShortcutEditor.contentMinHeight).isActive = true
-        view = outerContainer
-
-        tabControl.onAction = { [weak self] control in
-            self?.applySelectedSegment((control as! NSSegmentedControl).selectedSegment)
+    init(width: CGFloat, gestureTrigger: NSView) {
+        self.width = width
+        self.gestureTrigger = gestureTrigger
+        keyboardTrigger = TableGroupView(width: width)
+        keyboardTrigger.addRow(TableGroupView.Row(leftTitle: Self.triggerLabel, rightViews: [trigger.view]))
+        let labels = Section.allCases.map(\.title)
+        let tabs = NSSegmentedControl(labels: labels, trackingMode: .selectOne, target: nil, action: nil)
+        self.tabs = tabs
+        tabs.selectedSegment = Self.selected.rawValue
+        tabs.widthAnchor.constraint(equalToConstant: width).isActive = true
+        for index in labels.indices { tabs.setWidth(width / CGFloat(labels.count), forSegment: index) }
+        let keywords = Section.allCases.map(\.keywords)
+        SettingsSearchIndex.registerTarget(for: tabs, SettingsWindow.highlightTarget(tabs, keywords: keywords))
+        SettingsSearchIndex.registerStrings(keywords.flatMap { $0 })
+        minimumHeight = view.heightAnchor.constraint(greaterThanOrEqualToConstant: 400)
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.setContentHuggingPriority(.init(1), for: .vertical)
+        spacer.setContentCompressionResistancePriority(.init(1), for: .vertical)
+        view.orientation = .vertical
+        view.alignment = .leading
+        view.spacing = TableGroupSetView.tableGroupSpacing
+        view.distribution = .fill
+        for item in [keyboardTrigger, gestureTrigger, tabs, spacer] { view.addArrangedSubview(item) }
+        view.setCustomSpacing(10, after: keyboardTrigger)
+        view.setCustomSpacing(10, after: gestureTrigger)
+        tabs.onAction = { [weak self] _ in
+            guard let self else { return }
+            self.applySelectedSegment(self.tabs.selectedSegment)
         }
-
-        // Build the initially-selected pane so the editor isn't empty on first open. The other
-        // two panes wait until the user clicks their tab segment.
-        ensurePaneBuilt(forSegment: ShortcutEditor.selectedTabSegment)
     }
 
-    /// Re-aim every owned binding at `index`'s preference keys, then refresh visible state. Only
-    /// already-constructed panes are rebound; unbuilt panes pick up the current index from
-    /// `ensurePaneBuilt` when they're eventually created.
-    func bind(toShortcut index: Int) {
-        currentIndex = index
-        trigger.bind(toShortcut: index)
-        filteringPane?.bind(toShortcut: index)
-        appearancePane?.bind(toShortcut: index)
-        orderingPane?.bind(toShortcut: index)
+    func bind(to profile: SwitcherProfile) {
+        self.profile = profile
+        keyboardTrigger.isHidden = profile == .gesture
+        gestureTrigger.isHidden = profile != .gesture
+        minimumHeight.isActive = profile != .gesture
+        spacer.isHidden = profile == .gesture
+        if case .keyboard(let slot) = profile { trigger.bind(to: slot) }
+        show(Self.selected)
     }
 
-    /// Re-display values without changing the bound index. Called when a global appearance pref
-    /// changes (non-overridden controls need to resnap to the new global) or after a pro-lock
-    /// transition (stored values may have been downgraded).
-    func refreshFromCurrentBind() {
-        bind(toShortcut: currentIndex)
+    func refreshAppearance() {
+        panes[.appearance]?.bind(to: profile)
     }
 
-    /// Programmatically switch to the Appearance segment. Used by AppearanceTab's "Overridden in
-    /// Shortcut: N" link to deep-link into the right tab.
     func showAppearanceSegment() {
-        applySelectedSegment(1)
+        show(.appearance)
     }
 
-    /// Externally-driven tab swap — used by ControlsTab to keep the gesture editor's tab in sync
-    /// with the shortcut editor when the user changes it on the other one.
     func applySelectedSegment(_ segment: Int) {
-        ShortcutEditor.selectedTabSegment = segment
-        tabControl.selectedSegment = segment
-        ensurePaneBuilt(forSegment: segment)
+        guard let section = Section(rawValue: segment) else { return }
+        show(section)
     }
 
-    private func ensurePaneBuilt(forSegment segment: Int) {
-        switch segment {
-        case 0:
-            if filteringPane == nil {
-                let pane = FilteringPane(width: editorWidth)
-                pane.bind(toShortcut: currentIndex)
-                insertPaneBeforeBottomSpacer(pane.view)
-                filteringPane = pane
-            }
-        case 1:
-            if appearancePane == nil {
-                let pane = AppearancePane(width: editorWidth)
-                pane.bind(toShortcut: currentIndex)
-                insertPaneBeforeBottomSpacer(pane.view)
-                appearancePane = pane
-            }
-        case 2:
-            if orderingPane == nil {
-                let pane = OrderingPane(width: editorWidth)
-                pane.bind(toShortcut: currentIndex)
-                insertPaneBeforeBottomSpacer(pane.view)
-                orderingPane = pane
-            }
-        default: break
+    private func show(_ section: Section) {
+        Self.selected = section
+        tabs.selectedSegment = section.rawValue
+        if panes[section] == nil {
+            let pane = section.makePane(width: width)
+            let spacerIndex = view.arrangedSubviews.firstIndex(of: spacer) ?? view.arrangedSubviews.count
+            view.insertArrangedSubview(pane.view, at: spacerIndex)
+            panes[section] = pane
         }
-        filteringPane?.view.isHidden = segment != 0
-        appearancePane?.view.isHidden = segment != 1
-        orderingPane?.view.isHidden = segment != 2
-    }
-
-    /// Insert a freshly-built pane just before the trailing `bottomSpacer`, so the spacer
-    /// remains at the bottom and continues to absorb the `contentMinHeight` slack.
-    private func insertPaneBeforeBottomSpacer(_ paneView: NSView) {
-        let spacerIndex = outerContainer.arrangedSubviews.firstIndex(of: bottomSpacer) ?? outerContainer.arrangedSubviews.count
-        outerContainer.insertArrangedSubview(paneView, at: spacerIndex)
-    }
-
-    /// Per-segment static searchable strings for the tab control. Consumed by
-    /// `SettingsWindow.highlightTarget(_ segmentedControl:)` so a query that matches content
-    /// inside a (possibly unbuilt) pane lights up the corresponding tab segment.
-    var tabSegmentSearchableStringsEntry: (key: ObjectIdentifier, perSegmentStrings: [[String]]) {
-        (ObjectIdentifier(tabControl), [
-            FilteringPane.searchableStrings,
-            AppearancePane.searchableStrings,
-            OrderingPane.searchableStrings,
-        ])
+        for (key, pane) in panes {
+            if key == section { pane.bind(to: profile) }
+            pane.view.isHidden = key != section
+        }
     }
 }
 
-// MARK: - Trigger row (hold + next-window recorders)
-
-/// The Trigger row owns two recorders (hold + next-window). They have a cross-reference: the
-/// next-window recorder is restricted to the modifiers of the hold key. On rebind we swap both
-/// recorders' identifiers, refresh both displayed values, and resync `shortcutControls` so other
-/// modules (CustomRecorderControl, the conflict detector) find the right control.
-final class TriggerBinding {
-    let view: NSView
-    private let holdRecorder: CustomRecorderControl
-    private let nextRecorder: CustomRecorderControl
-    private let andPressLabel: NSTextField
-    private static let holdLabelText = NSLocalizedString("Hold", comment: "")
-    private static let andPressText = NSLocalizedString("and press", comment: "")
-    // The next-window recorder's human-readable name, stored alongside it in `shortcutControls`.
-    private static let selectNextText = NSLocalizedString("Select next window", comment: "")
-    private var currentIndex: Int = -1
+private final class TriggerBinding {
+    let view: NSStackView
+    private let hold = CustomRecorderControl(nil, false, ShortcutSlot.first.key(.holdShortcut))
+    private let next = CustomRecorderControl(nil, true, ShortcutSlot.first.key(.nextWindowShortcut))
+    private static let holdLabel = NSLocalizedString("Hold", comment: "")
+    private static let nextLabel = NSLocalizedString("Select next window", comment: "")
+    private var current: ShortcutSlot?
 
     init() {
-        // Placeholder identifier — replaced in bind().
-        holdRecorder = CustomRecorderControl(nil, false, "holdShortcut0")
-        nextRecorder = CustomRecorderControl(nil, true, "nextWindowShortcut0")
-
-        let holdLabelField = LabelAndControl.makeLabel(TriggerBinding.holdLabelText)
-        andPressLabel = LabelAndControl.makeLabel(TriggerBinding.andPressText)
-
-        let stack = NSStackView(views: [holdLabelField, holdRecorder, andPressLabel, nextRecorder])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = TableGroupView.spacing
-        stack.heightAnchor.constraint(equalToConstant: ShortcutEditor.triggerRowContentHeight).isActive = true
-        view = stack
-
-        // Recorder edits need three things to happen in order:
-        // 1. Persist the new shortcut into `Preferences` (via `controlWasChanged`). Otherwise
-        //    the value lives only in `RecorderControl.objectValue` and rebinding to a different
-        //    shortcut later loses it — the sidebar row's summary and the recorder's displayed
-        //    value both come from `Preferences.shortcut`, so they'd show stale state.
-        // 2. Re-run `shortcutChangedCallback` so the global hotkey gets (re-)registered with
-        //    the new value and modifier restrictions cascade to the sibling recorder.
-        // 3. Refresh the sidebar row's summary so the user sees the new modifier + key combo
-        //    next to "Shortcut N" without needing to switch rows and come back.
-        holdRecorder.onAction = { [weak self] _ in
-            guard let self else { return }
-            LabelAndControl.controlWasChanged(self.holdRecorder, nil)
-            ControlsTab.shortcutChangedCallback(self.holdRecorder)
-            ControlsTab.refreshShortcutRowContent(forIndex: self.currentIndex)
-        }
-        nextRecorder.onAction = { [weak self] _ in
-            guard let self else { return }
-            LabelAndControl.controlWasChanged(self.nextRecorder, nil)
-            ControlsTab.shortcutChangedCallback(self.nextRecorder)
-            ControlsTab.refreshShortcutRowContent(forIndex: self.currentIndex)
+        let holdText = LabelAndControl.makeLabel(Self.holdLabel)
+        let pressText = LabelAndControl.makeLabel(NSLocalizedString("and press", comment: ""))
+        view = NSStackView(views: [holdText, hold, pressText, next])
+        view.orientation = .horizontal
+        view.alignment = .centerY
+        view.spacing = TableGroupView.spacing
+        view.heightAnchor.constraint(equalToConstant: ShortcutEditor.triggerRowContentHeight).isActive = true
+        for recorder in [hold, next] {
+            recorder.onAction = { LabelAndControl.controlWasChanged($0, nil) }
         }
     }
 
-    func bind(toShortcut index: Int) {
-        // Clear any previous mapping in `shortcutControls`.
-        if currentIndex >= 0 {
-            ControlsTab.shortcutControls.removeValue(forKey: Preferences.indexToName("holdShortcut", currentIndex))
-            ControlsTab.shortcutControls.removeValue(forKey: Preferences.indexToName("nextWindowShortcut", currentIndex))
+    func bind(to slot: ShortcutSlot) {
+        if let current, current != slot {
+            ControlsTab.shortcutControls[current.key(.holdShortcut)] = nil
+            ControlsTab.shortcutControls[current.key(.nextWindowShortcut)] = nil
         }
-        currentIndex = index
-        let holdKey = Preferences.indexToName("holdShortcut", index)
-        let nextKey = Preferences.indexToName("nextWindowShortcut", index)
-        holdRecorder.identifier = NSUserInterfaceItemIdentifier(holdKey)
-        nextRecorder.identifier = NSUserInterfaceItemIdentifier(nextKey)
-        holdRecorder.objectValue = Preferences.shortcut(holdKey)
-        nextRecorder.objectValue = Preferences.shortcut(nextKey)
-        ControlsTab.shortcutControls[holdKey] = (holdRecorder, TriggerBinding.holdLabelText)
-        ControlsTab.shortcutControls[nextKey] = (nextRecorder, TriggerBinding.selectNextText)
-        // Reapply modifier restriction on the next-window recorder based on the hold shortcut.
-        if let holdModifiers = Preferences.shortcut(holdKey)?.modifierFlags {
-            nextRecorder.restrictModifiers(holdModifiers)
-        } else {
-            nextRecorder.restrictModifiers([])
+        current = slot
+        func assign(_ recorder: CustomRecorderControl, _ binding: ShortcutSlot.Binding, _ name: String) {
+            let key = slot.key(binding)
+            recorder.identifier = NSUserInterfaceItemIdentifier(key)
+            recorder.objectValue = Preferences.shortcut(key)
+            ControlsTab.shortcutControls[key] = (recorder, name)
         }
+        assign(hold, .holdShortcut, Self.holdLabel)
+        assign(next, .nextWindowShortcut, Self.nextLabel)
+        next.restrictModifiers(hold.objectValue?.modifierFlags ?? [])
+        hold.restrictModifiers(next.objectValue?.modifierFlags ?? [])
     }
 }
 
-// MARK: - Filtering pane
+private final class FilterPane: ShortcutPane {
+    enum Group {
+        case filtering, ordering
 
-/// Filtering tab content: per-shortcut filtering dropdowns. All controls bound via
-/// ShortcutBoundDropdown; no override semantics here.
-final class FilteringPane {
-    // Single source of truth for the pane's labels — referenced by both `init` (when the pane is
-    // actually built) and `searchableStrings` (used by the parent ShortcutEditor at section-build
-    // time to populate the search index even before the pane has been built lazily).
-    private static let labelApps = NSLocalizedString("Show windows from applications", comment: "")
-    private static let labelSpaces = NSLocalizedString("Show windows from Spaces", comment: "")
-    private static let labelScreens = NSLocalizedString("Show windows from screens", comment: "")
-    private static let labelMinimized = NSLocalizedString("Show minimized windows", comment: "")
-    private static let labelHidden = NSLocalizedString("Show hidden windows", comment: "")
-    private static let labelFullscreen = NSLocalizedString("Show fullscreen windows", comment: "")
-    private static let labelWindowless = NSLocalizedString("Show apps with no open window", comment: "")
+        var fields: [ShortcutFilter] {
+            switch self {
+            case .filtering: [.appsToShow, .spacesToShow, .screensToShow, .showMinimizedWindows,
+                              .showHiddenWindows, .showFullscreenWindows, .showWindowlessApps]
+            case .ordering: [.showAppsOrWindows, .showTabsAsWindows, .windowOrder]
+            }
+        }
+    }
 
-    /// All text contributed to the search index by this pane. Includes row titles + the localized
-    /// strings of each dropdown's `MacroPreference` cases. `ShortcutEditor.init` registers this
-    /// list into the active `SettingsSearchIndex` so search matches inside the pane work even
-    /// before the pane is constructed (the user-facing button to switch to this tab still lights
-    /// up; clicking it triggers the lazy build, after which in-pane highlights work normally).
-    static let searchableStrings: [String] = [
-        labelApps, labelSpaces, labelScreens,
-        labelMinimized, labelHidden, labelFullscreen, labelWindowless,
-    ] + AppsToShowPreference.allCases.map { $0.localizedString }
-      + SpacesToShowPreference.allCases.map { $0.localizedString }
-      + ScreensToShowPreference.allCases.map { $0.localizedString }
-      + ShowHowPreference.allCases.map { $0.localizedString }
+    static func keywords(for group: Group) -> [String] {
+        group.fields.flatMap { [$0.title] + $0.options.map(\.localizedString) }
+    }
 
     let view: NSView
-    private let appsToShow: ShortcutBoundDropdown
-    private let spacesToShow: ShortcutBoundDropdown
-    private let screensToShow: ShortcutBoundDropdown
-    private let showMinimized: ShortcutBoundDropdown
-    private let showHidden: ShortcutBoundDropdown
-    private let showFullscreen: ShortcutBoundDropdown
-    private let showWindowless: ShortcutBoundDropdown
+    private let controls: [(ShortcutFilter, NSPopUpButton)]
 
-    init(width: CGFloat) {
-        appsToShow = ShortcutBoundDropdown(baseName: "appsToShow", cases: AppsToShowPreference.allCases)
-        spacesToShow = ShortcutBoundDropdown(baseName: "spacesToShow", cases: SpacesToShowPreference.allCases)
-        screensToShow = ShortcutBoundDropdown(baseName: "screensToShow", cases: ScreensToShowPreference.allCases)
-        showMinimized = ShortcutBoundDropdown(baseName: "showMinimizedWindows", cases: ShowHowPreference.allCases)
-        showHidden = ShortcutBoundDropdown(baseName: "showHiddenWindows", cases: ShowHowPreference.allCases)
-        showFullscreen = ShortcutBoundDropdown(baseName: "showFullscreenWindows", cases: ShowHowPreference.allCases.filter { $0 != .showAtTheEnd })
-        showWindowless = ShortcutBoundDropdown(baseName: "showWindowlessApps", cases: ShowHowPreference.allCases)
-
+    init(_ group: Group, width: CGFloat) {
         let table = TableGroupView(width: width)
-        table.addRow(leftViews: [TableGroupView.makeText(Self.labelApps)], rightViews: [appsToShow])
-        table.addRow(leftViews: [TableGroupView.makeText(Self.labelSpaces)], rightViews: [spacesToShow])
-        table.addRow(leftViews: [TableGroupView.makeText(Self.labelScreens)], rightViews: [screensToShow])
-        table.addRow(TableGroupView.Row(leftTitle: Self.labelMinimized, rightViews: [showMinimized]))
-        table.addRow(TableGroupView.Row(leftTitle: Self.labelHidden, rightViews: [showHidden]))
-        table.addRow(TableGroupView.Row(leftTitle: Self.labelFullscreen, rightViews: [showFullscreen]))
-        table.addRow(TableGroupView.Row(leftTitle: Self.labelWindowless, rightViews: [showWindowless]))
+        controls = group.fields.map { field in
+            let popup = PopupButtonLikeSystemSettings(frame: .zero, pullsDown: false)
+            popup.addItems(withTitles: field.options.map(\.localizedString))
+            popup.onAction = { LabelAndControl.controlWasChanged($0, nil) }
+            switch field {
+            case .appsToShow, .spacesToShow, .screensToShow:
+                table.addRow(leftViews: [TableGroupView.makeText(field.title)], rightViews: [popup])
+            default:
+                table.addRow(TableGroupView.Row(leftTitle: field.title, rightViews: [popup]))
+            }
+            return (field, popup)
+        }
         view = table
     }
 
-    func bind(toShortcut index: Int) {
-        appsToShow.bind(toShortcut: index)
-        spacesToShow.bind(toShortcut: index)
-        screensToShow.bind(toShortcut: index)
-        showMinimized.bind(toShortcut: index)
-        showHidden.bind(toShortcut: index)
-        showFullscreen.bind(toShortcut: index)
-        showWindowless.bind(toShortcut: index)
+    func bind(to profile: SwitcherProfile) {
+        for (field, popup) in controls {
+            let key = profile.key(field.rawValue)
+            popup.identifier = NSUserInterfaceItemIdentifier(key)
+            popup.selectItem(at: Preferences.store.choiceIndex(key, field.options))
+        }
     }
 }
 
-// MARK: - Ordering & Grouping pane
-
-final class OrderingPane {
-    private static let labelGroupApps = NSLocalizedString("Group apps", comment: "")
-    private static let labelGroupTabs = NSLocalizedString("Group tabs", comment: "")
-    private static let labelWindowOrder = NSLocalizedString("Order windows by", comment: "")
-
-    /// See `FilteringPane.searchableStrings`.
-    static let searchableStrings: [String] = [
-        labelGroupApps, labelGroupTabs, labelWindowOrder,
-    ] + GroupAppsPreference.allCases.map { $0.localizedString }
-      + GroupTabsPreference.allCases.map { $0.localizedString }
-      + WindowOrderPreference.allCases.map { $0.localizedString }
-
-    let view: NSView
-    private let showAppsOrWindows: ShortcutBoundDropdown
-    private let showTabsAsWindows: ShortcutBoundDropdown
-    private let windowOrder: ShortcutBoundDropdown
-
-    init(width: CGFloat) {
-        showAppsOrWindows = ShortcutBoundDropdown(baseName: "showAppsOrWindows", cases: GroupAppsPreference.allCases)
-        showTabsAsWindows = ShortcutBoundDropdown(baseName: "showTabsAsWindows", cases: GroupTabsPreference.allCases)
-        windowOrder = ShortcutBoundDropdown(baseName: "windowOrder", cases: WindowOrderPreference.allCases)
-
-        let table = TableGroupView(width: width)
-        table.addRow(TableGroupView.Row(leftTitle: Self.labelGroupApps, rightViews: [showAppsOrWindows]))
-        table.addRow(TableGroupView.Row(leftTitle: Self.labelGroupTabs, rightViews: [showTabsAsWindows]))
-        table.addRow(TableGroupView.Row(leftTitle: Self.labelWindowOrder, rightViews: [windowOrder]))
-        view = table
+private extension ShortcutFilter {
+    var title: String {
+        switch self {
+        case .appsToShow: NSLocalizedString("Show windows from applications", comment: "")
+        case .spacesToShow: NSLocalizedString("Show windows from Spaces", comment: "")
+        case .screensToShow: NSLocalizedString("Show windows from screens", comment: "")
+        case .showMinimizedWindows: NSLocalizedString("Show minimized windows", comment: "")
+        case .showHiddenWindows: NSLocalizedString("Show hidden windows", comment: "")
+        case .showFullscreenWindows: NSLocalizedString("Show fullscreen windows", comment: "")
+        case .showWindowlessApps: NSLocalizedString("Show apps with no open window", comment: "")
+        case .showAppsOrWindows: NSLocalizedString("Group apps", comment: "")
+        case .showTabsAsWindows: NSLocalizedString("Group tabs", comment: "")
+        case .windowOrder: NSLocalizedString("Order windows by", comment: "")
+        }
     }
 
-    func bind(toShortcut index: Int) {
-        showAppsOrWindows.bind(toShortcut: index)
-        showTabsAsWindows.bind(toShortcut: index)
-        windowOrder.bind(toShortcut: index)
+    var options: [MacroPreference] {
+        switch self {
+        case .appsToShow: AppsToShowPreference.allCases
+        case .spacesToShow: SpacesToShowPreference.allCases
+        case .screensToShow: ScreensToShowPreference.allCases
+        case .showMinimizedWindows, .showHiddenWindows, .showWindowlessApps: ShowHowPreference.allCases
+        case .showFullscreenWindows: [ShowHowPreference.show, ShowHowPreference.hide]
+        case .showAppsOrWindows: GroupAppsPreference.allCases
+        case .showTabsAsWindows: GroupTabsPreference.allCases
+        case .windowOrder: WindowOrderPreference.allCases
+        }
     }
 }
 
-// MARK: - Appearance pane (override controls)
-
-final class AppearancePane {
-    /// See `FilteringPane.searchableStrings`. The labels (Size / Theme / After keys released /
-    /// Preview selected window) are shared with the global appearance UI; reference the same
-    /// constants from `AppearanceTab` rather than re-declaring them.
+private final class AppearancePane: ShortcutPane {
     static let searchableStrings: [String] = [
         AppearanceTab.labelSize,
         AppearanceTab.labelTheme,
@@ -408,383 +250,141 @@ final class AppearancePane {
       + ShortcutStylePreference.allCases.map { $0.localizedString }
 
     let view: NSView
-    private let style: ShortcutOverrideRadios
-    private let size: ShortcutOverrideSegmented
-    private let theme: ShortcutOverrideSegmented
-    private let shortcutStyle: ShortcutOverrideSegmented
-    private let preview: ShortcutOverrideSwitch
+    private let controls = AppearanceOverride.allCases.map { OverrideControl($0) }
 
     init(width: CGFloat) {
-        let onChange: () -> Void = {
-            AppearanceTab.refreshAllOverrideInfoLabels()
-        }
-
-        style = ShortcutOverrideRadios(
-            baseName: "appearanceStyleOverride",
-            cases: AppearanceStylePreference.allCases,
-            globalIndex: { Preferences.appearanceStyle.index },
-            proGatedIndices: AppearanceTab.proGatedAppearanceStyleIndices(),
-            onChange: onChange)
-        AppearanceTab.addProBadgesToStyleButtons(style.stack)
-
-        size = ShortcutOverrideSegmented(
-            baseName: "appearanceSizeOverride",
-            cases: AppearanceSizePreference.allCases,
-            globalIndex: { Preferences.appearanceSize.index },
-            proGatedIndices: [AppearanceSizePreference.allCases.firstIndex(of: .auto)!],
-            segmentWidth: 100,
-            attachBadge: { c in AppearanceTab.addProBadgeToAutoSegment(c) },
-            refreshBadge: { c, overlay in
-                AppearanceTab.refreshTrailingSegmentBadge(c, proIndex: AppearanceSizePreference.allCases.firstIndex(of: .auto)!, overlay: overlay)
-            },
-            onChange: onChange)
-
-        theme = ShortcutOverrideSegmented(
-            baseName: "appearanceThemeOverride",
-            cases: AppearanceThemePreference.allCases,
-            globalIndex: { Preferences.appearanceTheme.index },
-            proGatedIndices: [],
-            segmentWidth: 100,
-            attachBadge: nil,
-            refreshBadge: nil,
-            onChange: onChange)
-
-        shortcutStyle = ShortcutOverrideSegmented(
-            baseName: "shortcutStyleOverride",
-            cases: ShortcutStylePreference.allCases,
-            globalIndex: { Preferences.shortcutStyle.index },
-            proGatedIndices: [ShortcutStylePreference.allCases.firstIndex(of: .searchOnRelease)!],
-            segmentWidth: 100,
-            attachBadge: { c in AppearanceTab.addProBadgeToShortcutStyleSegment(c, proIndex: ShortcutStylePreference.allCases.firstIndex(of: .searchOnRelease)!) },
-            refreshBadge: { c, overlay in
-                AppearanceTab.refreshTrailingSegmentBadge(c, proIndex: ShortcutStylePreference.allCases.firstIndex(of: .searchOnRelease)!, overlay: overlay)
-            },
-            onChange: onChange)
-
-        preview = ShortcutOverrideSwitch(
-            baseName: "previewFocusedWindowOverride",
-            globalValue: { Preferences.previewSelectedWindow },
-            onChange: onChange)
-
         let table = TableGroupView(width: width)
-        let styleRow = NSStackView(views: [style.stack, style.unlink])
-        styleRow.orientation = .horizontal
-        styleRow.alignment = .centerY
-        styleRow.spacing = TableGroupView.padding
-        table.addRow(secondaryViews: [styleRow], secondaryViewsAlignment: .centerX)
-        table.addRow(leftText: AppearanceTab.labelSize, rightViews: [size.segmented, size.unlink])
-        table.addRow(leftText: AppearanceTab.labelTheme, rightViews: [theme.segmented, theme.unlink])
-        table.addRow(leftText: AppearanceTab.labelShortcutStyle, rightViews: [shortcutStyle.segmented, shortcutStyle.unlink])
-        table.addRow(leftText: AppearanceTab.labelPreviewSelectedWindow, rightViews: [preview.toggle, preview.unlink])
+        for control in controls {
+            let views = [control.view, control.unlink]
+            switch control.field {
+            case .appearanceStyle:
+                let row = NSStackView(views: views)
+                row.orientation = .horizontal
+                row.alignment = .centerY
+                row.spacing = TableGroupView.padding
+                table.addRow(secondaryViews: [row], secondaryViewsAlignment: .centerX)
+            case .appearanceSize: table.addRow(leftText: AppearanceTab.labelSize, rightViews: views)
+            case .appearanceTheme: table.addRow(leftText: AppearanceTab.labelTheme, rightViews: views)
+            case .shortcutStyle: table.addRow(leftText: AppearanceTab.labelShortcutStyle, rightViews: views)
+            case .previewFocusedWindow: table.addRow(leftText: AppearanceTab.labelPreviewSelectedWindow, rightViews: views)
+            }
+        }
         view = table
     }
 
-    func bind(toShortcut index: Int) {
-        style.bind(toShortcut: index)
-        size.bind(toShortcut: index)
-        theme.bind(toShortcut: index)
-        shortcutStyle.bind(toShortcut: index)
-        preview.bind(toShortcut: index)
+    func bind(to profile: SwitcherProfile) {
+        for control in controls { control.bind(to: profile) }
     }
 }
 
-// MARK: - Bindings: simple per-shortcut
+private final class OverrideControl {
+    private enum Input {
+        case radios(NSStackView, [ImageTextButtonView])
+        case segments(NSSegmentedControl, ProBadgeView.SegmentOverlay?)
+        case toggle(Switch)
+    }
 
-/// A dropdown bound to a per-shortcut preference key (e.g. `appsToShow2`). On `bind`, swaps the
-/// identifier and refreshes the selected item from UserDefaults. Writes go through the inherited
-/// `onAction` → `LabelAndControl.controlWasChanged`, which reads the current identifier — so
-/// `bind` is the only place we need to keep the binding consistent.
-final class ShortcutBoundDropdown: PopupButtonLikeSystemSettings {
-    private let baseName: String
-    private let cases: [MacroPreference]
+    private static let syncImage = NSImage.fromSymbol(.link, pointSize: 14)
+    let field: AppearanceOverride
+    let unlink = LabelAndControl.makeOverrideSymbolButton()
+    private let input: Input
+    private var profile = SwitcherProfile.keyboard(.first)
+    private var key: String { field.key(profile.index) }
+    private var stored: Lookup<Int> { Preferences.store.overrideIndex(field, profile.index) }
 
-    init(baseName: String, cases: [MacroPreference]) {
-        self.baseName = baseName
-        self.cases = cases
-        super.init(frame: .zero, pullsDown: false)
-        addItems(withTitles: cases.map { $0.localizedString })
-        // Identifier set in bind(); placeholder until then.
-        identifier = NSUserInterfaceItemIdentifier(Preferences.indexToName(baseName, 0))
-        onAction = { control in
-            LabelAndControl.controlWasChanged(control, nil)
+    var view: NSView {
+        switch input {
+        case .radios(let stack, _): stack
+        case .segments(let segments, _): segments
+        case .toggle(let button): button
         }
     }
 
-    required init?(coder: NSCoder) { fatalError("Class only supports programmatic initialization") }
-
-    func bind(toShortcut index: Int) {
-        let key = Preferences.indexToName(baseName, index)
-        identifier = NSUserInterfaceItemIdentifier(key)
-        let selectedIndex = CachedUserDefaults.intFromMacroPref(key, cases)
-        let clamped = max(0, min(selectedIndex, numberOfItems - 1))
-        selectItem(at: clamped)
-    }
-}
-
-// MARK: - Bindings: override controls
-
-/// What a control bound to a per-shortcut "override" preference (e.g. `appearanceSizeOverride2`) has
-/// in common, whatever the control: which shortcut it currently shows, that shortcut's key, whether
-/// an override is set for it, and the unlink button that drops the override. Subclasses own the
-/// control and how a value is rendered into it.
-class ShortcutOverrideBinding {
-    let unlink: NSButton
-    let baseName: String
-    private(set) var currentShortcutIndex = 0
-    private let onChange: (() -> Void)?
-
-    init(baseName: String, onChange: (() -> Void)?) {
-        self.baseName = baseName
-        self.onChange = onChange
-        unlink = ShortcutEditor.makeUnlinkButton()
-        let weakSelf = WeakRef(self)
-        unlink.onAction = { _ in weakSelf.value?.unlinkOverride() }
+    private var globalIndex: Int {
+        switch field {
+        case .appearanceStyle: Preferences.appearanceStyle.index
+        case .appearanceTheme: Preferences.appearanceTheme.index
+        case .appearanceSize: Preferences.appearanceSize.index
+        case .shortcutStyle: Preferences.shortcutStyle.index
+        case .previewFocusedWindow: Preferences.previewSelectedWindow ? 1 : 0
+        }
     }
 
-    var key: String { Preferences.indexToName(baseName, currentShortcutIndex) }
-    var hasOverride: Bool { Preferences.hasOverride(baseName, currentShortcutIndex) }
-    var storedValue: String? { UserDefaults.standard.string(forKey: key) }
+    init(_ field: AppearanceOverride) {
+        self.field = field
+        let key = field.key(0)
+        unlink.toolTip = NSLocalizedString("Sync with global value", comment: "")
+        switch field {
+        case .appearanceStyle:
+            let stack = LabelAndControl.makeImageRadioButtons(key, AppearanceStylePreference.allCases, buttonSpacing: 10)
+            AppearanceTab.addProBadgesToStyleButtons(stack)
+            input = .radios(stack, stack.arrangedSubviews.compactMap { $0 as? ImageTextButtonView })
+        case .appearanceSize:
+            let control = LabelAndControl.makeSegmentedControl(key, AppearanceSizePreference.allCases, segmentWidth: 100)
+            input = .segments(control, AppearanceTab.addProBadgeToAutoSegment(control))
+        case .appearanceTheme:
+            input = .segments(LabelAndControl.makeSegmentedControl(key, AppearanceThemePreference.allCases, segmentWidth: 100), nil)
+        case .shortcutStyle:
+            let control = LabelAndControl.makeSegmentedControl(key, ShortcutStylePreference.allCases, segmentWidth: 100)
+            input = .segments(control, AppearanceTab.addProBadgeToShortcutStyleSegment(control))
+        case .previewFocusedWindow:
+            input = .toggle(LabelAndControl.makeSwitch(key))
+        }
+        unlink.onAction = { [weak self] _ in
+            guard let self else { return }
+            Preferences.removeOverride(field, self.profile.index)
+            self.render()
+        }
+        switch input {
+        case .radios(_, let buttons):
+            for (index, button) in buttons.enumerated() {
+                button.onClick = { [weak self] _ in self?.choose(index) }
+            }
+        case .segments(let control, _):
+            control.onAction = { [weak self, weak control] _ in
+                guard let control else { return }
+                self?.choose(control.selectedSegment)
+            }
+        case .toggle(let button):
+            button.onAction = { [weak self, weak button] _ in
+                guard let button else { return }
+                self?.choose(button.state == .on ? 1 : 0)
+            }
+        }
+    }
 
-    /// Point the control at `index`'s preference and show the override if there is one, the global
-    /// otherwise. The unlink button is visible exactly when an override is set.
-    final func bind(toShortcut index: Int) {
-        currentShortcutIndex = index
+    func bind(to profile: SwitcherProfile) {
+        self.profile = profile
+        view.identifier = NSUserInterfaceItemIdentifier(key)
         render()
-        unlink.isHidden = !hasOverride
-        didRender()
     }
 
-    final func unlinkOverride() {
-        Preferences.removeOverride(baseName, currentShortcutIndex)
-        renderGlobal()
-        unlink.isHidden = true
-        didRender()
-        notifyChanged()
-    }
-
-    func notifyChanged() {
-        onChange?()
-    }
-
-    /// Show the override value if one is set, the global otherwise.
-    func render() {}
-    /// Show the global value, whatever is stored.
-    func renderGlobal() {}
-    /// Anything the control needs after its value changed (the segmented control's Pro badge).
-    func didRender() {}
-}
-
-/// A segmented control wired to a per-shortcut "override" preference (e.g. `appearanceSizeOverride2`).
-/// Displays the override value when one is set, otherwise the global. Owns its own unlink button
-/// and an optional pro-badge overlay on a Pro-gated segment.
-final class ShortcutOverrideSegmented: ShortcutOverrideBinding {
-    let segmented: NSSegmentedControl
-    private let badgeOverlay: ProBadgeView.SegmentOverlay?
-
-    private let cases: [MacroPreference]
-    private let globalIndex: () -> Int
-    private let proGatedIndices: Set<Int>
-    private let refreshBadge: ((NSSegmentedControl, ProBadgeView.SegmentOverlay) -> Void)?
-
-    init(baseName: String,
-         cases: [MacroPreference],
-         globalIndex: @escaping () -> Int,
-         proGatedIndices: Set<Int>,
-         segmentWidth: CGFloat,
-         attachBadge: ((NSSegmentedControl) -> ProBadgeView.SegmentOverlay)?,
-         refreshBadge: ((NSSegmentedControl, ProBadgeView.SegmentOverlay) -> Void)?,
-         onChange: (() -> Void)?) {
-        self.cases = cases
-        self.globalIndex = globalIndex
-        self.proGatedIndices = proGatedIndices
-        self.refreshBadge = refreshBadge
-        segmented = LabelAndControl.makeSegmentedControl(
-            Preferences.indexToName(baseName, 0), cases, segmentWidth: segmentWidth, extraAction: nil)
-        badgeOverlay = attachBadge?(segmented)
-        if let overlay = badgeOverlay {
-            overlay.badge.onWindowKeyChanged = { [weak segmented] in
-                guard let segmented, let refreshBadge else { return }
-                refreshBadge(segmented, overlay)
-            }
-        }
-        super.init(baseName: baseName, onChange: onChange)
-        let weakSelf = WeakRef(self)
-        segmented.onAction = { control in
-            weakSelf.value?.handleClick(control as! NSSegmentedControl)
+    private func render() {
+        let selection = stored
+        let index = selection.value ?? globalIndex
+        if selection != .absent, unlink.image == nil { unlink.image = Self.syncImage }
+        unlink.isHidden = selection == .absent
+        switch input {
+        case .radios(_, let buttons):
+            for (offset, button) in buttons.enumerated() { button.state = offset == index ? .on : .off }
+        case .segments(let control, let overlay):
+            control.selectedSegment = index
+            overlay?.refresh()
+        case .toggle(let button):
+            button.setSilently(index == 1 ? .on : .off)
         }
     }
 
-    override func render() {
-        segmented.identifier = NSUserInterfaceItemIdentifier(key)
-        select(hasOverride ? CachedUserDefaults.intFromMacroPref(key, cases) : globalIndex())
-    }
-
-    override func renderGlobal() {
-        select(globalIndex())
-    }
-
-    override func didRender() {
-        if let overlay = badgeOverlay, let refreshBadge {
-            refreshBadge(segmented, overlay)
-        }
-    }
-
-    private func select(_ index: Int) {
-        segmented.selectedSegment = max(0, min(index, cases.count - 1))
-    }
-
-    private func handleClick(_ control: NSSegmentedControl) {
-        let newIndex = control.selectedSegment
-        // Pro-lock intercept: clicking a Pro-gated segment while locked redirects to Upgrade.
-        if proGatedIndices.contains(newIndex) && LicenseManager.shared.isProLocked {
-            let stored = CachedUserDefaults.intFromMacroPref(key, cases)
-            select(hasOverride ? stored : globalIndex())
-            didRender()
-            UpgradeTab.navigateToUpgradeTab(for: key.hasPrefix("appearanceSize") ? .autoSize : .search)
+    private func choose(_ index: Int) {
+        guard field.indices.contains(index) else { return render() }
+        if LicenseManager.shared.isProLocked, let gate = ProGatedPreferences.forPreferenceKey(field.rawValue),
+           gate.proIndices.contains(index) {
+            render()
+            UpgradeTab.navigateToUpgradeTab(for: gate.feature)
             return
         }
-        let decision = OverrideClickResolver.decide(
-            newIndex: newIndex,
-            hasOverride: hasOverride,
-            storedOverrideValue: storedValue,
-            globalIndex: globalIndex(),
-            valueAtIndex: { String($0) })
-        if case .write(let value) = decision {
-            Preferences.set(key, value)
-            unlink.isHidden = false
-            notifyChanged()
-        }
-        didRender()
+        let decision = OverrideClickResolver.decide(newIndex: index, stored: stored, globalIndex: globalIndex, valueAtIndex: field.encode)
+        if case .write(let value) = decision { Preferences.set(key, value) }
+        render()
     }
-}
-
-/// Radio-button equivalent (an NSStackView of `ImageTextButtonView`s) bound to a per-shortcut
-/// override preference. Used for the Appearance Style picker.
-final class ShortcutOverrideRadios: ShortcutOverrideBinding {
-    let stack: NSStackView
-
-    private let cases: [MacroPreference]
-    private let globalIndex: () -> Int
-    private let proGatedIndices: Set<Int>
-
-    init(baseName: String,
-         cases: [MacroPreference],
-         globalIndex: @escaping () -> Int,
-         proGatedIndices: Set<Int>,
-         onChange: (() -> Void)?) {
-        self.cases = cases
-        self.globalIndex = globalIndex
-        self.proGatedIndices = proGatedIndices
-        stack = LabelAndControl.makeImageRadioButtons(
-            Preferences.indexToName(baseName, 0),
-            cases as! [ImageMacroPreference],
-            extraAction: nil,
-            buttonSpacing: 10,
-            proGatedIndices: proGatedIndices)
-        super.init(baseName: baseName, onChange: onChange)
-        let weakSelf = WeakRef(self)
-        for (i, buttonView) in buttonViews.enumerated() {
-            buttonView.onClick = { [weak stack] _ in
-                guard let _ = stack else { return }
-                weakSelf.value?.handleClick(buttonIndex: i)
-            }
-        }
-    }
-
-    private var buttonViews: [ImageTextButtonView] {
-        stack.arrangedSubviews.compactMap { $0 as? ImageTextButtonView }
-    }
-
-    // Radios don't use NSControl.identifier for their writes — they call controlWasChanged with a
-    // manually computed value. So no identifier-swap here, unlike the segmented and switch bindings.
-    override func render() {
-        select(hasOverride ? CachedUserDefaults.intFromMacroPref(key, cases) : globalIndex())
-    }
-
-    override func renderGlobal() {
-        select(globalIndex())
-    }
-
-    private func select(_ index: Int) {
-        buttonViews.enumerated().forEach { $1.state = $0 == index ? .on : .off }
-    }
-
-    private func storedIndex() -> Int {
-        Int(storedValue ?? "") ?? -1
-    }
-
-    private func handleClick(buttonIndex i: Int) {
-        if proGatedIndices.contains(i) && LicenseManager.shared.isProLocked {
-            // Snap back to the stored value.
-            select(storedIndex())
-            UpgradeTab.navigateToUpgradeTab(for: .styles)
-            return
-        }
-        let decision = OverrideClickResolver.decide(
-            newIndex: i,
-            hasOverride: hasOverride,
-            storedOverrideValue: storedValue,
-            globalIndex: globalIndex(),
-            valueAtIndex: { String($0) })
-        switch decision {
-        case .skip:
-            select(hasOverride ? storedIndex() : globalIndex())
-        case .write(let value):
-            Preferences.set(key, value)
-            select(i)
-            unlink.isHidden = false
-            notifyChanged()
-        }
-    }
-}
-
-/// Switch bound to a per-shortcut override preference. Used for "Preview selected window".
-final class ShortcutOverrideSwitch: ShortcutOverrideBinding {
-    let toggle: Switch
-
-    private let globalValue: () -> Bool
-
-    init(baseName: String, globalValue: @escaping () -> Bool, onChange: (() -> Void)?) {
-        self.globalValue = globalValue
-        toggle = LabelAndControl.makeSwitch(Preferences.indexToName(baseName, 0), extraAction: nil)
-        super.init(baseName: baseName, onChange: onChange)
-        let weakSelf = WeakRef(self)
-        toggle.onAction = { c in
-            weakSelf.value?.handleToggle(c as! Switch)
-        }
-    }
-
-    override func render() {
-        toggle.identifier = NSUserInterfaceItemIdentifier(key)
-        toggle.setSilently((hasOverride ? CachedUserDefaults.bool(key) : globalValue()) ? .on : .off)
-    }
-
-    override func renderGlobal() {
-        toggle.setSilently(globalValue() ? .on : .off)
-    }
-
-    private func handleToggle(_ control: Switch) {
-        // Toggling always changes state — always write the override.
-        Preferences.set(key, control.state == .on ? "true" : "false")
-        unlink.isHidden = false
-        notifyChanged()
-    }
-}
-
-// MARK: - Shared helpers
-
-extension ShortcutEditor {
-    /// Builds an unlink button used by all override bindings. Visibility is managed by each
-    /// binding's `bind()` based on `Preferences.hasOverride`.
-    static func makeUnlinkButton() -> NSButton {
-        let button = LabelAndControl.makeOverrideSymbolButton(NSImage.fromSymbol(.link, pointSize: 14))
-        button.toolTip = NSLocalizedString("Sync with global value", comment: "")
-        return button
-    }
-}
-
-/// Tiny weak-reference helper so closures can capture `self` without holding a strong cycle.
-private final class WeakRef<T: AnyObject> {
-    weak var value: T?
-    init(_ value: T) { self.value = value }
 }

@@ -1,43 +1,34 @@
 import Cocoa
 
-class UpgradeTab {
-    private static var introduction: MascotMessageView!
-    private static var journey: ProJourneyView!
-    private static var footer: NSView!
-    private static var proManageTable: TableGroupView!
-    private static var isActivating = false
-    private static var isInitialized = false
+enum UpgradeTab {
+    private struct Content {
+        let introduction: MascotMessageView
+        let journey: ProJourneyView
+        let footer: NSView
+        let management: TableGroupView
+    }
+
+    private static var content: Content?
+
+    static func cleanup() { content = nil }
 
     static func initTab() -> NSView {
-        let view = makeView()
-        isInitialized = true
-        refreshStatus()
-        return view
-    }
-
-    static func cleanup() {
-        isInitialized = false
-        isActivating = false
-        introduction = nil
-        journey = nil
-        footer = nil
-        proManageTable = nil
-    }
-
-    private static func makeView() -> NSView {
-        let header = makeHeaderStrip()
-        journey = ProJourneyView(width: SettingsWindow.contentWidth - 2 * TableGroupView.padding)
+        let width = SettingsWindow.contentWidth - 2 * TableGroupView.padding
+        let header = ProJourneyView.makeIntroduction(width: width)
+        let journey = ProJourneyView(width: width)
         journey.spacing = 8
         let purchase = ProPromptButtons.makeGetPro {
             ProTransitionManager.openCheckout(from: .settingsUpgradeTab)
         }
-        footer = journey.makeFooter(actions: purchase, leading: makeActivateLinkRow())
-        proManageTable = makeProManageTable()
+        let footer = journey.makeFooter(actions: purchase, leading: makeActivateLinkRow())
+        let proManageTable = makeProManageTable()
         let stack = NSStackView(views: [header, journey, footer, proManageTable])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 8
         stack.setCustomSpacing(20, after: journey)
+        content = Content(introduction: header, journey: journey, footer: footer, management: proManageTable)
+        refreshStatus()
         return stack
     }
 
@@ -70,11 +61,6 @@ class UpgradeTab {
         return button
     }
 
-    private static func makeHeaderStrip() -> MascotMessageView {
-        introduction = ProJourneyView.makeIntroduction(width: SettingsWindow.contentWidth - 2 * TableGroupView.padding)
-        return introduction
-    }
-
     private static func makeProManageTable() -> TableGroupView {
         let table = TableGroupView(width: SettingsWindow.contentWidth)
         let manageButton = NSButton(title: NSLocalizedString("My Account", comment: ""), target: nil, action: nil)
@@ -90,29 +76,18 @@ class UpgradeTab {
 
     static func refreshStatus() {
         SettingsWindow.shared?.refreshUpgradeButton()
-        guard isInitialized else { return }
-        journey.refresh()
-        ProJourneyView.refreshIntroduction(introduction)
-        switch LicenseManager.shared.state {
-        case .pro:
-            showSections(journey: false, licenseLinks: false)
-        case .trialNotStarted:
-            showSections(journey: false, licenseLinks: true)
-        case .trial, .proExpired, .trialExpired:
-            showSections(journey: true, licenseLinks: true)
-        }
-    }
-
-    /// Before the trial, the footer keeps only its license links.
-    private static func showSections(journey showsJourney: Bool, licenseLinks: Bool) {
-        journey.isHidden = !showsJourney
-        journey.setPurchaseHidden(!showsJourney)
-        footer.isHidden = !showsJourney && !licenseLinks
-        proManageTable.isHidden = licenseLinks
+        guard let content else { return }
+        content.journey.refresh()
+        ProJourneyView.refreshIntroduction(content.introduction)
+        let page = LicenseManager.shared.state.upgradePage
+        content.journey.isHidden = page != .discover
+        content.journey.setPurchaseHidden(page != .discover)
+        content.footer.isHidden = page == .manage
+        content.management.isHidden = page != .manage
     }
 
     static func openAccountPage() {
-        NSWorkspace.shared.open(URL(string: Endpoints.accountUrl)!)
+        if let url = URL(string: Endpoints.accountUrl) { NSWorkspace.shared.open(url) }
     }
 
     static func presentActivationSheet(prefilledKey: String = "", autoFailedHint: Bool = false) {
@@ -159,10 +134,8 @@ class UpgradeTab {
     }
 
     private static func activateLicense(_ key: String) {
-        guard !key.isEmpty, !isActivating else { return }
-        isActivating = true
+        guard !key.isEmpty, !LicenseManager.shared.isChangingLicense else { return }
         LicenseManager.shared.activate(key) { result in
-            isActivating = false
             switch result {
             case .success:
                 refreshStatus()
@@ -212,7 +185,7 @@ class UpgradeTab {
         alert.present(attachedTo: SettingsWindow.shared) { response in
             guard response == .alertFirstButtonReturn,
                   let selected = buttons.first(where: { $0.state == .on }),
-                  selected.tag < instances.count else { return }
+                  instances.indices.contains(selected.tag) else { return }
             deactivate(instances[selected.tag], thenActivate: licenseKey)
         }
     }
@@ -302,18 +275,17 @@ class UpgradeTab {
         App.showSettingsWindow()
         SettingsWindow.shared?.showUpgradeView()
         if let feature {
-            journey?.select(feature)
+            content?.journey.select(feature)
         }
     }
 
     #if DEBUG
-    /// Rebuilt, so the tab follows the history again instead of an earlier explicit selection.
     static func showForQa(_ feature: ProJourneyFeature?) {
         SettingsWindow.qaDiscard()
         App.showSettingsWindow()
         SettingsWindow.shared?.showUpgradeView()
         refreshStatus()
-        if let feature { journey?.select(feature) }
+        if let feature { content?.journey.select(feature) }
     }
     #endif
 

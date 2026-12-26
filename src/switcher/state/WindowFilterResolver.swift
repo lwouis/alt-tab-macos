@@ -1,8 +1,43 @@
 import Foundation
 
-/// One snapshot per refresh. Geometry stays lazy so rejected windows need no screen or cursor lookup.
 struct WindowFilterResolver {
-    var appsToShow = AppsToShowPreference.all
+    enum Scope {
+        case all, unavailable
+        case active(pid_t?)
+        case appUnderCursor(Lookup<pid_t>)
+        case excluding(pid_t)
+        case underCursor(CGPoint)
+
+        static func resolve(_ selection: AppsToShowPreference, frontmost: @autoclosure () -> pid_t?,
+                            cursor: @autoclosure () -> CGPoint?, owner: (CGPoint) -> Lookup<pid_t>) -> Self {
+            switch selection {
+            case .all: .all
+            case .active: .active(frontmost())
+            case .nonActive: frontmost().map(Self.excluding) ?? .all
+            case .underCursor: cursor().map(Self.underCursor) ?? .unavailable
+            case .appUnderCursor: .appUnderCursor(cursor().map(owner) ?? .unknown)
+            }
+        }
+
+        func includes(_ pid: pid_t) -> Bool {
+            switch self {
+            case .all, .underCursor: true
+            case .unavailable: false
+            case .active(let frontmost): frontmost == pid
+            case .appUnderCursor(let owner): owner.value == pid
+            case .excluding(let excluded): pid != excluded
+            }
+        }
+
+        var explicitApp: Bool {
+            switch self {
+            case .active, .appUnderCursor: true
+            case .all, .unavailable, .excluding, .underCursor: false
+            }
+        }
+    }
+
+    var scope = Scope.all
     var showHiddenWindows = ShowHowPreference.show
     var showWindowlessApps = ShowHowPreference.show
     var showFullscreenWindows = ShowHowPreference.show
@@ -10,21 +45,18 @@ struct WindowFilterResolver {
     var spacesToShow = SpacesToShowPreference.all
     var screensToShow = ScreensToShowPreference.all
     var groupTabs = GroupTabsPreference.singleWindow
-    var frontmostPid: pid_t?
-    var cursor: CGPoint?
-    var pidUnderCursor: pid_t?
     var visibleSpaceIds = [UInt64]()
-    var exceptions = [ExceptionEntry]()
+    var exceptions = ExceptionMatcher(.init([]))
 
     func shouldShow(_ s: WindowState, _ app: ApplicationState,
                     isOnPreferredScreen: @autoclosure () -> Bool,
-                    isUnderCursor: @autoclosure () -> Bool = false) -> Bool {
-        guard !s.isPhantom, includesApp(app.pid) else { return false }
-        // Explicitly targeting an app overrides blanket exceptions, but not title rules (#5810).
-        let explicitApp = appsToShow == .active || appsToShow == .appUnderCursor
-        guard !ExceptionMatcher.hidesWindow(s, app, exceptions: exceptions, activeAppOverride: explicitApp),
-              showHiddenWindows != .hide || !app.isHidden else { return false }
-        if s.isWindowlessApp { return showWindowlessApps != .hide && appsToShow != .underCursor }
+                    contains: (CGPoint) -> Bool = { _ in false }) -> Bool {
+        guard !s.isPhantom, scope.includes(app.pid), showHiddenWindows != .hide || !app.isHidden,
+              !exceptions.hidesWindow(s, app, activeAppOverride: scope.explicitApp) else { return false }
+        if s.isWindowlessApp {
+            if case .underCursor = scope { return false }
+            return showWindowlessApps != .hide
+        }
         guard showFullscreenWindows != .hide || !s.isFullscreen,
               showMinimizedWindows != .hide || !s.isMinimized else { return false }
         // During a tab swap the old tab can briefly lack a Space. A fullscreen transition can also
@@ -35,29 +67,15 @@ struct WindowFilterResolver {
               spacesToShow != .nonVisible || !visible,
               screensToShow != .showingAltTab || held || isOnPreferredScreen(),
               groupTabs == .separateWindows || !s.isTabbed else { return false }
-        guard appsToShow == .underCursor else { return true }
-        return !s.isMinimized && !app.isHidden && visible && isUnderCursor()
+        guard case .underCursor(let point) = scope else { return true }
+        return !s.isMinimized && !app.isHidden && visible && contains(point)
     }
 
-    private func includesApp(_ pid: pid_t) -> Bool {
-        switch appsToShow {
-        case .active: return frontmostPid == pid
-        case .nonActive: return frontmostPid != pid
-        case .appUnderCursor: return pidUnderCursor == pid
-        case .all, .underCursor: return true
-        }
-    }
-
-    /// The app owning the frontmost window drawn at `point`, given the WindowServer's on-screen windows front
-    /// to back. Only the normal window layer counts: the menu bar, the Dock, AltTab's own panels and screen
-    /// overlays all sit above it, and a fully transparent window draws nothing the user could point at.
-    static func pidUnderCursor(_ point: CGPoint, _ frontToBack: [OnScreenWindow]) -> pid_t? {
+    static func pidUnderCursor(_ point: CGPoint, _ frontToBack: some Sequence<OnScreenWindow>) -> pid_t? {
         frontToBack.first { $0.layer == 0 && $0.alpha > 0 && $0.bounds.contains(point) }?.pid
     }
 }
 
-/// One entry of `CGWindowListCopyWindowInfo`, reduced to what `WindowFilterResolver.pidUnderCursor` reads.
-/// `bounds` is in Quartz coordinates, like the cursor it is tested against.
 struct OnScreenWindow {
     let pid: pid_t
     let layer: Int

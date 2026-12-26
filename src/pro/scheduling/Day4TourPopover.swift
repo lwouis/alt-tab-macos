@@ -11,13 +11,13 @@ class Day4TourPopover {
             popover?.acknowledgePresentation()
             if style != .thumbnails, LicenseManager.shared.isProAvailable {
                 Preferences.set("appearanceStyle", style.indexAsString)
-                if Preferences.hasOverride("appearanceStyleOverride", 0) {
+                if Preferences.hasOverride(.appearanceStyle, 0) {
                     Preferences.set("appearanceStyleOverride", style.indexAsString)
                 }
             }
             popover?.close()
         }, onShown: {
-            ProTransitionManager.shared.state.day4TourDeferred = false
+            ProTransitionManager.shared.state.styleTour = .presented
         })
     }
 
@@ -32,7 +32,7 @@ class Day4TourPopover {
         cards.distribution = .fillEqually
         cards.spacing = 12
         for (style, button) in choices {
-            let image = LocalizedIllustrationView("settings-" + style.image.name.replacingOccurrences(of: "_", with: "-"))
+            let image = LocalizedIllustrationView(style.artwork)
             image.imageScaling = .scaleProportionallyUpOrDown
             image.translatesAutoresizingMaskIntoConstraints = false
             image.heightAnchor.constraint(equalToConstant: cardWidth * 108 / 164).isActive = true

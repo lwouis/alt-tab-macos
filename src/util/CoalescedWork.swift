@@ -1,18 +1,67 @@
 import Foundation
 
-/// One reschedulable main-queue timer per session. A selection can use the next turn while a
-/// structural refresh is backing off. If both are due, the layout presents the selection too.
+struct FIFO<Job> {
+    private var incoming = [Job]()
+    private var outgoing = [Job]()
+
+    var isEmpty: Bool { incoming.isEmpty && outgoing.isEmpty }
+    var count: Int { incoming.count + outgoing.count }
+
+    mutating func append(_ job: Job) { incoming.append(job) }
+
+    mutating func pop() -> Job? {
+        if outgoing.isEmpty {
+            swap(&incoming, &outgoing)
+            outgoing.reverse()
+        }
+        return outgoing.popLast()
+    }
+}
+
 final class RepaintCoalescer {
     enum Work { case selection, layout }
+
+    private enum Layout {
+        case urgent, ordinary(requestedAt: UInt64)
+
+        func deadline(notBefore: UInt64) -> UInt64 {
+            switch self {
+            case .urgent: 0
+            case .ordinary(let start):
+                start.deadline(after: RepaintCoalescingPolicy.delayNs(nowNs: start, notBeforeNs: notBefore))
+            }
+        }
+    }
+
+    private struct Request {
+        let selection: Bool
+        let layout: Layout?
+        let paint: (Work) -> Void
+
+        init(layout: Layout, paint: @escaping (Work) -> Void) {
+            self.paint = paint
+            self.layout = layout
+            selection = false
+        }
+
+        init(_ work: Work, urgent: Bool, merging previous: Self?, now: () -> UInt64, paint: @escaping (Work) -> Void) {
+            self.paint = paint
+            selection = work == .selection || previous?.selection == true
+            switch work {
+            case .selection: layout = previous?.layout
+            case .layout: layout = urgent ? .urgent : previous?.layout ?? .ordinary(requestedAt: now())
+            }
+        }
+    }
+
+    private enum Phase: Equatable { case idle, armed(UInt64), painting }
     private let now: () -> UInt64
     private let arm: (UInt64, @escaping () -> Void) -> Void
     private let disarm: () -> Void
-    private var deadline: UInt64?
-    private enum Layout { case urgent, ordinary(requestedAt: UInt64) }
-    private var pendingLayout: Layout?
-    private var selectionPending = false
+    private var phase = Phase.idle
+    private var generation: UInt64 = 0
+    private var pending: Request?
     private var notBefore: UInt64 = 0
-    private var paint: ((Work) -> Void)?
 
     convenience init() {
         var timer: DispatchSourceTimer?
@@ -26,7 +75,8 @@ final class RepaintCoalescer {
         }, disarm: { timer?.cancel(); timer = nil })
     }
 
-    init(now: @escaping () -> UInt64, arm: @escaping (UInt64, @escaping () -> Void) -> Void, disarm: @escaping () -> Void) {
+    init(now: @escaping () -> UInt64, arm: @escaping (UInt64, @escaping () -> Void) -> Void,
+         disarm: @escaping () -> Void) {
         self.now = now
         self.arm = arm
         self.disarm = disarm
@@ -34,69 +84,73 @@ final class RepaintCoalescer {
 
     func request(_ work: Work, urgent: Bool = false, paint: @escaping (Work) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
-        self.paint = paint
-        switch work {
-        case .selection: selectionPending = true
-        case .layout:
-            if urgent { pendingLayout = .urgent }
-            else if pendingLayout == nil { pendingLayout = .ordinary(requestedAt: now()) }
-        }
+        pending = Request(work, urgent: urgent, merging: pending, now: now, paint: paint)
         schedule()
     }
 
     func cancel() {
-        selectionPending = false
-        pendingLayout = nil
-        paint = nil
-        if deadline != nil { disarm(); deadline = nil }
+        dispatchPrecondition(condition: .onQueue(.main))
+        generation &+= 1
+        pending = nil
+        notBefore = 0
+        if phase != .painting { phase = .idle }
+        disarm()
     }
 
     #if DEBUG
     func deferRepaints(milliseconds: Int) {
-        notBefore = now() &+ UInt64(max(0, milliseconds)) * 1_000_000
+        dispatchPrecondition(condition: .onQueue(.main))
+        notBefore = now().deadline(after: UInt64(min(5000, max(0, milliseconds))) * 1_000_000)
         schedule()
     }
     #endif
 
-    private var layoutDeadline: UInt64? {
-        switch pendingLayout {
-        case .urgent: return 0
-        case .ordinary(let start): return start &+ RepaintCoalescingPolicy.delayNs(nowNs: start, notBeforeNs: notBefore)
-        case nil: return nil
-        }
-    }
-
     private func schedule() {
-        guard let next = selectionPending ? 0 : layoutDeadline, deadline != next else { return }
-        deadline = next
-        arm(next) { [weak self] in self?.fire() }
+        // AppKit may run a nested event loop during a resize.
+        guard phase != .painting, let pending,
+              let next = pending.selection ? 0 : pending.layout?.deadline(notBefore: notBefore),
+              phase != .armed(next) else { return }
+        generation &+= 1
+        phase = .armed(next)
+        arm(next) { [weak self, generation] in self?.fire(generation) }
     }
 
-    private func fire() {
-        guard let paint else { return }
-        deadline = nil
+    private func fire(_ wake: UInt64) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard wake == generation, case .armed = phase, let request = pending else { return }
+        phase = .idle
         let start = now()
-        let layout = layoutDeadline.map { $0 <= start } ?? false
-        guard layout || selectionPending else { return schedule() }
-        if layout { pendingLayout = nil }
-        selectionPending = false
-        if pendingLayout == nil { self.paint = nil }
-        paint(layout ? .layout : .selection)
-        if layout {
+        let layoutDue = request.layout.map { $0.deadline(notBefore: notBefore) <= start } ?? false
+        guard layoutDue || request.selection else { return schedule() }
+        pending = nil
+        if !layoutDue, let layout = request.layout {
+            pending = Request(layout: layout, paint: request.paint)
+        }
+        phase = .painting
+        request.paint(layoutDue ? .layout : .selection)
+        phase = .idle
+        if layoutDue, generation == wake {
             let end = now()
-            notBefore = end &+ RepaintCoalescingPolicy.quietAfterNs(paintCostNs: end &- start)
+            let cost = end >= start ? end - start : 0
+            notBefore = end.deadline(after: RepaintCoalescingPolicy.quietAfterNs(paintCostNs: cost))
         }
         schedule()
     }
 }
 
-/// Main-thread batching with one outstanding operation. Requests during a read form the next batch,
-/// but do not invalidate its answer: apply it before calling `finish`, so continuous input makes progress.
-/// Semantic changes can explicitly invalidate individual keys without discarding the rest of a batch.
+// Apply the reply before finishing the read so sustained input cannot starve the display.
 final class BatchCoalescer<Key: Hashable> {
+    private final class Read {
+        var accepted: Set<Key>
+        init(_ keys: Set<Key>) { accepted = keys }
+    }
+
+    private enum Phase {
+        case idle, queued, reading(Read)
+    }
+
     private var pending = Set<Key>()
-    private var current = Set<Key>()
-    private var scheduledOrRunning = false
+    private var phase = Phase.idle
     private let enqueue: (@escaping () -> Void) -> Void
     private let read: (Set<Key>, @escaping () -> Void) -> Void
 
@@ -114,34 +168,43 @@ final class BatchCoalescer<Key: Hashable> {
 
     func invalidate(_ keys: Set<Key>, retryInFlight: Bool = false) {
         dispatchPrecondition(condition: .onQueue(.main))
-        if retryInFlight { pending.formUnion(current.intersection(keys)) }
-        current.subtract(keys)
+        guard case .reading(let current) = phase else { return }
+        if retryInFlight { pending.formUnion(current.accepted.intersection(keys)) }
+        current.accepted.subtract(keys)
     }
 
     func cancel(_ key: Key) {
         dispatchPrecondition(condition: .onQueue(.main))
-        current.remove(key)
+        if case .reading(let current) = phase { current.accepted.remove(key) }
         pending.remove(key)
     }
 
-    /// Read before `finish`: a key is eligible only until a newer semantic event invalidates it.
+    func retain(_ keys: Set<Key>) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        if case .reading(let current) = phase { current.accepted.formIntersection(keys) }
+        pending.formIntersection(keys)
+    }
+
     func accepts(_ key: Key) -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
-        return current.contains(key)
+        guard case .reading(let current) = phase else { return false }
+        return current.accepted.contains(key)
     }
 
     private func scheduleIfNeeded() {
-        guard !scheduledOrRunning, !pending.isEmpty else { return }
-        scheduledOrRunning = true
+        guard case .idle = phase, !pending.isEmpty else { return }
+        phase = .queued
         enqueue { [self] in
-            guard !pending.isEmpty else { scheduledOrRunning = false; return }
-            let batch = pending
-            pending.removeAll(keepingCapacity: true)
-            current = batch
-            read(batch) { [self] in
+            dispatchPrecondition(condition: .onQueue(.main))
+            guard case .queued = phase else { return }
+            guard !pending.isEmpty else { phase = .idle; return }
+            let batch = Read(pending)
+            pending = []
+            phase = .reading(batch)
+            read(batch.accepted) { [self] in
                 dispatchPrecondition(condition: .onQueue(.main))
-                current.removeAll(keepingCapacity: true)
-                scheduledOrRunning = false
+                guard case .reading(let active) = phase, active === batch else { return }
+                phase = .idle
                 scheduleIfNeeded()
             }
         }

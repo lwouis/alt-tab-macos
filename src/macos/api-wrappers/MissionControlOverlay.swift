@@ -1,60 +1,127 @@
 import CoreGraphics
+import Foundation
 
-/// Reads which gesture is up from the window manager's own overlays, recognised by OWNER, LEVEL and SIZE
-/// rather than by name. `kCGWindowName` would name them outright (`ExposeShieldWindow`, `Spaces Bar`,
-/// `ShowDesktopOverlay`) but it is gated on Screen Recording, which a user running without thumbnails may
-/// never have granted, and a detector that reads "no gesture is ever up" for those users is worse than
-/// none. Owner name, level and bounds are not gated. Its Stage Manager and highlight surfaces are at 0 to 2.
 enum MissionControlOverlay {
-    struct Surface {
-        let ownerName: String?
-        let layer: Int?
-        let bounds: CGRect?
-    }
-
-    enum Gesture {
-        case none, missionControl, appExpose, showDesktop
-    }
-
-    /// Not localized, and not the bundle's display name: this is the process name the WindowServer records
-    /// for the surface's owner. macOS 12 has no such process.
+    // Surface names require Screen Recording. Owner, layer and bounds are available without it.
     static let windowManagerProcessName = "WindowManager"
-    /// **Stage Manager, measured 2026-09-17 and 2026-09-26 on 26A428.** Its own surfaces are one 66×82
-    /// `App Icon Window` per stage and a `Gesture Blocking Overlay` at level 0, and a full-screen
-    /// `Event Shield Window` at the desktop-icon level, at rest, through every hover of the strip, while
-    /// switching stages and while AltTab is up. Some machines have that icon at the shield's level
-    /// instead (see `gesture`); what raises it there was not reproduced.
-    ///
-    /// Show Desktop is the one it hides: with Stage Manager on, macOS draws no `ShowDesktopOverlay` at all
-    /// and reveals the desktop by removing the event shield instead, so `.showDesktop` never fires there.
-    /// Both readers treat `.showDesktop` exactly as `.inactive`, so nothing downstream changes.
     static let exposeShieldLevel = 19
     static let showDesktopOverlayLevel = 18
     static let spacesBarLevel = 14
 
-    /// The shield counts only when it covers a whole screen. Outside of any gesture, some machines on macOS 27
-    /// list a 66×82 surface at the shield's level, off-screen, while an app window is focused: its size and
-    /// place are those of a Stage Manager stage icon with the strip hidden. With several stages there is one
-    /// per stage. Read as a shield, it made every summon abort as if App Exposé were up
-    /// (`testSmallSurfaceAtShieldLevelIsNotAGesture`).
-    static func gesture(_ surfaces: [Surface], screenSizes: [CGSize]) -> Gesture {
-        var hasShield = false, hasSpacesBar = false, hasShowDesktop = false
-        for surface in surfaces where surface.ownerName == windowManagerProcessName {
-            switch surface.layer {
-            case exposeShieldLevel: hasShield = hasShield || coversAScreen(surface.bounds, screenSizes)
-            case showDesktopOverlayLevel: hasShowDesktop = true
-            case spacesBarLevel: hasSpacesBar = true
-            default: continue
+    enum Surface {
+        case shield(CGSize), spacesBar, desktop, other
+
+        init(ownerName: String?, layer: @autoclosure () -> Int?, bounds: @autoclosure () -> CGRect?) {
+            guard ownerName == windowManagerProcessName else { self = .other; return }
+            switch layer() {
+            case exposeShieldLevel:
+                guard let frame = bounds(), frame.isUsableWindowFrame else { self = .other; return }
+                self = .shield(frame.size)
+            case showDesktopOverlayLevel: self = .desktop
+            case spacesBarLevel: self = .spacesBar
+            default: self = .other
             }
         }
-        if hasShield { return hasSpacesBar ? .missionControl : .appExpose }
-        return hasShowDesktop ? .showDesktop : .none
     }
 
-    /// Sizes only: CG bounds are top-left based and NSScreen frames bottom-left based, and a shield that
-    /// covers a screen has at least that screen's size wherever it sits.
-    private static func coversAScreen(_ bounds: CGRect?, _ screenSizes: [CGSize]) -> Bool {
-        guard let bounds else { return false }
-        return screenSizes.contains { bounds.width >= $0.width && bounds.height >= $0.height }
+    static func gesture(_ surfaces: some Sequence<Surface>, screenSizes: @autoclosure () -> [CGSize]) -> MissionControlState? {
+        var screens: [CGSize]?
+        var shield = false
+        var spacesBar = false
+        var desktop = false
+        for surface in surfaces {
+            switch surface {
+            case .shield(let size):
+                // On macOS 27, a 66×82 Stage Manager icon can be at shield level. CG and NSScreen origins differ.
+                if screens == nil {
+                    screens = screenSizes().filter { $0.width > 0 && $0.height > 0 && $0.width.isFinite && $0.height.isFinite }
+                }
+                guard let screens, !screens.isEmpty else { return nil }
+                shield = shield || screens.contains { size.width >= $0.width && size.height >= $0.height }
+            case .spacesBar: spacesBar = true
+            case .desktop: desktop = true
+            case .other: continue
+            }
+            if shield && spacesBar { return .showAllWindows }
+        }
+        if shield { return .showFrontWindows }
+        return desktop ? .showDesktop : .inactive
+    }
+}
+
+enum MissionControlState: String, CaseIterable {
+    case showAllWindows = "AXExposeShowAllWindows"
+    case showFrontWindows = "AXExposeShowFrontWindows"
+    case showDesktop = "AXExposeShowDesktop"
+    case inactive = "AXExposeExit"
+
+    var isWindowOverview: Bool { self == .showAllWindows || self == .showFrontWindows }
+}
+
+struct MissionControlObservation {
+    private var announced = MissionControlState.inactive
+    private var observed = MissionControlState.inactive
+    private var observedAt = 0.0
+    private var revision = UInt64(0)
+    private var dirty = true
+    private var scheduled = false
+    private var episode = UInt64(0)
+    var selection: (episode: UInt64, isVisible: Bool) { (episode, state.isWindowOverview) }
+
+    var state: MissionControlState { observed == .inactive ? announced : observed }
+
+    func needsLook(at now: @autoclosure () -> TimeInterval) -> Bool {
+        dirty || (observed != .inactive && now() - observedAt > 0.1)
+    }
+
+    mutating func surfacesChanged() -> Bool {
+        revision &+= 1
+        dirty = true
+        defer { scheduled = true }
+        return !scheduled
+    }
+
+    mutating func beginLook(scheduled: Bool = false) -> UInt64 {
+        if scheduled { self.scheduled = false }
+        dirty = false
+        revision &+= 1
+        return revision
+    }
+
+    struct Change: Equatable {
+        enum Source: String { case announced, observed }
+        let source: Source
+        let state: MissionControlState
+        let endedOverview: Bool
+
+        var message: String { "missionControl \(source.rawValue) \(state.rawValue)" }
+    }
+
+    mutating func announce(_ event: MissionControlState) -> Change? {
+        guard announced != event else { return nil }
+        revision &+= 1
+        let wasVisible = state.isWindowOverview
+        announced = event
+        return change(.announced, event, wasVisible)
+    }
+
+    mutating func finish(_ stamp: UInt64, _ overlay: MissionControlState?, now: TimeInterval) -> Change? {
+        guard revision == stamp else { return nil }
+        revision &+= 1
+        guard let overlay else {
+            dirty = true
+            return nil
+        }
+        observedAt = now
+        guard overlay != observed else { return nil }
+        let wasVisible = state.isWindowOverview
+        observed = overlay
+        return change(.observed, overlay, wasVisible)
+    }
+
+    private mutating func change(_ source: Change.Source, _ update: MissionControlState, _ wasVisible: Bool) -> Change {
+        let visible = state.isWindowOverview
+        if visible && !wasVisible { episode += 1 }
+        return Change(source: source, state: update, endedOverview: wasVisible && !visible)
     }
 }
