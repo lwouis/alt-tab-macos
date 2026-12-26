@@ -143,6 +143,7 @@ class Menubar {
 
     private static func makeStatusItem() -> NSStatusItem {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.toolTip = App.name
         item.button?.target = self
         item.button?.action = #selector(statusItemOnClick)
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
