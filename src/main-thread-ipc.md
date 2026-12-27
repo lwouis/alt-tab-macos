@@ -1,7 +1,6 @@
 # Main-thread IPC
 
-Point-in-time audit, 2026-09-02, macOS 26.6.2 (25G83). The rule this exists to serve is in `AGENTS.md`;
-this file is the inventory behind it.
+Point-in-time audit, 2026-09-02, macOS 26.6.2 (25G83).
 
 Ordinary AppKit calls can turn into a synchronous XPC round trip. That was not known here until #5981: a
 user's main thread sat for 3.017s inside `searchField.stringValue = ""`, because mutating a field that is

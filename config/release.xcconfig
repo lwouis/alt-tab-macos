@@ -2,9 +2,9 @@
 
 #include "base.xcconfig"
 
-CODE_SIGN_IDENTITY = Developer ID Application: Louis Pontoise (QXD7GW8FHY)
+CODE_SIGN_IDENTITY = -
 CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO // for notarization
-OTHER_CODE_SIGN_FLAGS = --timestamp --deep --options runtime // for notarization
+OTHER_CODE_SIGN_FLAGS = --timestamp=none --options runtime
 SWIFT_COMPILATION_MODE = wholemodule
 SWIFT_OPTIMIZATION_LEVEL = -Osize // -16% binary, -8% download; measured +2% on fuzzy search, the only CPU-bound Swift path (most of its time is in system libraries)
 GCC_OPTIMIZATION_LEVEL = s // optimize for size; Xcode default for Release but explicit
