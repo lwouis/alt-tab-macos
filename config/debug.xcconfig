@@ -2,6 +2,11 @@
 
 #include "base.xcconfig"
 
+// Xcode inserts PackageFrameworks before LD_RUNPATH_SEARCH_PATHS in Debug.
+// Prefer the signed, localized framework embedded in the app, as Release does.
+RPATH_ORIGIN = @loader_path/../Frameworks
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @loader_path
+
 ALTTAB_DEBUG_IDENTITY = -
 CODE_SIGN_IDENTITY = $(ALTTAB_DEBUG_IDENTITY)
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG // for macro `#if DEBUG`

@@ -12,7 +12,7 @@ SWIFT_TREAT_WARNINGS_AS_ERRORS = YES
 INFOPLIST_FILE = Info.plist
 CODE_SIGN_ENTITLEMENTS = alt_tab_macos.entitlements
 FRAMEWORK_SEARCH_PATHS[config=*] = $(inherited) /System/Library/PrivateFrameworks // for SkyLight.framework
-LD_RUNPATH_SEARCH_PATHS = @executable_path/../Frameworks // load embedded frameworks at runtime; Xcode's SPM machinery adds the absolute PackageFrameworks path automatically before this, which is fine in Debug and stale-but-harmless in Release on customer machines
+LD_RUNPATH_SEARCH_PATHS = @executable_path/../Frameworks
 ENABLE_HARDENED_RUNTIME = YES // for notarization
 APPLY_RULES_IN_COPY_FILES = YES
 INFOPLIST_OUTPUT_FORMAT = binary
