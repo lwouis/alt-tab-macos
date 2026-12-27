@@ -2,6 +2,12 @@ import Foundation
 import CoreGraphics
 
 enum TileGridLayout {
+    static func searchBar(visible: Bool, measure: () -> CGFloat) -> (height: CGFloat, reserved: CGFloat) {
+        guard visible else { return (0, 0) }
+        let height = measure()
+        return (height, height + 10)
+    }
+
     struct Source: Equatable {
         let size: CGSize?
         let isIcon: Bool

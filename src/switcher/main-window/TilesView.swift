@@ -486,7 +486,7 @@ class TilesView {
     }
 
     private static func resolveAutoSize(_ widthMax: CGFloat, _ sources: [TileGridLayout.Source]) {
-        let searchReservedHeight: CGFloat = searchMode == .off ? 0 : searchBarHeight() + 10
+        let searchReservedHeight = TileGridLayout.searchBar(visible: isSearchModeOn, measure: searchBarHeight).reserved
         let heightMax = max(0, layoutCache.geometry.panelSize.height - searchReservedHeight)
         _ = TileGridLayout.firstSizeThatFits(AppearanceLayout.automaticSizes, heightMax: heightMax) { size in
             Appearance.applySize(size)
@@ -536,9 +536,7 @@ class TilesView {
         let maxX = plan.layout.maxX
         let maxY = plan.layout.maxY
         let widthMax = plan.metrics.widthMax
-        let searchBarHeight = searchBarHeight()
-        let searchBottomPadding = CGFloat(10)
-        let searchReservedHeight = searchMode == .off ? 0 : searchBarHeight + searchBottomPadding
+        let (searchBarHeight, searchReservedHeight) = TileGridLayout.searchBar(visible: isSearchModeOn, measure: Self.searchBarHeight)
         let heightMax = max(0, layoutCache.geometry.panelSize.height - searchReservedHeight)
         let minSearchWidth = min(widthMax, 320)
         TilesView.thumbnailsWidth = plan.viewportWidth
