@@ -427,6 +427,12 @@ class App: AppCenterApplication {
     private static func showAfterActivation(_ opening: SwitcherSession.Opening, delayed: Bool) {
         guard let session = opening.session else { return }
         guard let deadline = WindowServerEvents.displayDeadline(Preferences.appsToShow(session.shortcutIndex)) else {
+            // A merge can queue the departures of the old windows during the shortcut handler.
+            // Give that batch one main queue turn before filtering, without waiting for a tab read.
+            if WindowServerEvents.hasPendingDeparture {
+                opening.wait(.delay, until: .now()) { buildUiAndShowPanel($0, listChangedSincePress: true) }
+                return
+            }
             return buildUiAndShowPanel(opening, listChangedSincePress: delayed)
         }
         opening.wait(.activation, until: deadline) { buildUiAndShowPanel($0, listChangedSincePress: true) }

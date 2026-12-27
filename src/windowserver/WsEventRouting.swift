@@ -197,6 +197,7 @@ struct WsEventIngress {
         let coalescedGeometryEvents: Int
     }
 
+    private(set) var hasPendingDeparture = false
     private var events = [Event]()
     private var geometryIndexes = [CGWindowID: Int]()
     private var coalescedGeometryEvents = 0
@@ -204,6 +205,10 @@ struct WsEventIngress {
     @discardableResult
     mutating func append(_ event: Event) -> Bool {
         let first = events.isEmpty
+        switch event.action {
+        case .orderedOut, .membership(_, _, false): hasPendingDeparture = true
+        default: break
+        }
         guard case .geometry(let wid, let resized) = event.action else {
             if !geometryIndexes.isEmpty { geometryIndexes.removeAll(keepingCapacity: true) }
             events.append(event)

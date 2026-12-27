@@ -10,6 +10,7 @@ class WindowServerEvents {
     private static var subscriptions = WindowSubscriptions()
     private static var started = false
     private static let ingress = Locked(WsEventIngress())
+    static var hasPendingDeparture: Bool { ingress.withLock { $0.hasPendingDeparture } }
     private static var frontCheck = FrontmostAppCheck()
     private static var frontmostObservation: NSKeyValueObservation?
     #if DEBUG
