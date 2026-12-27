@@ -84,6 +84,7 @@ enum InactiveTabScanPolicy {
     // At cold launch Finder can take 80ms to answer the first few reads, then return a whole
     // group's tabs in 10ms. Leave time for window discovery before spending the rest (C-14/C-15).
     static let probeRecoveryMs = 350
+    static let probeBudgetMs = AxTraversalPolicy.budgetMs / 3
     static let tabBarLookback: UInt64 = 48
     static let maxFruitlessMs = 3 * AxTraversalPolicy.budgetMs
 
@@ -146,7 +147,7 @@ struct InactiveTabScanHistory {
     }
 
     private enum Progress {
-        case miss(Situation, group: UInt64?, resume: UInt64, spent: Double)
+        case miss(Situation, group: UInt64?, resume: UInt64, spent: Double, retryHints: Bool)
         case partial(Situation, group: UInt64, resume: UInt64, fallback: UInt64?)
         case completed(Situation, group: UInt64?)
     }
@@ -156,13 +157,18 @@ struct InactiveTabScanHistory {
               probeNearBar: Bool = false, lowestKnownId: @autoclosure () -> UInt64?) -> Slice? {
         guard availableMs.isFinite, availableMs > 0, !key.titles.isEmpty else { return nil }
         let budget = min(availableMs, InactiveTabScanPolicy.maxFruitlessMs)
-        let probeBudget = min(budget, AxTraversalPolicy.budgetMs / 3)
+        let probeBudget = min(budget, InactiveTabScanPolicy.probeBudgetMs)
         switch progress {
-        case let .miss(previous, group, resume, spent) where previous == key && group == tabGroup:
+        case let .miss(previous, group, resume, spent, retryHints) where previous == key && group == tabGroup:
             let available = min(budget, InactiveTabScanPolicy.maxFruitlessMs - spent)
             guard available > 0 else { return nil }
-            return Slice(start: resume, budgetMs: available, resumeAfterMiss: nil, preferred: [])
+            let hints = retryHints && probeNearBar ? InactiveTabScanPolicy.finderCandidates(near: group) : []
+            return Slice(start: resume, budgetMs: available, resumeAfterMiss: nil, preferred: hints)
         case let .partial(previous, group, resume, fallback) where group == tabGroup && key.isRemainder(of: previous):
+            // With one probe left, continuing above the cursor can strand an older sibling until refill.
+            if probeNearBar, let fallback, budget <= InactiveTabScanPolicy.probeBudgetMs {
+                return Slice(start: fallback, budgetMs: budget, resumeAfterMiss: nil, preferred: [])
+            }
             return Slice(start: resume, budgetMs: fallback == nil ? budget : probeBudget, resumeAfterMiss: fallback, preferred: [])
         case let .completed(previous, group) where previous == key && group == tabGroup:
             break
@@ -185,11 +191,16 @@ struct InactiveTabScanHistory {
                          fallbackAfterMiss: UInt64? = nil, tabGroup: UInt64? = nil) {
         if adopted == 0 {
             var spent = budgetMs
-            if case let .miss(previous, group, _, used) = progress, previous == key, group == tabGroup {
+            if case let .miss(previous, group, _, used, _) = progress, previous == key, group == tabGroup {
                 spent += used
             }
             if sweptTo == .max && fallbackAfterMiss == nil { spent = InactiveTabScanPolicy.maxFruitlessMs }
-            progress = .miss(key, group: tabGroup, resume: fallbackAfterMiss ?? sweptTo, spent: spent)
+            // The first window query can consume the whole probe before any ID is visited.
+            // Keep the older-ID fallback, but try the three local hints first within that same budget.
+            let retryHints = fallbackAfterMiss != nil && tabGroup.map {
+                $0 >= InactiveTabScanPolicy.tabBarLookback && sweptTo == $0 - InactiveTabScanPolicy.tabBarLookback
+            } == true
+            progress = .miss(key, group: tabGroup, resume: fallbackAfterMiss ?? sweptTo, spent: spent, retryHints: retryHints)
         } else if let tabGroup, adopted < key.titles.count {
             progress = .partial(key, group: tabGroup, resume: sweptTo, fallback: fallbackAfterMiss)
         } else {
@@ -249,6 +260,7 @@ final class InactiveTabScanQueue {
     private var staged = Set<UInt32>()
     private var unreadTwins = Set<UInt32>()
     private var refillAt = 0.0
+    private var usedStartupRecovery = false
     private var remaining = 0.0
     private let firstScanAt: Double
     let isFinder: Bool
@@ -318,15 +330,19 @@ final class InactiveTabScanQueue {
         case .idle, .awaiting: return .idle
         case .running, .resumed: break
         }
+        // A slow reply can finish the first bar but leave no time for the next one.
+        // Use the same startup allowance as a retry, before publishing same-named tabs.
+        if !pending.isEmpty && remaining <= 0 && nowMs < refillAt { recoverAtStartup(nowMs: nowMs) }
         // Finder can report the second window's bar just after the first probe (C-17).
         if case .running = phase, pending.isEmpty, retries.isEmpty, !staged.isEmpty,
-           remaining > 0, nowMs < refillAt, !unreadTwins.isEmpty {
+           nowMs < refillAt, !unreadTwins.isEmpty, remaining > 0 || canRecoverAtStartup(nowMs: nowMs) {
             let wait = Wait()
             phase = .awaiting(wait)
             return .awaitBar(wait)
         }
         if pending.isEmpty || remaining <= 0 || nowMs >= refillAt { publish() }
         if pending.isEmpty && !retries.isEmpty {
+            recoverAtStartup(nowMs: nowMs)
             pending = retries
             retries = Requests()
             return .wait(Double(InactiveTabScanPolicy.probeRecoveryMs) / 1000)
@@ -341,6 +357,17 @@ final class InactiveTabScanQueue {
         guard let wid = pending.pop() else { phase = .idle; return .idle }
         unreadTwins.remove(wid)
         return .scan(wid, budgetMs: remaining)
+    }
+
+    private func canRecoverAtStartup(nowMs: Double) -> Bool {
+        isFinder && !usedStartupRecovery && nowMs < firstScanAt + Double(InactiveTabScanPolicy.retryIntervalMs) &&
+            remaining < InactiveTabScanPolicy.probeBudgetMs
+    }
+
+    private func recoverAtStartup(nowMs: Double) {
+        guard canRecoverAtStartup(nowMs: nowMs) else { return }
+        remaining = InactiveTabScanPolicy.probeBudgetMs
+        usedStartupRecovery = true
     }
 
     func spent(_ milliseconds: Double) {
