@@ -63,7 +63,9 @@ class KeyboardEvents {
         switch type {
         case .flagsChanged:
             let modifiers = NSEvent.ModifierFlags(rawValue: UInt(cgEvent.flags.rawValue))
-            let change = ModifierReleaseLog.record(modifiers, timestamp: cgEvent.timestamp)
+            let change = ModifierReleaseLog.record(modifiers, timestamp: cgEvent.timestamp,
+                systemOption: cgEvent.getIntegerValueField(.eventSourceUnixProcessID) == 0
+                    ? cgEvent.getIntegerValueField(.keyboardEventKeycode) : nil)
             if change.pressed != 0 {
                 let pid = pid_t(truncatingIfNeeded: cgEvent.getIntegerValueField(.eventTargetUnixProcessID))
                 FocusIntents.shared.modifierPressed(pid: pid, timestamp: change.timestamp)
@@ -82,7 +84,8 @@ class KeyboardEvents {
             let modifiers = NSEvent.ModifierFlags(rawValue: UInt(cgEvent.flags.rawValue))
             let keyCode = UInt32(cgEvent.getIntegerValueField(.keyboardEventKeycode))
             let isARepeat = cgEvent.getIntegerValueField(.keyboardEventAutorepeat) != 0
-            if let keySequence = ModifierReleaseLog.recordKeyDown(keyCode, modifiers, isARepeat: isARepeat, timestamp: cgEvent.timestamp) {
+            if let keySequence = ModifierReleaseLog.recordKeyDown(keyCode, modifiers, isARepeat: isARepeat,
+                timestamp: cgEvent.timestamp, systemSource: keyCode == kVK_Tab && cgEvent.getIntegerValueField(.eventSourceUnixProcessID) == 0) {
                 forgetIfNeverReported(keySequence)
             }
             return Unmanaged.passUnretained(cgEvent)

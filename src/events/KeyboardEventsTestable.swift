@@ -259,19 +259,54 @@ private func triggerMatchingShortcuts(_ globalId: Int?, _ shortcutState: Shortcu
     }
     if let trigger, !someShortcutTriggered { execute(trigger) }
     if owner == nil || SwitcherSession.current === owner { settleLostHoldRelease(recordedHoldRelease) }
-    if shortcutState == .up, let session = SwitcherSession.current, globalId == session.shortcutIndex {
-        recheckHoldAfterKeyUp(session)
+    if let shortcutState, let session = SwitcherSession.current, globalId == session.shortcutIndex {
+        if shortcutState == .up {
+            recheckHoldAfterKeyUp(session)
+        } else {
+            session.holdReleaseRecheck?.cancel()
+            session.holdReleaseRecheck = nil
+        }
     }
     return someShortcutTriggered
 }
 
+struct HoldModifierSample {
+    let session: NSEvent.ModifierFlags
+    let hardware: NSEvent.ModifierFlags
+    let optionAndTabUp: Bool
+
+    func released(_ required: CarbonModifierFlags, systemOptionTab: Bool) -> Bool {
+        let held = cocoaToCarbonFlags(session.union(hardware)).cleaned()
+        if held & required != required { return true }
+        return systemOptionTab && optionAndTabUp && required == optionKey && held == required &&
+            hardware.intersection(.deviceIndependentFlagsMask).isEmpty &&
+            session.intersection(.deviceIndependentFlagsMask) == .option
+    }
+}
+
 // Modifier flags have lagged the physical release by 1.4 s after Tab was released.
-func recheckHoldAfterKeyUp(_ session: SwitcherSession) {
+func recheckHoldAfterKeyUp(_ session: SwitcherSession, missingKeyUp: Bool = false) {
     session.holdReleaseRecheck?.cancel()
     let recheck = MainQueueAction { [weak opening = session.opening] in
         guard let session = opening?.session else { return }
-        session.holdReleaseRecheck = nil
         settleLostHoldRelease()
+        guard opening?.session === session, let check = session.holdReleaseRecheck,
+              case .keyboard(let slot) = session.profile,
+              let hold = ControlsTab.shortcuts[slot.key(.holdShortcut)] else { return }
+        // A dropped flagsChanged can leave AppKit reporting Option down across two switches.
+        // Confirm the release independently without turning a real long hold into a timeout.
+        let sequence = ModifierReleaseLog.inputSequence
+        let verifyKeys = missingKeyUp && ModifierReleaseLog.isLatestSystemOptionTab(session.openingPress)
+        ModifierFlags.sampleCombined(verifyKeys: verifyKeys) { [weak opening] sample in
+            guard let session = opening?.session, session.holdReleaseRecheck === check else { return }
+            session.holdReleaseRecheck = nil
+            let required = hold.shortcut.carbonModifierFlags.cleaned()
+            guard ModifierReleaseLog.inputSequence == sequence,
+                  ControlsTab.shortcuts[slot.key(.holdShortcut)] === hold,
+                  sample.released(required, systemOptionTab: verifyKeys && ModifierReleaseLog.isLatestSystemOptionTab(session.openingPress))
+            else { return }
+            settleLostHoldRelease(true)
+        }
     }
     session.holdReleaseRecheck = recheck
     recheck.schedule(at: .now() + .seconds(2))

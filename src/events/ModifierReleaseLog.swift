@@ -1,6 +1,7 @@
 import Cocoa
 import Carbon.HIToolbox.Events
 import CoreAudio
+import IOKit.hidsystem
 import ShortcutRecorder
 
 // Carbon timestamps a delayed hotkey at dequeue. AppKit retains the physical event timestamp.
@@ -87,6 +88,24 @@ enum ModifierReleaseLog {
     }
 
     private static let state = Locked(History())
+    static var inputSequence: UInt64 { state.withLock { $0.sequence } }
+
+    private enum SystemOptionTab {
+        case option(side: UInt, timestamp: UInt64)
+        case tab(sequence: UInt64, pressedAt: DispatchTime)
+
+        static func side(_ flags: NSEvent.ModifierFlags) -> UInt {
+            flags.rawValue & UInt(NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK)
+        }
+
+        static func down(_ key: Int64?, _ flags: NSEvent.ModifierFlags, _ timestamp: UInt64) -> Self? {
+            guard let key, timestamp > 0, flags.intersection(.deviceIndependentFlagsMask) == .option else { return nil }
+            let side = Self.side(flags)
+            guard (key == kVK_Option && side == UInt(NX_DEVICELALTKEYMASK)) ||
+                (key == kVK_RightOption && side == UInt(NX_DEVICERALTKEYMASK)) else { return nil }
+            return .option(side: side, timestamp: timestamp)
+        }
+    }
 
     private struct History {
         private let capacity = 64
@@ -97,6 +116,7 @@ enum ModifierReleaseLog {
         var expiredThrough: UInt64 = 0
         var claimsAwaitingKeyDown = [Chord: Int]()
         var latestModifiers: CarbonModifierFlags = 0
+        var systemOptionTab: SystemOptionTab?
         var switchingChords = Set<Chord>()
 
         func switchPrecedes(_ press: WindowCommand, _ config: WindowCommands) -> Bool {
@@ -141,6 +161,7 @@ enum ModifierReleaseLog {
             inputs.removeAll(keepingCapacity: true)
             claimsAwaitingKeyDown.removeAll(keepingCapacity: true)
             latestModifiers = 0
+            systemOptionTab = nil
             claimedSwitchSequence = nil
             if let config = commands, let last = config.pending.last {
                 commands?.deliveredThrough = max(config.deliveredThrough, last.timestamp)
@@ -262,10 +283,12 @@ enum ModifierReleaseLog {
     }
 
     @discardableResult
-    static func record(_ flags: NSEvent.ModifierFlags, timestamp: UInt64 = DispatchTime.now().uptimeNanoseconds) -> ModifierChange {
+    static func record(_ flags: NSEvent.ModifierFlags, timestamp: UInt64 = DispatchTime.now().uptimeNanoseconds,
+                       systemOption: Int64? = nil) -> ModifierChange {
         let modifiers = cocoaToCarbonFlags(flags).cleaned()
         return state.withLock { history in
             let change = ModifierChange(sequence: history.nextSequence(), timestamp: timestamp, pressed: modifiers & ~history.latestModifiers)
+            history.systemOptionTab = change.pressed == optionKey ? SystemOptionTab.down(systemOption, flags, timestamp) : nil
             history.latestModifiers = modifiers
             if let config = history.commands, !config.released, timestamp >= config.opened {
                 if modifiers & config.hold == config.hold {
@@ -288,10 +311,13 @@ enum ModifierReleaseLog {
     }
 
     @discardableResult
-    static func recordKeyDown(_ keyCode: UInt32, _ flags: NSEvent.ModifierFlags, isARepeat: Bool = false, timestamp: UInt64 = DispatchTime.now().uptimeNanoseconds) -> UInt64? {
+    static func recordKeyDown(_ keyCode: UInt32, _ flags: NSEvent.ModifierFlags, isARepeat: Bool = false,
+                              timestamp: UInt64 = DispatchTime.now().uptimeNanoseconds, systemSource: Bool = false) -> UInt64? {
         guard !isARepeat else { return nil }
         let chord = Chord(keyCode: keyCode, modifiers: cocoaToCarbonFlags(flags))
         return state.withLock { history in
+            let hold = history.systemOptionTab
+            history.systemOptionTab = nil
             guard history.switchingChords.contains(chord) else {
                 history.recordWindowCommand(chord, timestamp)
                 return nil
@@ -299,8 +325,21 @@ enum ModifierReleaseLog {
             let count = history.claimsAwaitingKeyDown[chord] ?? 0
             if count > 0 { history.claimsAwaitingKeyDown[chord] = count == 1 ? nil : count - 1 }
             let keySequence = history.nextSequence()
+            if systemSource, keyCode == kVK_Tab, case let .option(side, down) = hold, down < timestamp,
+               flags.intersection(.deviceIndependentFlagsMask) == .option, SystemOptionTab.side(flags) == side {
+                history.systemOptionTab = .tab(sequence: keySequence, pressedAt: DispatchTime(uptimeNanoseconds: timestamp))
+            }
             history.append(.keyDown(sequence: keySequence, chord: chord, timestamp: timestamp, claimed: count > 0))
             return keySequence
+        }
+    }
+
+    // A session-only shortcut can intentionally hold Option with no physical key down.
+    // Consider hardware evidence only for an uninterrupted, claimed system chord.
+    static func isLatestSystemOptionTab(_ opening: DispatchTime?) -> Bool {
+        state.withLock { history in
+            guard let opening, case let .tab(sequence, press) = history.systemOptionTab else { return false }
+            return opening == press && sequence == history.sequence && sequence == history.claimedSwitchSequence
         }
     }
 

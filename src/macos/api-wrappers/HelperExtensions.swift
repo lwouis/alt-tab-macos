@@ -217,6 +217,22 @@ extension NSWindow {
 }
 
 class ModifierFlags {
+    static func sampleCombined(verifyKeys: Bool, _ completion: @escaping (HoldModifierSample) -> Void) {
+        BackgroundWork.repeatingKeyQueue.async {
+            let session = CGEventSource.flagsState(.combinedSessionState)
+            let hardware = CGEventSource.flagsState(.hidSystemState)
+            // If both releases went missing, the session can keep Option latched.
+            // Check the actual keys off main, only for the original system chord.
+            let up = verifyKeys && session.contains(.maskAlternate) && !hardware.contains(.maskAlternate) &&
+                !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Tab)) &&
+                !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Option)) &&
+                !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_RightOption))
+            let sample = HoldModifierSample(session: NSEvent.ModifierFlags(rawValue: UInt(session.rawValue)),
+                hardware: NSEvent.ModifierFlags(rawValue: UInt(hardware.rawValue)), optionAndTabUp: up)
+            DispatchQueue.main.async { completion(sample) }
+        }
+    }
+
     static var current: NSEvent.ModifierFlags {
         return NSEvent.modifierFlags
     }

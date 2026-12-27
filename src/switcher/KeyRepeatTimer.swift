@@ -91,7 +91,7 @@ final class KeyRepeatTimer {
                     settleLostHoldRelease()
                 } else if atShortcut.scope == .global, let session = SwitcherSession.current,
                           case .trigger(let slot) = atShortcut.role, session.profile == slot.profile {
-                    recheckHoldAfterKeyUp(session)
+                    recheckHoldAfterKeyUp(session, missingKeyUp: keyIsDown == false && atShortcut.state == .down)
                 }
                 return
             }
