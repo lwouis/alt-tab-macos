@@ -149,7 +149,24 @@ final class LicenseManager {
         onStateChanged?(next)
     }
 
+    private var missingValidation = false
+
+    var announcementAudience: Announcement.Audience? {
+        guard !isChangingLicense, !isMocked else { return nil }
+        switch state {
+        case .unavailable, .trialNotStarted: return nil
+        case .trial: return .trial
+        case .pro: return .pro
+        case .proExpired: return .proExpired
+        case .trialExpired:
+            guard !missingValidation else { return nil }
+            if let value = defaults.object(forKey: "lastValidationResult") as? Bool, !value { return .invalidated }
+            return defaults.bool(forKey: "announcements.deactivated") ? .deactivated : .free
+        }
+    }
+
     func computeState() -> LicenseState {
+        missingValidation = false
         #if DEBUG
         if let preview {
             switch preview {
@@ -164,7 +181,10 @@ final class LicenseManager {
                 return trialState()
             }
             guard !key.isEmpty else { return .unavailable }
-            guard let stored = defaults.object(forKey: "lastValidationResult") else { return .trialExpired }
+            guard let stored = defaults.object(forKey: "lastValidationResult") else {
+                missingValidation = true
+                return .trialExpired
+            }
             guard let flag = stored as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return .unavailable }
             guard flag.boolValue else { return .trialExpired }
             let variant = try keychain.read(account: Self.keychainVariantAccount)
@@ -341,7 +361,9 @@ final class LicenseManager {
             clearValidation()
             do {
                 try fields.replace(in: keychain, with: nil, variant: nil)
+                defaults.set(true, forKey: "announcements.deactivated")
             } catch {
+                missingValidation = true
                 publish(.trialExpired)
                 throw (error as? IncompleteRestore)?.cause ?? error
             }
@@ -357,6 +379,7 @@ final class LicenseManager {
     private func recordValidation(_ valid: Bool) {
         let now = clock.now
         if now.isValidPersistedDate { defaults.set(now.timeIntervalSince1970, forKey: "lastValidation") }
+        if valid { defaults.removeObject(forKey: "announcements.deactivated") }
         defaults.set(valid, forKey: "lastValidationResult")
     }
 

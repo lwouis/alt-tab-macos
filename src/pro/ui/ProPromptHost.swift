@@ -20,7 +20,13 @@ class ProPromptHost {
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification] {
             observe(name) { Self.cancelTransientPrompts() }
         }
+        for name in [NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.didWakeNotification] {
+            observe(name) { PromptActivity.beginSession() }
+        }
         observe(NSWorkspace.activeSpaceDidChangeNotification) {
+            Self.cancelAnnouncement?()
+            PromptActivity.focusChanged()
             Self.windowPresentation.cancel()
             ProPromptPopover.closeAll()
             SearchDiscoveryHint.shared.cancel()
@@ -38,7 +44,10 @@ class ProPromptHost {
         observers.append(NSWorkspace.shared.notificationCenter.observeOnMain(name, action))
     }
 
+    static var cancelAnnouncement: (() -> Void)?
+
     static func cancelTransientPrompts() {
+        cancelAnnouncement?()
         ProTransitionManager.shared.cancelPendingPrompts()
         ProPromptPopover.closeAll()
         SearchDiscoveryHint.shared.cancel()
@@ -108,5 +117,29 @@ class ProPromptHost {
         case .refreshBadge:
             Menubar.menubarIconCallback(nil)
         }
+    }
+}
+
+// Elapsed time only. Never persist window titles, process identities or input.
+enum PromptActivity {
+    private static var session = ProcessInfo.processInfo.systemUptime
+    private static var changed = ProcessInfo.processInfo.systemUptime
+
+    static func beginSession() {
+        session = ProcessInfo.processInfo.systemUptime
+        changed = session
+    }
+
+    static func focusChanged() {
+        changed = ProcessInfo.processInfo.systemUptime
+    }
+
+    static func moment(age: Int) -> AnnouncementMoment {
+        let now = ProcessInfo.processInfo.systemUptime
+        let idle = [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+            .map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }
+            .min() ?? .infinity
+        return AnnouncementMoment(age: age, hour: Calendar.current.component(.hour, from: Date()),
+                              session: now - session, stable: now - changed, idle: idle)
     }
 }

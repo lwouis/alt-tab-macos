@@ -222,7 +222,9 @@ enum QaTrial {
     }
 
     private static func nextSession(_ state: ProTransitionManagerTestable.State) -> String {
-        if let pending = ProTransitionManager.shared.pendingPromptForQa { return pendingLabel(pending) + " queued for 1 s after release" }
+        if let pending = ProTransitionManager.shared.pendingPromptForQa {
+            return pendingLabel(pending) + " queued for \(Int(pending.delayAfterDismissal)) s after release"
+        }
         switch ProTransitionManagerTestable.evaluateSwitcherOpen(state) {
             case .showDay4Tour: return "style tour after release"
             case .showDay35Final: return "final reminder after release"

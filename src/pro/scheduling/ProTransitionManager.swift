@@ -60,6 +60,13 @@ enum PendingDismissAction {
     case showDay4Tour
     case showDay35Final
     case showLateReminder
+
+    var delayAfterDismissal: TimeInterval {
+        switch self {
+        case .showDay4Tour, .showDay35Final: return 35
+        case .showFullUpgrade, .showLateReminder: return 1
+        }
+    }
 }
 
 enum ProPromptAction {
@@ -82,12 +89,15 @@ class ProTransitionManager {
 
     private let makeLicenseManager: () -> LicenseManager
     private let canPresentProactively: () -> Bool
+    private let quietMoment: () -> Bool
     private lazy var licenseManager = makeLicenseManager()
     let state = ProTransitionState()
     let lateReminder = LateReminderExperiment(defaults: ProTransitionState.defaults)
 
     init(licenseManager: @escaping () -> LicenseManager = { LicenseManager.shared },
-         canPresentProactively: @escaping () -> Bool = { ProPromptHost.canPresentProactively }) {
+         canPresentProactively: @escaping () -> Bool = { ProPromptHost.canPresentProactively },
+         quietMoment: @escaping () -> Bool = { PromptActivity.moment(age: 0).quiet }) {
+        self.quietMoment = quietMoment
         makeLicenseManager = licenseManager
         self.canPresentProactively = canPresentProactively
     }
@@ -199,7 +209,8 @@ class ProTransitionManager {
         if didSwitchWindow, deferred.value == nil, lateReminder.canOffer(lateReminderContext()) {
             deferred.value = .showLateReminder
         }
-        scheduleDeferredPrompt(after: 1)
+        PromptActivity.focusChanged()
+        if let action = deferred.value { scheduleDeferredPrompt(after: action.delayAfterDismissal) }
     }
 
     private func scheduleDeferredPrompt(after delay: TimeInterval) {
@@ -224,6 +235,11 @@ class ProTransitionManager {
 
     private func showDeferredPrompt(_ action: PendingDismissAction) {
         guard !switcherIsShown, !currentState().license.isPending else { return }
+        switch action {
+        case .showDay4Tour, .showDay35Final:
+            guard quietMoment() else { return }
+        case .showFullUpgrade, .showLateReminder: break
+        }
         let userInitiated: Bool
         switch action {
         case .showFullUpgrade(.some(.feature)): userInitiated = true

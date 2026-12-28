@@ -28,6 +28,11 @@ class SparkleDelegate: NSObject, SPUUpdaterDelegate {
         ] + day
     }
 
+    func updater(_ updater: SPUUpdater, didFinishLoading appcast: SUAppcast) {
+        let announcement = appcast.items.first?.propertiesDictionary["altTabAnnouncement"] as? String
+        DispatchQueue.main.async { AnnouncementDelivery.appcast(announcement) }
+    }
+
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         store(.updateAvailable(item))
     }

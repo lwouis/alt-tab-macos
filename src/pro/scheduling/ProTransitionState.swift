@@ -103,8 +103,12 @@ class ProTransitionState {
                                           now: now, calendar: .current)
     }
 
-    func recordMessage() {
-        Self.defaults.set(LicenseManager.shared.clock.now, forKey: "proJourney.lastMessageAt")
+    var lastMessageDate: Date? {
+        Self.defaults.object(forKey: "proJourney.lastMessageAt") as? Date
+    }
+
+    func recordMessage(at date: Date = LicenseManager.shared.clock.now) {
+        Self.defaults.set(date, forKey: "proJourney.lastMessageAt")
     }
 
     var lastIntent: ProJourneyFeature? {

@@ -110,7 +110,7 @@ enum ProTransitionManagerTestable {
         if !s.announcedExpiry && !s.userOptedOut {
             return .showExpiration
         }
-        if s.daysSinceTrialStart == 34 && !s.hasSeenDay35 && !s.userOptedOut && s.recentIntent &&
+        if (34...36).contains(s.daysSinceTrialStart) && !s.hasSeenDay35 && !s.userOptedOut && s.recentIntent &&
             !s.messageShownToday {
             return .showDay35Final
         }

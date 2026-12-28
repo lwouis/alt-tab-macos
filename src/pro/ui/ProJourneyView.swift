@@ -336,8 +336,8 @@ enum ProActivationPopover {
     static func show() {
         guard popover?.isShown != true else { return }
         close()
-        let popover = AnchoredPopover()
-        popover.behavior = .transient
+        // Reserve the presentation without counting activation as a promotional message.
+        let popover = ProPromptPopover.make()
         self.popover = popover
         let tick = SuccessTickView()
         let title = NSTextField(wrappingLabelWithString: NSLocalizedString("Pro is ready", comment: ""))

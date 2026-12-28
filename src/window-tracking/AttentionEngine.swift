@@ -31,6 +31,7 @@ class AttentionEngine {
         let context = context()
         let outcome = driver.decide(input, context: context)
         guard let target = outcome.wid else { return DispatchOutcome(attention: nil, readPid: outcome.readPid) }
+        PromptActivity.focusChanged()
         Windows.promoteAttentionEvidence(outcome.observedWid ?? target)
         let owner = Windows.byWindowId[target]?.application.process
         TrackingTelemetryRecorder.attentionCommitted(pid: owner?.pid ?? 0, wid: target,

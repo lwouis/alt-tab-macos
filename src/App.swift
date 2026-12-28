@@ -401,6 +401,8 @@ class App: AppCenterApplication {
             Windows.setInitialSelectedAndHoveredWindowIndex()
             // A second shortcut can change the appearance while the panel is still ordered front.
             TilesPanel.shared.alphaValue = 0
+            AnnouncementDelivery.dismiss()
+            PromptActivity.focusChanged()
             ProTransitionManager.shared.onSwitcherShown()
             // TextEdit arrived 13 ms before Finder in C-01. A nonempty launch inventory can still omit the front app.
             let awaitingLaunchInventory = isLaunchSummon && (Windows.list.isEmpty || WindowSurfaceInventory.isDiscoveryPending)
@@ -556,6 +558,7 @@ class App: AppCenterApplication {
         LicenseManager.shared.onAppBecameUsable(accessibility: AccessibilityPermission.status,
                                                screenRecording: ScreenRecordingPermission.status)
         endFirstLaunchWithPopoverOrSettings()
+        AnnouncementDelivery.start()
         if pendingShowSettingsWindow {
             pendingShowSettingsWindow = false
             showSettingsWindow()
@@ -617,6 +620,7 @@ extension App: NSApplicationDelegate {
             if !LicenseManager.shared.isMocked { ProTransitionManager.shared.onProUnlocked() }
         }
         LicenseManager.shared.onStateChanged = { state in
+            AnnouncementDelivery.profileChanged()
             Menubar.refreshLicenseMenuItems()
             if !LicenseManager.shared.isMocked {
                 syncLicenseCookie(state: state)

@@ -24,6 +24,7 @@ final class ScreenLockEvents {
 
     @objc private static func handleUnlocked() {
         Logger.info { "" }
+        PromptActivity.beginSession()
         locked.snapshot = false
         ScreenRecordingPermission.setLocked(false)
         AxObserverRegistry.recoverAll(.unlock)

@@ -73,6 +73,11 @@ final class ProPromptPresentation {
             sessionAvailable && !switcherActive && !onboarding && !competingUI && !fullscreen
         }
 
+        // The reminder preference is Pro-only. A second announcement can follow an announcement, never a Pro reminder.
+        func allowsAnnouncement(sameDayException: @autoclosure () -> Bool) -> Bool {
+            canPresentProactively && (!messageToday || sameDayException())
+        }
+
         func allows(userInitiated: Bool, blockedFeaturePopover: Bool = false) -> Bool {
             guard sessionAvailable, !isPro, (!switcherActive || blockedFeaturePopover), !onboarding else { return false }
             return userInitiated || (canPresentProactively && !optedOut && !messageToday)
