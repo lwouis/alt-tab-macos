@@ -55,9 +55,9 @@ class App: AppCenterApplication {
     /// The switcher UI only exists once permissions are granted. Activating a license through the
     /// `alt-tab://activate` url launches the app and can land its callback before that, so we bail
     /// instead of resetting a UI that isn't built yet (`TilesView.reset` traps on `TilesPanel.shared`).
-    static func resetPreferencesDependentComponents() {
+    static func resetPreferencesDependentComponents(appearanceChanged: Bool = false) {
         guard TilesPanel.shared != nil else { return }
-        TilesView.reset()
+        TilesView.reset(appearanceChanged: appearanceChanged)
     }
 
     static func restart() {

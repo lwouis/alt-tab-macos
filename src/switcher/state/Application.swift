@@ -21,6 +21,7 @@ class Application: NSObject {
     /// Reported in the debug profile: it is the only way to tell a blurry icon caused by a
     /// low-res source apart from one caused by an undersized `maxPossibleAppIconSize`.
     var iconSourcePixels: Int?
+    private var pendingIconGeneration: UInt64?
     var dockLabel: String?
     /// Mirrors of the two `NSRunningApplication` properties this class reads repeatedly. Reading either one
     /// off `runningApplication` triggers a full LaunchServices dynamic-property refresh, and
@@ -63,9 +64,8 @@ class Application: NSObject {
     /// MacOS Big Sur also introduced a constant padding around app icons. It was later increased with Tahoe. We have to crop it
     /// Returns the cropped icon, plus the pixel width of the source representation `NSImage` gave us
     /// (below `sourceWidth` means we upscaled, i.e. the tile will look soft).
-    static func appIconWithoutPadding(_ icon: NSImage?) -> (image: CGImage, sourcePixels: Int)? {
+    static func appIconWithoutPadding(_ icon: NSImage?, finalWidth: CGFloat) -> (image: CGImage, sourcePixels: Int)? {
         guard let icon else { return nil }
-        let finalWidth = max(TilesPanel.maxPossibleAppIconSize.width, TilesPanel.maxPossibleAppIconSize.height)
         // we hardcode cropping values based on a reference 1024 icon, and depending on the macOS version
         let padding = appIconPadding * (finalWidth / (1024 - appIconPadding * 2))
         // we need a bigger image size, since we'll crop to reach finalWidth
@@ -165,14 +165,26 @@ class Application: NSObject {
         }
     }
 
-    func fetchAppIcon() {
-        guard icon == nil else { return }
+    func fetchAppIcon(force: Bool = false) {
+        guard force || icon == nil else { return }
+        let request = Applications.iconRefresh.generation
+        let size = TilesPanel.maxPossibleAppIconSize
+        guard pendingIconGeneration != request, size.width > 0, size.height > 0 else { return }
+        pendingIconGeneration = request
+        let finalWidth = max(size.width, size.height)
         BackgroundWork.screenshotsQueue.addOperation { [weak self] in
-            guard let self, self.icon == nil else { return }
-            let r = Application.appIconWithoutPadding(self.runningApplication.icon)
+            guard let self else { return }
+            let result = Application.appIconWithoutPadding(self.runningApplication.icon, finalWidth: finalWidth)
             DispatchQueue.main.async { [weak self] in
-                self?.icon = r?.image
-                self?.iconSourcePixels = r?.sourcePixels
+                guard let self, self.pendingIconGeneration == request else { return }
+                self.pendingIconGeneration = nil
+                guard Applications.iconRefresh.accepts(request, hasImage: result != nil), let result else { return }
+                guard force || self.icon == nil else { return }
+                self.icon = result.image
+                self.iconSourcePixels = result.sourcePixels
+                if force, let session = SwitcherSession.current {
+                    App.requestPresentation(.layout, for: session)
+                }
             }
         }
     }

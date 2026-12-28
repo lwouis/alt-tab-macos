@@ -1326,16 +1326,12 @@ class Applications {
         return app
     }
 
-    static func updateAppIcons() {
+    static private(set) var iconRefresh = AppIconRefresh()
+
+    static func updateAppIcons(appearanceChanged: Bool, sizeChanged: Bool) {
+        guard iconRefresh.beginIfNeeded(appearanceChanged: appearanceChanged, sizeChanged: sizeChanged) else { return }
         for app in list {
-            BackgroundWork.screenshotsQueue.addOperation { [weak app] in
-                guard let app else { return }
-                let r = Application.appIconWithoutPadding(app.runningApplication.icon)
-                DispatchQueue.main.async { [weak app] in
-                    app?.icon = r?.image
-                    app?.iconSourcePixels = r?.sourcePixels
-                }
-            }
+            app.fetchAppIcon(force: true)
         }
     }
 }

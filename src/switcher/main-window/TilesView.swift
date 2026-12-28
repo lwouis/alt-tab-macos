@@ -370,7 +370,7 @@ class TilesView {
         return view
     }
 
-    static func reset() {
+    static func reset(appearanceChanged: Bool = false) {
         // it would be nicer to remove this whole "reset" logic, and instead update each component to check Appearance properties before showing
         // Maybe in some Appkit willDraw() function that triggers before drawing it
         textMetrics.removeAll(keepingCapacity: true)
@@ -378,12 +378,9 @@ class TilesView {
         Appearance.update()
         // thumbnails are captured continuously. They will pick up the new size on the next cycle
         TilesPanel.updateMaxPossibleThumbnailSize()
-        // app icons are captured once at launch; we need to manually update them if needed
-        let old = TilesPanel.maxPossibleAppIconSize.width
+        let oldWidth = TilesPanel.maxPossibleAppIconSize.width
         TilesPanel.updateMaxPossibleAppIconSize()
-        if old != TilesPanel.maxPossibleAppIconSize.width {
-            Applications.updateAppIcons()
-        }
+        Applications.updateAppIcons(appearanceChanged: appearanceChanged, sizeChanged: oldWidth != TilesPanel.maxPossibleAppIconSize.width)
         updateBackgroundView()
         TilesPanel.shared.contentView = contentView
         // Reuse the pooled tiles instead of reallocating them: recreating freed the tooltip-owning
