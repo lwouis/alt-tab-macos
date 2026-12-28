@@ -21,7 +21,7 @@ through `svg_strings.py`. It feeds temporary source into genstrings; no duplicat
 
 ## Optimization
 
-Run `npx --yes svgo@4.1.0 --config scripts/assets/svgo.config.mjs -f resources/svg-illustrations` after editing. The configuration preserves the text attributes and grouping used by localization, dark appearance and RTL positioning. Do not replace it with the default preset: inherited fonts or transformed clipping groups can change native rendering. Stable localization IDs live in `data-i18n`; internal SVG reference IDs may be shortened.
+Use `python3 scripts/assets/compile_illustrations.py` to share identical paths, gradients, nodes and JPEGs across scenes. Preserve SVG text attributes, IDs and grouping while editing. Moving fonts to a parent or transforming a clipping group can change localization, dark appearance or RTL placement. Run the compiler with `--check` to compare the shipped files byte for byte.
 
 Embed each distinct JPEG once per SVG and reference it locally. Crop photos to their visible region before encoding, rather than storing pixels hidden by `xMidYMid slice`. The current crops use optimized JPEG quality 82 with 4:2:0 chroma subsampling. Size them for the largest native view at 2× Retina density: Settings previews are 496 points wide, Pro comparisons 690, and permission scenes 378. The root's `data-raster-width` records that whole-scene pixel budget. Apply ancestor scales to determine each photo's budget; do not upscale smaller originals. Smaller cards reuse the same standalone SVG, so some downsampling at smaller view sizes is intentional.
 
