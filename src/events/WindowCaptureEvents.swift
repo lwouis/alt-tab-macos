@@ -206,6 +206,15 @@ class WindowCaptureScreenshots {
         }
     }
 
+    /// Runs off main: a WindowServer round trip. Only CGWindowList reports the bounds as drawn in the strip;
+    /// `WindowServerQuery` reports the undistorted ones (measured on macOS 27.2).
+    private static func isInStageManagerStrip(_ wid: CGWindowID, _ size: CGSize) -> Bool {
+        guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, wid) as? [[CFString: Any]])?.first,
+              let bounds = info[kCGWindowBounds] as? NSDictionary,
+              let drawn = CGRect(dictionaryRepresentation: bounds) else { return false }
+        return drawn.width < size.width * 0.9 && drawn.height < size.height * 0.9
+    }
+
     private static func oneTimeCapture(_ scWindow: SCWindow, _ request: CaptureRequest, _ source: RefreshCausedBy, _ isPrioritized: Bool = false) {
         let scaleFactor = request.scaleFactor
         // distinct key per resolution: a preview fetch must not be coalesced away by the thumbnail
@@ -214,6 +223,9 @@ class WindowCaptureScreenshots {
         // [weak window] avoids keeping a closed Window alive while the capture is queued or in-flight with the OS
         Applications.screenshotThrottler.throttleOrProceed(key: "\(keyPrefix)-wid-\(scWindow.windowID)", queue: BackgroundWork.screenshotsQueue, priority: isPrioritized ? .high : .normal) { [weak window = request.window] in
             guard !ActiveWindowCaptures.isTerminating, !ScreenLockEvents.isScreenLocked, let window else { return }
+            // Stage Manager draws strip windows shrunk and tilted, and no capture API we tested undoes it on
+            // macOS 27.2: keep the previous thumbnail
+            guard !isInStageManagerStrip(scWindow.windowID, request.size) else { return }
             let area = captureArea(request, scWindow.windowID)
             let config = SCStreamConfiguration.forWindow(area?.size ?? request.size, scaleFactor, request.fullRes)
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
