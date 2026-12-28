@@ -54,6 +54,11 @@ def validate():
         if actual != languages:
             errors.append(f'{table}: missing languages {sorted(languages - actual)}; extra {sorted(actual - languages)}')
         source = strings(folder / f'en.lproj/{table}.strings')
+        if table == 'ShortcutRecorder':
+            keys = {key for file in folder.glob('*.m')
+                    for key in re.findall(r'SRLoc\(@"([^"]+)"\)', file.read_text())}
+            if keys != set(source):
+                errors.append(f'{table}: missing {sorted(keys - set(source))}, unused {sorted(set(source) - keys)}')
         if table == 'Localizable' and set(source) != set(strings(app / 'Localizable.strings')):
             errors.append('Localizable: English catalog differs from the extracted source')
         for language in sorted(actual):

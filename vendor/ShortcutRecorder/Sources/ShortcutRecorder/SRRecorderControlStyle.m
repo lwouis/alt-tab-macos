@@ -3,7 +3,6 @@
 //  CC BY 4.0
 //
 
-#import <os/trace.h>
 #import <os/activity.h>
 
 #import "SRRecorderControl.h"
@@ -148,7 +147,7 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
     if (aView)
         effectiveSystemAppearance = aView.effectiveAppearance.name;
     else
-        effectiveSystemAppearance = NSAppearance.currentAppearance.name;
+        effectiveSystemAppearance = NSAppearance.currentDrawingAppearance.name;
 
     __auto_type appearance = SRRecorderControlStyleComponentsAppearanceFromSystem(effectiveSystemAppearance);
     __auto_type tint = SRRecorderControlStyleComponentsTintFromSystem(NSColor.currentControlTint);
@@ -185,7 +184,7 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
              @"anAccessibility is outside of the allowed range.");
     NSAssert(anAccessibility == SRRecorderControlStyleComponentsAccessibilityNone ||
              (anAccessibility & SRRecorderControlStyleComponentsAccessibilityNone) == 0, @"None cannot be combined with other accessibility options.");
-    NSAssert(aDirection >= SRRecorderControlStyleComponentsLayoutDirectionUnspecified && aTint < SRRecorderControlStyleComponentsLayoutDirectionMax,
+    NSAssert(aDirection >= SRRecorderControlStyleComponentsLayoutDirectionUnspecified && aDirection < SRRecorderControlStyleComponentsLayoutDirectionMax,
              @"aDirection is outside of the allowed range.");
 
     self = [super init];
@@ -718,17 +717,12 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
 
     __block NSDictionary *info = nil;
     os_activity_initiate("-[SRRecorderControlStyleResourceLoader infoForStyle:]", OS_ACTIVITY_FLAG_DEFAULT, (^{
-        os_trace_debug_with_payload("Fetching info", ^(xpc_object_t d) {
-            xpc_dictionary_set_string(d, "identifier", aStyle.identifier.UTF8String);
-        });
-
         @synchronized (self)
         {
             info = [self->_cache objectForKey:aStyle.identifier];
 
             if (!info)
             {
-                os_trace_debug("Info is not in cache");
                 NSString *resourceName = [NSString stringWithFormat:@"%@-info", aStyle.identifier];
                 NSData *data = [[NSDataAsset alloc] initWithName:resourceName bundle:SRBundle()].data;
 
@@ -785,8 +779,6 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
                 info = [infoInProgress copy];
                 [self->_cache setObject:info forKey:aStyle.identifier];
             }
-            else
-                os_trace_debug("Info is in cache");
         }
     }));
 
@@ -797,10 +789,6 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
 {
     __block NSArray *lookupPrefixes = nil;
     os_activity_initiate("-[SRRecorderControlStyleResourceLoader lookupPrefixesForStyle:]", OS_ACTIVITY_FLAG_DEFAULT, (^{
-        os_trace_debug_with_payload("Fetching lookup prefixes", ^(xpc_object_t d) {
-            xpc_dictionary_set_string(d, "identifier", aStyle.identifier.UTF8String);
-        });
-
         @synchronized (self)
         {
             __auto_type key = [_SRRecorderControlStyleResourceLoaderCacheLookupPrefixesKey new];
@@ -811,7 +799,6 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
 
             if (!lookupPrefixes)
             {
-                os_trace_debug("Lookup prefixes are not in cache");
                 SRRecorderControlStyleComponents *effectiveComponents = aStyle.effectiveComponents;
                 NSComparator cmp = ^NSComparisonResult(SRRecorderControlStyleComponents *a, SRRecorderControlStyleComponents *b) {
                     return [a compare:b relativeToComponents:effectiveComponents];
@@ -826,8 +813,6 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
                 lookupPrefixes = [lookupPrefixes copy];
                 [self->_cache setObject:lookupPrefixes forKey:key];
             }
-            else
-                os_trace_debug("Lookup prefixes are in cache");
         }
     }));
 
@@ -838,11 +823,6 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
 {
     __block NSImage *image = nil;
     os_activity_initiate("-[SRRecorderControlStyleResourceLoader imageNamed:forStyle:]", OS_ACTIVITY_FLAG_DEFAULT, (^{
-        os_trace_debug_with_payload("Fetching image name", ^(xpc_object_t d) {
-            xpc_dictionary_set_string(d, "identifier", aStyle.identifier.UTF8String);
-            xpc_dictionary_set_string(d, "image", aName.UTF8String);
-        });
-
         @synchronized (self)
         {
             __auto_type key = [_SRRecorderControlStyleResourceLoaderCacheImageKey new];
@@ -853,7 +833,6 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
 
             if (!imageNameCache)
             {
-                os_trace_debug("Image name is not in cache");
                 NSString *imageName = nil;
                 BOOL usesSRImage = YES;
 
@@ -883,7 +862,6 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
             }
             else
             {
-                os_trace_debug("Image name is in cache");
                 NSString *imageName = imageNameCache[0];
                 BOOL usesSRImage = [imageNameCache[1] boolValue];
 
@@ -935,15 +913,7 @@ NSUserInterfaceLayoutDirection SRRecorderControlStyleComponentsLayoutDirectionTo
 {
     if (self = [super init])
     {
-        if (anIdentifier)
-            _identifier = [anIdentifier copy];
-        else
-        {
-            if (@available(macOS 10.14, *))
-                _identifier = @"sr-mojave";
-            else
-                _identifier = @"sr-yosemite";
-        }
+        _identifier = [anIdentifier copy] ?: @"sr-mojave";
 
         if (aComponents)
             _preferredComponents = [aComponents copy];

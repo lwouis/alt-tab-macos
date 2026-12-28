@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "ShortcutRecorder",
     defaultLocalization: "en",
-    platforms: [.macOS(.v10_13)],
+    platforms: [.macOS(.v12)],
     products: [
         .library(name: "ShortcutRecorder", type: .static, targets: ["ShortcutRecorder"]),
     ],

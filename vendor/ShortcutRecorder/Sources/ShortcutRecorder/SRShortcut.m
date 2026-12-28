@@ -3,7 +3,7 @@
 //  CC BY 4.0
 //
 
-#import <os/trace.h>
+#import <os/log.h>
 
 #import "SRCommon.h"
 #import "SRKeyCodeTransformer.h"
@@ -43,7 +43,7 @@ NSString *const SRShortcutCharactersIgnoringModifiers = SRShortcutKeyCharactersI
     __auto_type eventType = aKeyboardEvent.type;
     if (((1 << eventType) & (NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged)) == 0)
     {
-        os_trace_error("#Error aKeyboardEvent must be either NSEventTypeKeyUp, NSEventTypeKeyDown or NSEventTypeFlagsChanged, but got %lu", aKeyboardEvent.type);
+        os_log_error(OS_LOG_DEFAULT, "aKeyboardEvent must be either NSEventTypeKeyUp, NSEventTypeKeyDown or NSEventTypeFlagsChanged, but got %lu", aKeyboardEvent.type);
         return nil;
     }
 
@@ -77,7 +77,7 @@ NSString *const SRShortcutCharactersIgnoringModifiers = SRShortcutKeyCharactersI
             if (!NSThread.isMainThread)
             {
                 NSParameterAssert(NO);
-                os_trace_error("#Error #Developer AppKit failed to extract characters because it is used in non-main thread");
+                os_log_error(OS_LOG_DEFAULT, "AppKit failed to extract characters because it is used in non-main thread");
             }
             else
                 @throw;
@@ -224,13 +224,16 @@ NSString *const SRShortcutCharactersIgnoringModifiers = SRShortcutKeyCharactersI
 
 - (NSString *)readableStringRepresentation:(BOOL)isASCII
 {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    if (isASCII)
-        return SRReadableASCIIStringForCocoaModifierFlagsAndKeyCode(self.modifierFlags, self.keyCode);
-    else
-        return SRReadableStringForCocoaModifierFlagsAndKeyCode(self.modifierFlags, self.keyCode);
-#pragma clang diagnostic pop
+    SRKeyCodeTransformer *transformer = isASCII ? SRASCIILiteralKeyCodeTransformer.sharedTransformer
+                                               : SRLiteralKeyCodeTransformer.sharedTransformer;
+    NSString *key = [transformer transformedValue:@(self.keyCode)] ?: [NSString stringWithFormat:@"<%hu>", self.keyCode];
+    // These prefixes are also persisted in preferences. Keep the existing hyphenated spelling.
+    return [NSString stringWithFormat:@"%@%@%@%@%@",
+            (self.modifierFlags & NSEventModifierFlagCommand ? @"Command-" : @""),
+            (self.modifierFlags & NSEventModifierFlagOption ? @"Option-" : @""),
+            (self.modifierFlags & NSEventModifierFlagControl ? @"Control-" : @""),
+            (self.modifierFlags & NSEventModifierFlagShift ? @"Shift-" : @""),
+            key];
 }
 
 
@@ -442,9 +445,6 @@ NSString *const SRShortcutCharactersIgnoringModifiers = SRShortcutKeyCharactersI
 
 - (UInt32)carbonKeyCode
 {
-//    if (self.keyCode == SRKeyCodeNone)
-//        os_trace_error("#Critical SRKeyCodeNone has no representation in Carbon");
-
     return self.keyCode;
 }
 
@@ -472,57 +472,10 @@ NSString *const SRShortcutCharactersIgnoringModifiers = SRShortcutKeyCharactersI
         case SRKeyCodeF18:
         case SRKeyCodeF19:
         case SRKeyCodeF20:
-            return SRCocoaToCarbonFlags(self.modifierFlags) | NSFunctionKeyMask;
+            return SRCocoaToCarbonFlags(self.modifierFlags) | NSEventModifierFlagFunction;
         default:
             return SRCocoaToCarbonFlags(self.modifierFlags);
     }
 }
 
 @end
-
-
-NSString *SRReadableStringForCocoaModifierFlagsAndKeyCode(NSEventModifierFlags aModifierFlags, SRKeyCode aKeyCode)
-{
-    SRKeyCodeTransformer *t = [SRKeyCodeTransformer sharedPlainTransformer];
-    NSString *c = [t transformedValue:@(aKeyCode)];
-
-    if (!c)
-        c = [NSString stringWithFormat:@"<%hu>", aKeyCode];
-
-    return [NSString stringWithFormat:@"%@%@%@%@%@",
-                                      (aModifierFlags & NSEventModifierFlagCommand ? SRLoc(@"Command-") : @""),
-                                      (aModifierFlags & NSEventModifierFlagOption ? SRLoc(@"Option-") : @""),
-                                      (aModifierFlags & NSEventModifierFlagControl ? SRLoc(@"Control-") : @""),
-                                      (aModifierFlags & NSEventModifierFlagShift ? SRLoc(@"Shift-") : @""),
-                                      c];
-}
-
-
-NSString *SRReadableASCIIStringForCocoaModifierFlagsAndKeyCode(NSEventModifierFlags aModifierFlags, SRKeyCode aKeyCode)
-{
-    SRKeyCodeTransformer *t = [SRKeyCodeTransformer sharedPlainASCIITransformer];
-    NSString *c = [t transformedValue:@(aKeyCode)];
-
-    if (!c)
-        c = [NSString stringWithFormat:@"<%hu>", aKeyCode];
-
-    return [NSString stringWithFormat:@"%@%@%@%@%@",
-            (aModifierFlags & NSEventModifierFlagCommand ? SRLoc(@"Command-") : @""),
-            (aModifierFlags & NSEventModifierFlagOption ? SRLoc(@"Option-") : @""),
-            (aModifierFlags & NSEventModifierFlagControl ? SRLoc(@"Control-") : @""),
-            (aModifierFlags & NSEventModifierFlagShift ? SRLoc(@"Shift-") : @""),
-            c];
-}
-
-
-BOOL SRKeyCodeWithFlagsEqualToKeyEquivalentWithFlags(SRKeyCode aKeyCode,
-                                                     NSEventModifierFlags aKeyCodeFlags,
-                                                     NSString *aKeyEquivalent,
-                                                     NSEventModifierFlags aKeyEquivalentModifierFlags)
-{
-    SRShortcut *s = [[SRShortcut alloc] initWithCode:aKeyCode
-                                       modifierFlags:aKeyCodeFlags
-                                          characters:nil
-                         charactersIgnoringModifiers:nil];
-    return [s isEqualToKeyEquivalent:aKeyEquivalent withModifierFlags:aKeyEquivalentModifierFlags];
-}

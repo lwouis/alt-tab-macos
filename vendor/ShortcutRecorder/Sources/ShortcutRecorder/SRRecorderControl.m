@@ -5,11 +5,10 @@
 
 #import <limits.h>
 #import <objc/runtime.h>
-#import <os/trace.h>
+#import <os/log.h>
 #import <os/activity.h>
 
 #import "SRRecorderControl.h"
-#import "SRShortcutAction.h"
 #import "SRKeyCodeTransformer.h"
 #import "SRModifierFlagsTransformer.h"
 
@@ -91,7 +90,6 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
     _mouseTrackingButtonTag = _SRRecorderControlInvalidButtonTag;
     _cancelButtonToolTipTag = NSIntegerMax;
     _clearButtonToolTipTag = NSIntegerMax;
-    _pausesGlobalShortcutMonitorWhileRecording = YES;
 
     _notifyStyle = [NSInvocation invocationWithMethodSignature:[SRRecorderControlStyle instanceMethodSignatureForSelector:@selector(recorderControlAppearanceDidChange:)]];
     _notifyStyle.selector = @selector(recorderControlAppearanceDidChange:);
@@ -242,7 +240,7 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
     // Backward compatibility with Shortcut Recorder 2
     else if ([newObjectValue isKindOfClass:NSDictionary.class] && _objectValue == nil)
     {
-        NSLog(@"WARNING: Shortcut Recroder 2 compatibility mode enabled. Getters of objectValue and NSValueBinding will return an instance of NSDictionary.");
+        NSLog(@"WARNING: Shortcut Recorder 2 compatibility mode enabled. Getters of objectValue and NSValueBinding will return an instance of NSDictionary.");
         _isCompatibilityModeEnabled = YES;
         newObjectValue = [SRShortcut shortcutWithDictionary:(NSDictionary *)newObjectValue];
     }
@@ -571,9 +569,6 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
         [self updateTrackingAreas];
         self.toolTip = _SRIfRespondsGet(self.style, recordingTooltip, SRLoc(@"Type shortcut"));
 
-        if (self.pausesGlobalShortcutMonitorWhileRecording)
-            [SRGlobalShortcutMonitor.sharedMonitor pause];
-
         NSDictionary *bindingInfo = [self infoForBinding:NSValueBinding];
         if (bindingInfo)
         {
@@ -644,9 +639,6 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
         [self updateLabelConstraints];
         [self updateTrackingAreas];
         self.toolTip = _SRIfRespondsGet(self.style, normalTooltip, SRLoc(@"Click to record shortcut"));
-
-        if (self.pausesGlobalShortcutMonitorWhileRecording)
-            [SRGlobalShortcutMonitor.sharedMonitor resume];
 
         NSDictionary *bindingInfo = [self infoForBinding:NSValueBinding];
         if (bindingInfo)
@@ -750,13 +742,10 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
 
     if (left && center && right)
     {
-        os_trace_debug("#Developer drawing background using images");
-        NSDrawThreePartImage(backgroundFrame, left, center, right, NO, NSCompositeSourceOver, 1.0, self.isFlipped);
+        NSDrawThreePartImage(backgroundFrame, left, center, right, NO, NSCompositingOperationSourceOver, 1.0, self.isFlipped);
     }
     else
     {
-        os_trace_debug("#Developer drawing background using color");
-
         if (self.isOpaque)
             [NSColor.windowBackgroundColor setFill];
         else
@@ -843,7 +832,7 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
         return;
 
     [NSGraphicsContext saveGraphicsState];
-    [image drawInRect:cancelButtonFrame fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    [image drawInRect:cancelButtonFrame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
     [NSGraphicsContext restoreGraphicsState];
 }
 
@@ -867,7 +856,7 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
         return;
 
     [NSGraphicsContext saveGraphicsState];
-    [image drawInRect:clearButtonFrame fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    [image drawInRect:clearButtonFrame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
     [NSGraphicsContext restoreGraphicsState];
 }
 
@@ -969,19 +958,14 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
         ([boundObject isKindOfClass:NSUserDefaults.class] || [boundObject isKindOfClass:NSUserDefaultsController.class]) &&
         [aValue isKindOfClass:SRShortcut.class])
     {
-        os_trace_error("#Error The control is bound to NSUserDefaults but is not transformed into an allowed CFPreferences value");
-        NSLog(@"WARNING: Shortcut Recroder 2 compatibility mode enabled. Getters of objectValue and NSValueBinding will return an instance of NSDictionary.");
+        os_log_error(OS_LOG_DEFAULT, "The control is bound to NSUserDefaults but is not transformed into an allowed CFPreferences value");
+        NSLog(@"WARNING: Shortcut Recorder 2 compatibility mode enabled. Getters of objectValue and NSValueBinding will return an instance of NSDictionary.");
         _isCompatibilityModeEnabled = YES;
 
         aValue = [aValue dictionaryRepresentation];
     }
 
     [boundObject setValue:aValue forKeyPath:boundKeyPath];
-}
-
-- (void)controlTintDidChange:(NSNotification *)aNotification
-{
-    [self scheduleControlViewAppearanceDidChange:aNotification];
 }
 
 - (void)accessibilityDisplayOptionsDidChange:(NSNotification *)aNotification
@@ -1004,17 +988,17 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
 {
     if (!self.enabled)
     {
-        os_trace_debug("The control is disabled");
+        os_log_debug(OS_LOG_DEFAULT, "The control is disabled");
         return NO;
     }
     else if (self.window.firstResponder != self)
     {
-        os_trace_debug("The control is not the first responder");
+        os_log_debug(OS_LOG_DEFAULT, "The control is not the first responder");
         return NO;
     }
     else if (self->_mouseTrackingButtonTag != _SRRecorderControlInvalidButtonTag)
     {
-        os_trace_debug("The control is tracking %lu", self->_mouseTrackingButtonTag);
+        os_log_debug(OS_LOG_DEFAULT, "The control is tracking %lu", self->_mouseTrackingButtonTag);
         return NO;
     }
     else
@@ -1044,18 +1028,18 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
         {
             if (DelegateCanRecordShortcut(aShortcut))
             {
-                os_trace_debug("Valid and accepted shortcut");
+                os_log_debug(OS_LOG_DEFAULT, "Valid and accepted shortcut");
                 result = YES;
             }
             else
             {
-                os_trace_debug("Delegate rejected");
+                os_log_debug(OS_LOG_DEFAULT, "Delegate rejected");
                 result = NO;
             }
         }
         else
         {
-            os_trace_debug("Modifier flags %lu rejected", aShortcut.modifierFlags);
+            os_log_debug(OS_LOG_DEFAULT, "Modifier flags %lu rejected", aShortcut.modifierFlags);
             result = NO;
         }
     });
@@ -1266,7 +1250,7 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
 - (NSString *)stringValue
 {
     if (!_objectValue)
-        return SRLoc(@"");
+        return @"";
 
     __auto_type layoutDirection = self.stringValueRespectsUserInterfaceLayoutDirection ? self.userInterfaceLayoutDirection : NSUserInterfaceLayoutDirectionLeftToRight;
     NSString *flags = [SRSymbolicModifierFlagsTransformer.sharedTransformer transformedValue:@(_objectValue.modifierFlags)
@@ -1506,9 +1490,6 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
         [NSNotificationCenter.defaultCenter removeObserver:self
                                                       name:NSWindowDidResignKeyNotification
                                                     object:self.window];
-        [NSNotificationCenter.defaultCenter removeObserver:self
-                                                      name:NSControlTintDidChangeNotification
-                                                    object:NSApp];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self
                                                                   name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
                                                                 object:nil];
@@ -1520,10 +1501,6 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
                                                selector:@selector(endRecording)
                                                    name:NSWindowDidResignKeyNotification
                                                  object:aWindow];
-        [NSNotificationCenter.defaultCenter addObserver:self
-                                               selector:@selector(controlTintDidChange:)
-                                                   name:NSControlTintDidChangeNotification
-                                                 object:NSApp];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
                                                            selector:@selector(accessibilityDisplayOptionsDidChange:) name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
                                                              object:nil];
@@ -1732,14 +1709,14 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
             {
                 // This shouldn't really happen ever, but was rarely observed.
                 // See https://github.com/Kentzo/ShortcutRecorder/issues/40
-                os_trace_debug("Invalid key code");
+                os_log_debug(OS_LOG_DEFAULT, "Invalid key code");
                 result = NO;
             }
             else if (self.allowsEscapeToCancelRecording &&
                 anEvent.keyCode == SRKeyCodeEscape &&
                 (anEvent.modifierFlags & SRCocoaModifierFlagsMask) == 0)
             {
-                os_trace_debug("Cancel via Esc");
+                os_log_debug(OS_LOG_DEFAULT, "Cancel via Esc");
                 [self endRecording];
                 result = YES;
             }
@@ -1747,7 +1724,7 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
                     (anEvent.keyCode == SRKeyCodeDelete || anEvent.keyCode == SRKeyCodeForwardDelete) &&
                     (anEvent.modifierFlags & SRCocoaModifierFlagsMask) == 0)
             {
-                os_trace_debug("Clear via Delete");
+                os_log_debug(OS_LOG_DEFAULT, "Clear via Delete");
                 [self clearAndEndRecording];
                 result = YES;
             }
@@ -1768,7 +1745,7 @@ static void *_SRStyleGuideObservingContext = &_SRStyleGuideObservingContext;
         }
         else if (anEvent.keyCode == SRKeyCodeSpace)
         {
-            os_trace_debug("Begin recording via Space");
+            os_log_debug(OS_LOG_DEFAULT, "Begin recording via Space");
             result = [self beginRecording];
         }
         else

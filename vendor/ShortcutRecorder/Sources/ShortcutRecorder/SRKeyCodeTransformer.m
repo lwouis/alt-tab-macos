@@ -3,7 +3,7 @@
 //  CC BY 4.0
 //
 
-#import <os/trace.h>
+#import <os/log.h>
 #import <os/activity.h>
 
 #import "SRCommon.h"
@@ -172,7 +172,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
 
     if (!inputSource)
     {
-        os_trace_error("#Critical Failed to create an input source");
+        os_log_error(OS_LOG_DEFAULT, "Failed to create an input source");
         return nil;
     }
 
@@ -190,7 +190,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
                                                                         keyCode:aKeyCode];
         }
         else
-            os_trace_error("#Error Input source misses an ID");
+            os_log_error(OS_LOG_DEFAULT, "Input source misses an ID");
     }
 
     @synchronized (self)
@@ -202,12 +202,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
             translation = [_translationCache objectForKey:cacheKey];
 
             if (translation)
-            {
-                os_trace_debug("Translation cache hit");
                 return translation;
-            }
-            else
-                os_trace_debug("Translation cache miss");
         }
 
         CFDataRef layoutData = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData);
@@ -230,15 +225,14 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
             }
             if (!layoutData)
             {
-                os_trace_error("#Critical No keyboard layout data available, even US fallback failed");
+                os_log_error(OS_LOG_DEFAULT, "No keyboard layout data available, even US fallback failed");
                 return nil;
             }
-            os_trace_debug("Using US layout fallback (no ASCII-capable keyboard layout enabled)");
+            os_log_debug(OS_LOG_DEFAULT, "Using US layout fallback (no ASCII-capable keyboard layout enabled)");
         }
         const UCKeyboardLayout *keyLayout = (const UCKeyboardLayout *)CFDataGetBytePtr(layoutData);
-        static const UniCharCount MaxLength = 255;
         UniCharCount actualLength = 0;
-        UniChar chars[MaxLength] = {0};
+        UniChar chars[255] = {0};
         UInt32 deadKeyState = 0;
         OSStatus error = UCKeyTranslate(keyLayout,
                                         aKeyCode,
@@ -252,17 +246,11 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
                                         chars);
         if (error != noErr)
         {
-            os_trace_error("#Error Unable to translate keyCode %hu and modifierFlags %lu: %d",
-                           aKeyCode,
-                           anImplicitModifierFlags,
-                           error);
+            os_log_error(OS_LOG_DEFAULT, "Unable to translate a key (status %d)", error);
             return nil;
         }
         else if (actualLength == 0)
         {
-            os_trace_debug("#Error No translation exists for keyCode %hu and modifierFlags %lu",
-                           aKeyCode,
-                           anImplicitModifierFlags);
             return nil;
         }
 
@@ -311,7 +299,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
 
     if (!inputSource)
     {
-        os_trace_error("#Critical Failed to create an input source");
+        os_log_error(OS_LOG_DEFAULT, "Failed to create an input source");
         return nil;
     }
 
@@ -321,7 +309,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
 
     if (!sourceIdentifier)
     {
-        os_trace_error("#Error Input source misses an ID");
+        os_log_error(OS_LOG_DEFAULT, "Input source misses an ID");
         return nil;
     }
 
@@ -330,7 +318,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
         if ([_inputSourceIdentifier isEqualToString:sourceIdentifier])
             return _translationToKeyCode[aTranslation];
 
-        os_trace_debug("Updating translation -> key code mapping");
+        os_log_debug(OS_LOG_DEFAULT, "Updating translation -> key code mapping");
 
         __auto_type knownKeyCodes = SRKeyCodeTransformer.knownKeyCodes;
         NSMutableDictionary *newTranslationToKeyCode = [NSMutableDictionary dictionaryWithCapacity:knownKeyCodes.count];
@@ -970,7 +958,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
     os_activity_initiate("Key Code -> Literal", OS_ACTIVITY_FLAG_DEFAULT, ^{
         if (![aValue isKindOfClass:NSNumber.class])
         {
-            os_trace_error("#Error Invalid key code");
+            os_log_error(OS_LOG_DEFAULT, "Invalid key code");
             return;
         }
 
@@ -1020,7 +1008,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
     os_activity_initiate("Key Code -> Symbol", OS_ACTIVITY_FLAG_DEFAULT, ^{
         if (![aValue isKindOfClass:NSNumber.class])
         {
-            os_trace_error("#Error Invalid key code");
+            os_log_error(OS_LOG_DEFAULT, "Invalid key code");
             return;
         }
 
@@ -1070,7 +1058,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
     os_activity_initiate("Key Code -> ASCII Literal", OS_ACTIVITY_FLAG_DEFAULT, ^{
         if (![aValue isKindOfClass:NSNumber.class])
         {
-            os_trace_error("#Error Invalid key code");
+            os_log_error(OS_LOG_DEFAULT, "Invalid key code");
             return;
         }
 
@@ -1096,7 +1084,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
     os_activity_initiate("ASCII Literal -> Key Code", OS_ACTIVITY_FLAG_DEFAULT, ^{
         if (![aValue isKindOfClass:NSString.class] || !aValue.length)
         {
-            os_trace_error("#Error Invalid ASCII literal");
+            os_log_error(OS_LOG_DEFAULT, "Invalid ASCII literal");
             return;
         }
 
@@ -1307,7 +1295,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
 
     if (!result)
     {
-        os_trace_error("#Error Invalid value for reverse transformation");
+        os_log_error(OS_LOG_DEFAULT, "Invalid value for reverse transformation");
     }
 
     return result;
@@ -1350,7 +1338,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
     os_activity_initiate("Key Code -> ASCII Symbol", OS_ACTIVITY_FLAG_DEFAULT, ^{
         if (![aValue isKindOfClass:NSNumber.class])
         {
-            os_trace_error("#Error Invalid key code");
+            os_log_error(OS_LOG_DEFAULT, "Invalid key code");
             return;
         }
 
@@ -1376,7 +1364,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
     os_activity_initiate("ASCII Symbol -> Key Code", OS_ACTIVITY_FLAG_DEFAULT, ^{
         if (![aValue isKindOfClass:NSString.class] || aValue.length > 1)
         {
-            os_trace_error("#Error Invalid ASCII symbol");
+            os_log_error(OS_LOG_DEFAULT, "Invalid ASCII symbol");
             return;
         }
 
@@ -1532,7 +1520,7 @@ typedef TISInputSourceRef (*_SRKeyCodeTransformerCacheInputSourceCreate)(void);
     });
 
     if (!result)
-        os_trace_error("#Error Invalid value for reverse transformation");
+        os_log_error(OS_LOG_DEFAULT, "Invalid value for reverse transformation");
 
     return result;
 }

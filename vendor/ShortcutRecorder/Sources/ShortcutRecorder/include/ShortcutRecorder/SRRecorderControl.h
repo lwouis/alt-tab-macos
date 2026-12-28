@@ -116,16 +116,6 @@ IB_DESIGNABLE
 @property IBInspectable BOOL allowsDeleteToClearShortcutAndEndRecording;
 
 /*!
- If YES, the shared global shortcut monitor is paused for the duration of the recording.
-
- @discussion
- Defaults to YES.
-
- @seealso SRShortcutAction
- */
-@property IBInspectable BOOL pausesGlobalShortcutMonitorWhileRecording;
-
-/*!
  Whether the string value respects the user interface layout direction.
 
  @discussion
@@ -464,9 +454,7 @@ NS_SWIFT_NAME(RecorderControlDelegate)
 
  @param  aShortcut The shortcut that was recorded.
 
- @return YES if the shortcut can be recoded; otherwise, NO.
-
- @seealso SRShortcutValidator
+ @return YES if the shortcut can be recorded; otherwise, NO.
  */
 - (BOOL)recorderControl:(SRRecorderControl *)aControl canRecordShortcut:(SRShortcut *)aShortcut;
 
