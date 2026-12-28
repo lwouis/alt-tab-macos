@@ -26,6 +26,7 @@
 #import "SPUAppcastItemStateResolver.h"
 #import "SPUAppcastItemStateResolver+Private.h"
 #import "SPUAppcastItemState.h"
+#import "SPUInstallationType.h"
 #import "SUSignatureVerifier.h"
 #import "SPUExtractSignedFeed.h"
 #import "SUSignatures.h"
@@ -40,6 +41,10 @@
 
 @interface SUAppcastDriver () <SPUDownloadDriverDelegate>
 @end
+
+#if SPARKLE_BUILD_PACKAGE_SUPPORT
+static BOOL loggedPackageUpdateWithUnsignedFeedWarning = NO;
+#endif
 
 @implementation SUAppcastDriver
 {
@@ -195,7 +200,18 @@
         
         return;
     }
-    
+
+    if (appcastSigningValidationStatus == SPUAppcastSigningValidationStatusSucceeded && _host.requiresFeedBundleIdentifier) {
+        NSString *hostBundleIdentifier = _host.bundle.bundleIdentifier;
+        if (hostBundleIdentifier == nil || ![loadedAppcast.bundleIdentifiers containsObject:hostBundleIdentifier]) {
+            NSError *bundleIdentifierError = [NSError errorWithDomain:SUSparkleErrorDomain code:SUAppcastParseError userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"The update feed is rejected because %@ is enabled and no %@ element in the feed matches the bundle identifier %@.", SURequireFeedBundleIdentifierKey, SUAppcastElementBundleIdentifier, hostBundleIdentifier] }];
+
+            [delegate didFailToFetchAppcastWithError:[NSError errorWithDomain:SUSparkleErrorDomain code:SUAppcastParseError userInfo:@{ NSLocalizedDescriptionKey: SULocalizedStringFromTableInBundle(@"An error occurred while parsing the update feed.", SPARKLE_TABLE, SUSparkleBundle(), nil), NSUnderlyingErrorKey: bundleIdentifierError }]];
+
+            return;
+        }
+    }
+
     // Now process the loaded appcast and find a suitable update item
     
     [delegate didFinishLoadingAppcast:loadedAppcast];
@@ -251,6 +267,25 @@
     
     // Check if we found a new suitable update
     if ([self isItemNewer:finalPrimaryItem]) {
+#if SPARKLE_BUILD_PACKAGE_SUPPORT
+        SUAppcastItem *regularItem = (finalSecondaryItem != nil) ? finalSecondaryItem : finalPrimaryItem;
+        BOOL packageUpdate = ![regularItem.installationType isEqualToString:SPUInstallationTypeApplication];
+        
+        if (packageUpdate && !_host.allowsPackageUpdates) {
+            NSError *packageUpdateError = [NSError errorWithDomain:SUSparkleErrorDomain code:SUAppcastParseError userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"The update %@ is rejected because it is a package based update and %@ is disabled for %@.", regularItem.displayVersionString, SUAllowsPackageUpdatesKey, _host.name] }];
+            
+            [delegate didFailToFetchAppcastWithError:[NSError errorWithDomain:SUSparkleErrorDomain code:SUAppcastParseError userInfo:@{ NSLocalizedDescriptionKey: SULocalizedStringFromTableInBundle(@"An error occurred while parsing the update feed.", SPARKLE_TABLE, SUSparkleBundle(), nil), NSUnderlyingErrorKey: packageUpdateError }]];
+            
+            return;
+        }
+        
+        if (packageUpdate && !loggedPackageUpdateWithUnsignedFeedWarning && regularItem.signingValidationStatus == SPUAppcastSigningValidationStatusSkipped && [_host.bundle isEqualTo:[NSBundle mainBundle]]) {
+            SULog(SULogLevelError, @"Warning: Found a package based update for %@ but the feed is not signed. It is strongly recommended to enable %@ and sign your feed when distributing package based updates. Other products that use the same Sparkle signing keys should also sign their feeds, or set %@ to NO if they do not distribute package based updates. Visit Sparkle's documentation for more information: https://sparkle-project.org/documentation#signing-feeds", _host.name, SURequireSignedFeedKey, SUAllowsPackageUpdatesKey);
+            
+            loggedPackageUpdateWithUnsignedFeedWarning = YES;
+        }
+        
+#endif
         [delegate didFindValidUpdateWithAppcastItem:finalPrimaryItem secondaryAppcastItem:finalSecondaryItem];
         return;
     }

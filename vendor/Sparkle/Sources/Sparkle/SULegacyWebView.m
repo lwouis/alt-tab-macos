@@ -109,7 +109,7 @@
     }
 }
 
-- (void)webView:(WebView *)__unused sender decidePolicyForNavigationAction:(NSDictionary *)__unused actionInformation request:(NSURLRequest *)request frame:(WebFrame *)__unused frame decisionListener:(id<WebPolicyDecisionListener>)listener
+- (void)webView:(WebView *)__unused sender decidePolicyForNavigationAction:(NSDictionary *)actionInformation request:(NSURLRequest *)request frame:(WebFrame *)__unused frame decisionListener:(id<WebPolicyDecisionListener>)listener
 {
     NSURL *requestURL = request.URL;
     BOOL isAboutBlank = NO;
@@ -124,7 +124,8 @@
 
     // Ensure we are finished loading
     if (_completionHandler == nil) {
-        if (requestURL && !isAboutBlank) {
+        NSNumber *navigationType = actionInformation[WebActionNavigationTypeKey];
+        if (requestURL && !isAboutBlank && navigationType.integerValue == WebNavigationTypeLinkClicked) {
             [[NSWorkspace sharedWorkspace] openURL:requestURL];
         }
 

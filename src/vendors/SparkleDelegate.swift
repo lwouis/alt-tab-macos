@@ -29,6 +29,9 @@ class SparkleDelegate: NSObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, didFinishLoading appcast: SUAppcast) {
+        // Sparkle can offer a recovery update after prolonged validation failures.
+        // An unverified feed must neither replace nor withdraw a trusted schedule.
+        guard appcast.signingValidationStatus == .succeeded else { return }
         let announcement = appcast.items.first?.propertiesDictionary["altTabAnnouncement"] as? String
         DispatchQueue.main.async { AnnouncementDelivery.appcast(announcement) }
     }

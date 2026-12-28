@@ -100,6 +100,15 @@ if [ "$(plutil -extract CFBundleIdentifier raw "$plist")" != "org.sparkle-projec
     plutil -replace CFBundleIdentifier -string "org.sparkle-project.Sparkle" "$plist"
 fi
 
+# SwiftPM generates the framework plist. Advertise the actual embedded Sparkle
+# version, as used by Sparkle's own tools, even when the host overrides its build.
+for field in CFBundleVersion CFBundleShortVersionString; do
+    value="$(plutil -extract "$field" raw "$SPARKLE_VERSIONED/Updater.app/Contents/Info.plist")"
+    if [ "$(plutil -extract "$field" raw "$plist" 2>/dev/null || true)" != "$value" ]; then
+        plutil -replace "$field" -string "$value" "$plist"
+    fi
+done
+
 # Re-seal Sparkle.framework so its _CodeSignature/CodeResources reflects our CFBundleIdentifier
 # rewrite + the helper/resource copies above. We don't have to sign Updater.app / Autoupdate —
 # those are pre-signed with the maintainer's Developer ID at vendor time (see

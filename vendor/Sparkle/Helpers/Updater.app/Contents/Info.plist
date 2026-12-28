@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>BuildMachineOSBuild</key>
-	<string>25D125</string>
+	<string>26C62</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
@@ -41,7 +41,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.9.1</string>
+	<string>2.11.1</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleSupportedPlatforms</key>
@@ -49,27 +49,27 @@
 		<string>MacOSX</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>2054</string>
+	<string>2070</string>
 	<key>DTCompiler</key>
 	<string>com.apple.compilers.llvm.clang.1_0</string>
 	<key>DTPlatformBuild</key>
-	<string>25C57</string>
+	<string>26C57</string>
 	<key>DTPlatformName</key>
 	<string>macosx</string>
 	<key>DTPlatformVersion</key>
-	<string>26.2</string>
+	<string>27.3</string>
 	<key>DTSDKBuild</key>
-	<string>25C57</string>
+	<string>26C57</string>
 	<key>DTSDKName</key>
-	<string>macosx26.2</string>
+	<string>macosx27.3</string>
 	<key>DTXcode</key>
-	<string>2620</string>
+	<string>2730</string>
 	<key>DTXcodeBuild</key>
-	<string>17C52</string>
+	<string>27C47</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>10.13</string>
+	<string>12.0</string>
 	<key>LSUIElement</key>
 	<string>1</string>
 	<key>NSPrincipalClass</key>

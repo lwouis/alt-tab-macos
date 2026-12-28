@@ -43,6 +43,7 @@ SUCodeSigningVerifierDefinitionAttribute
 
 + (NSString * _Nullable)teamIdentifierAtURL:(NSURL *)url;
 + (NSString * _Nullable)teamIdentifierFromMainExecutable;
++ (BOOL)mainExecutableIsAdHocSigned;
 
 + (SUValidateConnectionStatus)validateConnection:(NSXPCConnection *)connection error:(NSError * __autoreleasing *)error;
 

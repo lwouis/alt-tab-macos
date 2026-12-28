@@ -255,7 +255,7 @@ static void SPULoadWebContent(BOOL allowsExternalReferences, WKUserContentContro
     } else {
         // Ensure we're finished loading
         if (_completionHandler == nil) {
-            if (!isAboutBlank) {
+            if (!isAboutBlank && navigationAction.navigationType == WKNavigationTypeLinkActivated) {
                 [[NSWorkspace sharedWorkspace] openURL:requestURL];
             }
             

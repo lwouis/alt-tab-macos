@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "Sparkle",
     defaultLocalization: "en",
-    platforms: [.macOS(.v10_13)],
+    platforms: [.macOS(.v12)],
     products: [
         .library(name: "Sparkle", type: .dynamic, targets: ["Sparkle"]),
     ],
@@ -13,7 +13,6 @@ let package = Package(
             name: "Sparkle",
             path: "Sources/Sparkle",
             resources: [
-                .process("SUStatus.xib"),
                 .process("SUUpdateAlert.xib"),
                 .process("SUUpdatePermissionPrompt.xib"),
                 .process("ReleaseNotesColorStyle.css"),
@@ -52,8 +51,8 @@ let package = Package(
                 .define("GENERATE_APPCAST_BUILD_LEGACY_DSA_SUPPORT", to: "0"),
                 // String constants the library references at runtime. We don't embed XPC services.
                 .define("SPARKLE_BUNDLE_IDENTIFIER", to: "\"org.sparkle-project.Sparkle\""),
-                .define("CURRENT_PROJECT_VERSION", to: "\"2054\""),
-                .define("MARKETING_VERSION", to: "\"2.9.1\""),
+                .define("CURRENT_PROJECT_VERSION", to: "\"2070\""),
+                .define("MARKETING_VERSION", to: "\"2.11.1\""),
                 .define("SPARKLE_RELAUNCH_TOOL_NAME", to: "\"Autoupdate\""),
                 .define("SPARKLE_INSTALLER_PROGRESS_TOOL_NAME", to: "\"Updater\""),
                 .define("SPARKLE_INSTALLER_PROGRESS_TOOL_BUNDLE_ID", to: "\"org.sparkle-project.Sparkle.Updater\""),

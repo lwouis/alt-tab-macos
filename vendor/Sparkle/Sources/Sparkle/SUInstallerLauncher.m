@@ -31,20 +31,22 @@
 #endif
 
 @implementation SUInstallerLauncher
+{
+    BOOL _restrictHostBundleToContainingBundle;
+}
+
+- (instancetype)initWithRestrictingHostBundleToContainingBundle:(BOOL)restrictHostBundleToContainingBundle
+{
+    self = [super init];
+    if (self != nil) {
+        _restrictHostBundleToContainingBundle = restrictHostBundleToContainingBundle;
+    }
+    return self;
+}
 
 - (BOOL)submitProgressToolAtPath:(NSString *)progressToolPath withHostBundle:(NSBundle *)hostBundle inSystemDomainForInstaller:(BOOL)inSystemDomainForInstaller SPU_OBJC_DIRECT
 {
-    SUFileManager *fileManager = [[SUFileManager alloc] init];
-    
-    NSURL *progressToolURL = [NSURL fileURLWithPath:progressToolPath];
-    
-    NSError *quarantineError = nil;
-    if (![fileManager releaseItemFromQuarantineAtRootURL:progressToolURL error:&quarantineError]) {
-        // This may or may not be a fatal error depending on if the process is sandboxed or not
-        SULog(SULogLevelError, @"Failed to release quarantine on installer at %@ with error %@", progressToolPath, quarantineError);
-    }
-    
-    NSString *executablePath = [[NSBundle bundleWithURL:progressToolURL] executablePath];
+    NSString *executablePath = [[NSBundle bundleWithPath:progressToolPath] executablePath];
     assert(executablePath != nil);
     
     NSString *hostBundlePath = hostBundle.bundlePath;
@@ -112,21 +114,18 @@
     return (submittedJob == true);
 }
 
-- (SUInstallerLauncherStatus)submitInstallerAtPath:(NSString *)installerPath withHostBundle:(NSBundle *)hostBundle iconBundlePath:(NSString *)iconBundlePath updaterIdentifier:(NSString *)updaterIdentifier userName:(NSString *)userName homeDirectory:(NSString *)homeDirectory mainBundleName:(NSString *)mainBundleName inSystemDomain:(BOOL)systemDomain rootUser:(BOOL)rootUser SPU_OBJC_DIRECT
+- (SUInstallerLauncherStatus)submitInstallerAtPath:(NSString *)installerPath withHostBundle:(NSBundle *)hostBundle iconBundlePath:(NSString *)iconBundlePath updaterIdentifier:(NSString *)updaterIdentifier userName:(NSString *)userName homeDirectory:(NSString *)homeDirectory mainBundleName:(NSString *)mainBundleName inSystemDomain:(BOOL)systemDomain rootUser:(BOOL)rootUser restrictHostBundleToContainingBundle:(BOOL)restrictHostBundleToContainingBundle SPU_OBJC_DIRECT
 {
-    // No need to release the quarantine for this utility
-    // In fact, we shouldn't because the tool may be located at a path we should not be writing too.
-    
     NSString *hostBundleIdentifier = hostBundle.bundleIdentifier;
     assert(hostBundleIdentifier != nil);
     
     // The first argument has to be the path to the program, and the second is a host identifier so that the installer knows what mach services to host
     // The third and forth arguments are for home directory and user name which only pkg installer scripts may need
-    // We intentionally do not pass any more arguments. Anything else should be done via IPC.
-    // This is compatible to SMJobBless() which does not allow arguments
-    // Even though we aren't using that function for now, it'd be wise to not decrease compatibility to it
+    // The fifth argument specifies whether or not we restrict updating to one of our containing bundles which
+    // impacts what sandboxed apps are allowed to update.
+    // We try not to pass a lot more arguments. Anything else should be preferred to be done via XPC.
     
-    NSArray<NSString *> *arguments = @[installerPath, hostBundleIdentifier, homeDirectory, userName];
+    NSArray<NSString *> *arguments = @[installerPath, hostBundleIdentifier, homeDirectory, userName, @(restrictHostBundleToContainingBundle).stringValue];
     
     AuthorizationRef auth = NULL;
     OSStatus createStatus = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment, kAuthorizationFlagDefaults, &auth);
@@ -192,15 +191,7 @@
             NSImage *icon = [[NSWorkspace sharedWorkspace] iconForFile:iconBundlePath];
             
             // Creating a bitmap representation at a specific size is much cheaper than asking for icon's TIFFRepresentation
-            // On older OS's we must create a 32x32 image otherwise it won't be scaled correctly in the dialog
-            // On newer OS's we can use a slightly higher resolution image
-            NSInteger imageDimensions;
-            if (@available(macOS 10.15, *)) {
-                imageDimensions = 64;
-            } else {
-                imageDimensions = 32;
-            }
-            
+            const NSInteger imageDimensions = 64;
             NSBitmapImageRep *iconBitmapRep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:imageDimensions pixelsHigh:imageDimensions bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
             
             [NSGraphicsContext saveGraphicsState];
@@ -486,8 +477,6 @@ static BOOL SPUUsesSystemDomainForBundlePath(NSString *path, BOOL rootUser
         // We could be inside the InstallerLauncher XPC bundle or in the Sparkle.framework bundle if no XPC service is used
         NSBundle *ourBundle = [NSBundle bundleForClass:[self class]];
         
-        // Note we do not have to copy this tool out of the bundle it's in because it's a utility with no dependencies.
-        // Furthermore, we can keep the tool at a place that may not necessarily be writable.
         NSString *installerPath = [self pathForBundledTool:@""SPARKLE_RELAUNCH_TOOL_NAME extension:@"" fromBundle:ourBundle];
         if (installerPath == nil) {
             SULog(SULogLevelError, @"Error: Cannot submit installer because the installer could not be located");
@@ -495,7 +484,6 @@ static BOOL SPUUsesSystemDomainForBundlePath(NSString *path, BOOL rootUser
             return;
         }
         
-        // We do however have to copy the progress tool app somewhere safe due to its external dependencies
         NSString *progressToolResourcePath = [self pathForBundledTool:@""SPARKLE_INSTALLER_PROGRESS_TOOL_NAME extension:@"app" fromBundle:ourBundle];
         
         if (progressToolResourcePath == nil) {
@@ -506,8 +494,6 @@ static BOOL SPUUsesSystemDomainForBundlePath(NSString *path, BOOL rootUser
         
         NSString *userName;
         NSString *homeDirectory;
-        uid_t uid = 0;
-        gid_t gid = 0;
         if (!rootUser) {
             // Normal path
             homeDirectory = NSHomeDirectory();
@@ -518,7 +504,7 @@ static BOOL SPUUsesSystemDomainForBundlePath(NSString *path, BOOL rootUser
         } else {
             // As the root user we need to obtain the user name and home directory reflecting
             // the user's console session.
-            CFStringRef userNameRef = SCDynamicStoreCopyConsoleUser(NULL, &uid, &gid);
+            CFStringRef userNameRef = SCDynamicStoreCopyConsoleUser(NULL, NULL, NULL);
             if (userNameRef == NULL) {
                 SULog(SULogLevelError, @"Failed to retrieve user name from the console user");
                 completionHandler(SUInstallerLauncherFailure, inSystemDomain);
@@ -535,59 +521,11 @@ static BOOL SPUUsesSystemDomainForBundlePath(NSString *path, BOOL rootUser
             }
         }
         
-        // It may be tempting here to validate/match the signature of the installer and progress tool, however this is not very reliable
-        // We can't compare the signature of this framework/XPC service (depending how it's run) to the host bundle because
-        // they could be different (eg: take a look at sparkle-cli). We also can't easily tell if the signature of the service/framework is the same as the bundle it's inside.
-        // The service/framework also need not even be signed in the first place. We'll just assume for now the original bundle hasn't been tampered with
-        NSString *cachePath = rootUser ?
-            [SPULocalCacheDirectory cachePathForBundleIdentifier:hostBundleIdentifier userName:userName] :
-            [SPULocalCacheDirectory cachePathForBundleIdentifier:hostBundleIdentifier];
-        
-        NSString *rootLauncherCachePath = [cachePath stringByAppendingPathComponent:@"Launcher"];
-        
-        [SPULocalCacheDirectory removeOldItemsInDirectory:rootLauncherCachePath];
-        
-        NSDictionary<NSFileAttributeKey, id> *fileAttributes = rootUser ?
-            @{NSFileOwnerAccountID: @(uid), NSFileGroupOwnerAccountID: @(gid)} :
-            nil;
-        
-        NSString *launcherCachePath = [SPULocalCacheDirectory createUniqueDirectoryInDirectory:rootLauncherCachePath intermediateDirectoryFileAttributes:fileAttributes];
-        
-        if (launcherCachePath == nil) {
-            SULog(SULogLevelError, @"Failed to create cache directory for progress tool in %@", rootLauncherCachePath);
-            completionHandler(SUInstallerLauncherFailure, inSystemDomain);
-            return;
-        }
-        
-        SUFileManager *fileManager = [[SUFileManager alloc] init];
-        
-        if (rootUser) {
-            // Ensure the console user has ownership of the launcher cache directory
-            // Otherwise the updater may not launch and not be able to clean up itself
-            NSError *changeOwnerAndGroupError = nil;
-            if (![fileManager changeOwnerAndGroupOfItemAtURL:[NSURL fileURLWithPath:launcherCachePath] ownerID:uid groupID:gid error:&changeOwnerAndGroupError]) {
-                SULog(SULogLevelError, @"Failed to change owner and group for launcher cache directory: %@", changeOwnerAndGroupError);
-                
-                completionHandler(SUInstallerLauncherFailure, inSystemDomain);
-                return;
-            }
-        }
-        
-        NSString *progressToolPath = [launcherCachePath stringByAppendingPathComponent:@""SPARKLE_INSTALLER_PROGRESS_TOOL_NAME@".app"];
-        
-        NSError *copyError = nil;
-        // SUFileManager is more reliable for copying files around
-        if (![fileManager copyItemAtURL:[NSURL fileURLWithPath:progressToolResourcePath] toURL:[NSURL fileURLWithPath:progressToolPath] error:&copyError]) {
-            SULog(SULogLevelError, @"Failed to copy progress tool to cache: %@", copyError);
-            completionHandler(SUInstallerLauncherFailure, inSystemDomain);
-            return;
-        }
-        
-        SUInstallerLauncherStatus installerStatus = [self submitInstallerAtPath:installerPath withHostBundle:hostBundle iconBundlePath:mainBundle.bundlePath updaterIdentifier:updaterIdentifier userName:userName homeDirectory:homeDirectory mainBundleName:mainBundleName inSystemDomain:inSystemDomain rootUser:rootUser];
+        SUInstallerLauncherStatus installerStatus = [self submitInstallerAtPath:installerPath withHostBundle:hostBundle iconBundlePath:mainBundle.bundlePath updaterIdentifier:updaterIdentifier userName:userName homeDirectory:homeDirectory mainBundleName:mainBundleName inSystemDomain:inSystemDomain rootUser:rootUser restrictHostBundleToContainingBundle:self->_restrictHostBundleToContainingBundle];
         
         BOOL submittedProgressTool = NO;
         if (installerStatus == SUInstallerLauncherSuccess) {
-            submittedProgressTool = [self submitProgressToolAtPath:progressToolPath withHostBundle:hostBundle inSystemDomainForInstaller:inSystemDomain];
+            submittedProgressTool = [self submitProgressToolAtPath:progressToolResourcePath withHostBundle:hostBundle inSystemDomainForInstaller:inSystemDomain];
             
             if (!submittedProgressTool) {
                 SULog(SULogLevelError, @"Failed to submit progress tool job");

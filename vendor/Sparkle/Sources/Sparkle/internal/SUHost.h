@@ -28,6 +28,7 @@ SUHostDefinitionAttribute
 
 @property (readonly, nonatomic, copy) NSString *bundlePath;
 @property (readonly, nonatomic, copy) NSString *name;
+@property (readonly, nonatomic, copy) NSOrderedSet<NSString *> *infoDictionaryNames;
 @property (readonly, nonatomic, copy) NSString *version;
 @property (readonly, nonatomic) BOOL validVersion;
 @property (readonly, nonatomic, copy) NSString *displayVersion;
@@ -39,6 +40,9 @@ SUHostDefinitionAttribute
 
 @property (nonatomic, readonly) BOOL hasUpdateSecurityPolicy;
 @property (nonatomic, readonly) BOOL requiresSignedAppcast;
+@property (nonatomic, readonly) BOOL requiresFeedBundleIdentifier;
+@property (nonatomic, readonly) BOOL allowsKeyRotationBeforeExtraction;
+@property (nonatomic, readonly) BOOL allowsPackageUpdates;
 
 - (nullable id)objectForInfoDictionaryKey:(NSString *)key ofClass:(Class)aClass;
 - (nullable NSNumber *)boolNumberForInfoDictionaryKey:(NSString *)key;

@@ -86,7 +86,7 @@ static SUSigningInputStatus decode(NSString *str, NSData * __strong *outData) {
 
 static BOOL decodeStatus(NSCoder *decoder, NSString *key, SUSigningInputStatus *outStatus) {
     NSInteger rawValue = [decoder decodeIntegerForKey:key];
-    if (rawValue > SUSigningInputStatusLastValidCase) {
+    if (rawValue < 0 || rawValue > SUSigningInputStatusLastValidCase) {
         return NO;
     }
     *outStatus = (SUSigningInputStatus)rawValue;
@@ -118,6 +118,8 @@ static BOOL decodeStatus(NSCoder *decoder, NSString *key, SUSigningInputStatus *
                 return nil;
             }
             [edSignature getBytes:_ed25519_signature length:sizeof(_ed25519_signature)];
+        } else if (_ed25519SignatureStatus == SUSigningInputStatusPresent) {
+            return nil;
         }
     }
     return self;

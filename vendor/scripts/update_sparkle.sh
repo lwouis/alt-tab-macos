@@ -10,7 +10,9 @@
 set -euo pipefail
 . "$(dirname "$0")/lib/common.sh"
 
-UPSTREAM_VERSION="2.9.1"
+UPSTREAM_VERSION="2.11.1"
+UPSTREAM_COMMIT=7653e0fd5fedeac1951de8059ca891396f8b808c
+ARCHIVE_SHA256=d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98
 RELEASE_URL="https://github.com/sparkle-project/Sparkle/releases/download/${UPSTREAM_VERSION}/Sparkle-${UPSTREAM_VERSION}.tar.xz"
 GIT_URL="https://github.com/sparkle-project/Sparkle.git"
 DEST="vendor/Sparkle"
@@ -91,8 +93,22 @@ require_update_flag "${1:-}" "$0" "refreshes $DEST to Sparkle $UPSTREAM_VERSION 
 mktempdir
 
 git_clone_tag "$GIT_URL" "$UPSTREAM_VERSION" "$TMP/src"
-fetch_extract "$RELEASE_URL" "$TMP"
+test "$(git -C "$TMP/src" rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+curl -fsSL "$RELEASE_URL" -o "$TMP/Sparkle.tar.xz"
+echo "$ARCHIVE_SHA256  $TMP/Sparkle.tar.xz" | shasum -a 256 -c -
+tar xf "$TMP/Sparkle.tar.xz" -C "$TMP"
 PREBUILT_FW="$TMP/Sparkle.framework"
+
+# Installer Progress now compiles three strings into its executable. Use the same
+# complete catalogs as the framework, including Indonesian and the Chinese variants.
+mkdir "$TMP/locales"
+cp -R "$DEST/Sources/Sparkle/"*.lproj "$TMP/locales/"
+rm -rf "$TMP/src/Sparkle/"*.lproj
+cp -R "$TMP/locales/"*.lproj "$TMP/src/Sparkle/"
+python3 "$TMP/src/Configurations/generate_progress_tool_localizations.py"
+xcodebuild -project "$TMP/src/Sparkle.xcodeproj" -target "Installer Progress" -configuration Release \
+    -disableAutomaticPackageResolution ONLY_ACTIVE_ARCH=NO 'ARCHS=arm64 x86_64' SYMROOT="$TMP/build" \
+    OBJROOT="$TMP/objects" CODE_SIGN_IDENTITY=- -quiet
 
 rebuild_dest "$DEST" Sources/Sparkle/include/Sparkle Sources/Sparkle/internal Sources/Sparkle/ed25519 Helpers bin
 
@@ -120,17 +136,13 @@ SPARKLE_PUBLIC_HEADERS=(
     SUInstallerLauncher+Private.h
 )
 
-# Build a lookup of public-header basenames.
-declare -A IS_PUBLIC=()
-for h in "${SPARKLE_PUBLIC_HEADERS[@]}"; do IS_PUBLIC[$h]=1; done
-
 # Walk every .h in the 6 library directories. Route public headers to include/Sparkle/,
 # everything else to internal/.
 for dir in Sparkle Autoupdate Downloader InstallerConnection InstallerLauncher InstallerStatus; do
     for src in "$TMP/src/$dir"/*.h; do
         [ -e "$src" ] || continue
         base="$(basename "$src")"
-        if [ -n "${IS_PUBLIC[$base]:-}" ]; then
+        if [[ " ${SPARKLE_PUBLIC_HEADERS[*]} " == *" $base "* ]]; then
             cp "$src" "$DEST/Sources/Sparkle/include/Sparkle/"
         else
             cp "$src" "$DEST/Sources/Sparkle/internal/"
@@ -143,14 +155,15 @@ for src in "${SPARKLE_LIB_SOURCES[@]}"; do
     cp "$TMP/src/$src" "$DEST/Sources/Sparkle/"
 done
 
-# 3. Copy the 3 xibs (compiled to .nib at SPM build time).
-cp "$TMP/src/Sparkle/SUStatus.xib"                   "$DEST/Sources/Sparkle/"
+# Upstream still spells this import incorrectly on case-sensitive disks.
+sed -i '' 's/"SUlog.h"/"SULog.h"/' "$DEST/Sources/Sparkle/SPUNoUpdateFoundInfo.m"
+
+# 3. Copy the 2 xibs (compiled to .nib at SPM build time).
 cp "$TMP/src/Sparkle/SUUpdateAlert.xib"              "$DEST/Sources/Sparkle/"
 cp "$TMP/src/Sparkle/SUUpdatePermissionPrompt.xib"   "$DEST/Sources/Sparkle/"
 
-# 4. Copy lprojs we ship + Base.lproj.
-cp -R "$TMP/src/Sparkle/Base.lproj" "$DEST/Sources/Sparkle/"
-copy_kept_lprojs "$TMP/src/Sparkle" "$DEST/Sources/Sparkle"
+# 4. Keep our complete, normalized framework translations.
+cp -R "$TMP/locales/"*.lproj "$DEST/Sources/Sparkle/"
 
 # 5. Copy release-notes CSS from top-level Resources/.
 cp "$TMP/src/Resources/ReleaseNotesColorStyle.css" "$DEST/Sources/Sparkle/"
@@ -170,26 +183,9 @@ module Sparkle {
 }
 EOF
 
-# 9. Prebuilt helpers from the release tarball. Upstream ships them adhoc-signed
-# (Signature=adhoc, TeamIdentifier=not set) — notarytool rejects nested adhoc-signed Mach-O.
-# Re-sign here with the maintainer's Developer ID so the helpers can be committed pre-signed
-# and the per-build "Copy Sparkle Helpers" phase doesn't need a codesign step. The host app's
-# final --deep pass only recurses into Contents/Frameworks/ (one level), it never descends
-# into a framework's Resources/, so we must do this signing somewhere — once at vendor time
-# beats once per clean build.
-cp -R "$PREBUILT_FW/Versions/B/Updater.app" "$DEST/Helpers/"
-cp    "$PREBUILT_FW/Versions/B/Autoupdate"  "$DEST/Helpers/"
-# The helper loads translations from our framework, so advertise the same languages before signing it.
-python3 - "$DEST/Helpers/Updater.app/Contents/Info.plist" <<'PY'
-import plistlib
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-info = plistlib.loads(path.read_bytes())
-info['CFBundleLocalizations'] = sorted(p.stem for p in Path('resources/l10n').glob('*.lproj'))
-path.write_bytes(plistlib.dumps(info, sort_keys=False))
-PY
+# 9. Sign the rebuilt progress tool and upstream installer once at vendor time.
+cp -R "$TMP/build/Release/Updater.app" "$DEST/Helpers/"
+cp "$PREBUILT_FW/Versions/B/Autoupdate" "$DEST/Helpers/"
 SPARKLE_HELPER_IDENT="${SPARKLE_HELPER_IDENT:-$(security find-identity -v -p codesigning | awk -F\" '/Developer ID Application/ {print $2; exit}')}"
 if [ -z "$SPARKLE_HELPER_IDENT" ]; then
     echo "error: no 'Developer ID Application' identity in keychain — set SPARKLE_HELPER_IDENT or import the cert before running this script" >&2
@@ -213,7 +209,7 @@ import PackageDescription
 let package = Package(
     name: "Sparkle",
     defaultLocalization: "en",
-    platforms: [.macOS(.v10_13)],
+    platforms: [.macOS(.v12)],
     products: [
         .library(name: "Sparkle", type: .dynamic, targets: ["Sparkle"]),
     ],
@@ -222,7 +218,6 @@ let package = Package(
             name: "Sparkle",
             path: "Sources/Sparkle",
             resources: [
-                .process("SUStatus.xib"),
                 .process("SUUpdateAlert.xib"),
                 .process("SUUpdatePermissionPrompt.xib"),
                 .process("ReleaseNotesColorStyle.css"),
@@ -261,8 +256,8 @@ let package = Package(
                 .define("GENERATE_APPCAST_BUILD_LEGACY_DSA_SUPPORT", to: "0"),
                 // String constants the library references at runtime. We don't embed XPC services.
                 .define("SPARKLE_BUNDLE_IDENTIFIER", to: "\"org.sparkle-project.Sparkle\""),
-                .define("CURRENT_PROJECT_VERSION", to: "\"2054\""),
-                .define("MARKETING_VERSION", to: "\"2.9.1\""),
+                .define("CURRENT_PROJECT_VERSION", to: "\"2070\""),
+                .define("MARKETING_VERSION", to: "\"2.11.1\""),
                 .define("SPARKLE_RELAUNCH_TOOL_NAME", to: "\"Autoupdate\""),
                 .define("SPARKLE_INSTALLER_PROGRESS_TOOL_NAME", to: "\"Updater\""),
                 .define("SPARKLE_INSTALLER_PROGRESS_TOOL_BUNDLE_ID", to: "\"org.sparkle-project.Sparkle.Updater\""),
@@ -292,4 +287,5 @@ let package = Package(
 EOF
 
 write_upstream "$DEST" "$UPSTREAM_VERSION" "$RELEASE_URL"
+printf 'COMMIT=%s\nSHA256=%s\n' "$UPSTREAM_COMMIT" "$ARCHIVE_SHA256" >> "$DEST/UPSTREAM"
 done_msg "$DEST" "$UPSTREAM_VERSION"

@@ -21,10 +21,17 @@
 
 #include "AppKitPrevention.h"
 
+@interface SUAppcast ()
+
+@property (readonly, nonatomic, copy) NSSet<NSString *> *bundleIdentifiers;
+
+@end
+
 @implementation SUAppcast
 
 @synthesize items = _items;
 @synthesize signingValidationStatus = _signingValidationStatus;
+@synthesize bundleIdentifiers = _bundleIdentifiers;
 
 - (nullable instancetype)initWithXMLData:(NSData *)xmlData relativeToURL:(NSURL * _Nullable)relativeURL stateResolver:(SPUAppcastItemStateResolver *)stateResolver signingValidationStatus:(SPUAppcastSigningValidationStatus)signingValidationStatus error:(NSError * __autoreleasing *)error
 {
@@ -86,6 +93,22 @@
         return nil;
     }
 
+    NSArray *channelNodes = [document nodesForXPath:@"/rss/channel/*" error:errorp];
+    if (nil == channelNodes) {
+        return nil;
+    }
+
+    NSMutableSet<NSString *> *bundleIdentifiers = [NSMutableSet set];
+    for (NSXMLNode *channelNode in channelNodes) {
+        if ([[self sparkleNamespacedNameOfNode:channelNode] isEqualToString:SUAppcastElementBundleIdentifier]) {
+            NSString *bundleIdentifier = [channelNode.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (bundleIdentifier.length > 0) {
+                [bundleIdentifiers addObject:bundleIdentifier];
+            }
+        }
+    }
+    _bundleIdentifiers = [bundleIdentifiers copy];
+
     NSArray *xmlItems = [document nodesForXPath:@"/rss/channel/item" error:errorp];
     if (nil == xmlItems) {
         return nil;
@@ -145,7 +168,8 @@
                     [dict setObject:descriptionDict forKey:SURSSElementDescription];
                 }
             } else if ([name isEqualToString:SUAppcastElementReleaseNotesLink]) {
-                NSString *releaseNotesLink = node.stringValue;
+                // Trim whitespace to maintain backwards compatibility
+                NSString *releaseNotesLink = [node.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
                 if (releaseNotesLink != nil) {
                     NSDictionary *attributes = [self attributesOfNode:(NSXMLElement *)node];
                     
@@ -177,7 +201,7 @@
                 NSMutableArray *names = [NSMutableArray array];
                 NSEnumerator *childEnum = [[node children] objectEnumerator];
                 for (NSXMLNode *child in childEnum) {
-                    NSString *childName = child.name;
+                    NSString *childName = [self sparkleNamespacedNameOfNode:child];
                     if (childName) {
                         [names addObject:childName];
                     }
@@ -187,12 +211,13 @@
                 NSMutableSet *informationalUpdateVersions = [NSMutableSet set];
                 NSEnumerator *childEnum = [[node children] objectEnumerator];
                 for (NSXMLNode *child in childEnum) {
-                    if ([child.name isEqualToString:SUAppcastElementVersion]) {
+                    NSString *childName = [self sparkleNamespacedNameOfNode:child];
+                    if ([childName isEqualToString:SUAppcastElementVersion]) {
                         NSString *version = child.stringValue;
                         if (version != nil) {
                             [informationalUpdateVersions addObject:version];
                         }
-                    } else if ([child.name isEqualToString:SUAppcastElementBelowVersion]) {
+                    } else if ([childName isEqualToString:SUAppcastElementBelowVersion]) {
                         NSString *version = child.stringValue;
                         if (version != nil) {
                             // Denote version is used as an upper bound by using '<'
@@ -286,6 +311,7 @@
     
     other->_items = newItems;
     other->_signingValidationStatus = _signingValidationStatus;
+    other->_bundleIdentifiers = _bundleIdentifiers;
     return other;
 }
 
