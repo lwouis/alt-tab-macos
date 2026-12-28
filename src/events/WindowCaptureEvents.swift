@@ -1,6 +1,12 @@
 import Cocoa
 import ScreenCaptureKit
 
+extension CaptureUse {
+    func isCurrent(for id: CGWindowID) -> Bool {
+        isCurrent(for: id, session: SwitcherSession.activeId, background: Preferences.captureWindowsInBackground)
+    }
+}
+
 @available(macOS 14.0, *)
 enum WindowCaptureScreenshots {
     private static let discovery = Locked(CaptureDiscovery<Request, SCWindow>(capacity: 256))
@@ -45,6 +51,7 @@ enum WindowCaptureScreenshots {
         let frame: CGRect?
         let scaleFactor: CGFloat
         var use: CaptureUse
+        let isOnScreen: Bool
         let isFullscreen: Bool
         let childCandidates: [CGWindowID]
         let permit: RecordingAccess.Permit
@@ -54,7 +61,7 @@ enum WindowCaptureScreenshots {
 
         var isCurrent: Bool {
             guard permit == ScreenRecordingPermission.permit, ticket.active else { return false }
-            return use.isCurrent(for: id, session: SwitcherSession.activeId)
+            return use.isCurrent(for: id)
         }
 
         func finishCapture(_ finish: () -> Bool, _ error: Error?) -> Bool {
@@ -106,8 +113,8 @@ enum WindowCaptureScreenshots {
             let pid = window.application.pid
             return Request(window: window, ticket: demand.ticket, id: id, pid: pid, size: size, frame: window.frame,
                            scaleFactor: WindowThumbnails.captureScaleFactor(window), use: use,
-                           isFullscreen: window.isFullscreen, childCandidates: candidates[pid] ?? [],
-                           permit: permit, prioritized: use.prioritized)
+                           isOnScreen: Windows.isShowing(window), isFullscreen: window.isFullscreen,
+                           childCandidates: candidates[pid] ?? [], permit: permit, prioritized: use.prioritized)
         }
         guard !requests.isEmpty else { return }
         BackgroundWork.screenshotsQueue.addOperation { enqueue(requests, permit) }
@@ -116,7 +123,7 @@ enum WindowCaptureScreenshots {
     private static func enqueue(_ requests: [Request], _ permit: RecordingAccess.Permit) {
         var ready = [(SCWindow, Request)]()
         var dropped = 0
-        let generation = discovery.withLock { state -> UInt64? in
+        let generation = discovery.withLock { state -> CaptureDiscoveryGeneration? in
             guard permit == ScreenRecordingPermission.permit else { return nil }
             for request in requests where request.ticket.active {
                 if let target = state.windows[request.id] {
@@ -126,29 +133,34 @@ enum WindowCaptureScreenshots {
                                             isCurrent: { $0.isCurrent }, merge: Request.merge)
                 }
             }
-            return state.begin()
+            return state.begin(isCurrent: { $0.isCurrent }, isOnScreen: { $0.isOnScreen })
         }
         if dropped > 0 { Logger.warning { "Dropped \(dropped) requests at the discovery limit" } }
         schedule(ready)
         if let generation { refreshShareableContent(generation, permit) }
     }
 
-    private static func refreshShareableContent(_ generation: UInt64, _ permit: RecordingAccess.Permit) {
+    private static func refreshShareableContent(_ generation: CaptureDiscoveryGeneration, _ permit: RecordingAccess.Permit) {
         guard permit == ScreenRecordingPermission.permit else { return }
-        let timeout = CaptureDeadline {
-            Logger.warning { "shareable-content discovery timed out for generation \(generation)" }
-            finishDiscovery(generation, nil, permit)
-        }
         #if DEBUG
         let drop = dropNext.withLock { pending in
             defer { pending = false }
             return pending
         }
+        // A deliberately discarded reply exercises recovery on the short deadline.
+        let duration = drop ? CaptureDeadline.frameNanoseconds : CaptureDeadline.discoveryNanoseconds
+        #else
+        let duration = CaptureDeadline.discoveryNanoseconds
         #endif
-        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { content, error in
+        let timeout = CaptureDeadline(nanoseconds: duration) {
+            Logger.warning { "shareable-content discovery timed out for generation \(generation.serial)" }
+            finishDiscovery(generation, nil, permit)
+        }
+        Logger.debug { "Listing capture targets onScreenOnly=\(generation.onScreenOnly)" }
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: generation.onScreenOnly) { content, error in
             #if DEBUG
             if drop {
-                Logger.info { "QA: dropping shareable-content discovery callback generation=\(generation)" }
+                Logger.info { "QA: dropping shareable-content discovery callback generation=\(generation.serial)" }
                 return
             }
             #endif
@@ -161,16 +173,16 @@ enum WindowCaptureScreenshots {
         }
     }
 
-    private static func finishDiscovery(_ generation: UInt64, _ windows: [CGWindowID: SCWindow]?, _ permit: RecordingAccess.Permit) {
+    private static func finishDiscovery(_ generation: CaptureDiscoveryGeneration, _ windows: [CGWindowID: SCWindow]?, _ permit: RecordingAccess.Permit) {
         var ready = [(SCWindow, Request)]()
-        let next = discovery.withLock { state -> UInt64? in
+        let next = discovery.withLock { state -> CaptureDiscoveryGeneration? in
             guard let pending = state.finish(generation: generation, windows: windows) else { return nil }
             if windows != nil {
                 for (key, request) in pending {
                     if let target = state.windows[key.wid] { ready.append((target, request)) }
                 }
             }
-            return state.begin()
+            return state.begin(isCurrent: { $0.isCurrent })
         }
         if let next { refreshShareableContent(next, permit) }
         schedule(ready)
@@ -243,12 +255,12 @@ enum WindowCaptureScreenshotsPrivateApi {
             let key = CaptureDiscoveryKey(wid: id, fullRes: use.fullRes)
             WindowThumbnails.screenshotThrottler.throttleOrProceed(key: key, queue: BackgroundWork.screenshotsQueue,
                                                                    priority: use.prioritized ? .high : .normal) { [weak window = request.window] in
-                guard ticket.active, use.isCurrent(for: id, session: SwitcherSession.activeId),
+                guard ticket.active, use.isCurrent(for: id),
                       let image = capture(id, permit) else { return }
                 DispatchQueue.main.async { [weak window] in
                     guard let window, ticket.active, permit == ScreenRecordingPermission.permit,
                           window.cgWindowId == id, Windows.byWindowId[id] === window,
-                          use.isCurrent(for: id, session: SwitcherSession.activeId) else { return }
+                          use.isCurrent(for: id) else { return }
                     window.refreshThumbnail(.cgImage(image), nil)
                 }
             }

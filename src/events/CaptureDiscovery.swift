@@ -45,9 +45,9 @@ enum CaptureUse {
         }
     }
 
-    func isCurrent(for id: CGWindowID, session: @autoclosure () -> UUID?) -> Bool {
+    func isCurrent(for id: CGWindowID, session: @autoclosure () -> UUID?, background: @autoclosure () -> Bool) -> Bool {
         switch self {
-        case .thumbnail(_, .none): true
+        case .thumbnail(_, .none): background() || session() != nil
         case .thumbnail(_, .some(let ticket)): ticket.wid == id && ticket.active
         case .preview(let owner, _): owner == session()
         }
@@ -168,6 +168,11 @@ struct CaptureCatalogRevision: Equatable {
     fileprivate var serial: UInt64 = 0
 }
 
+struct CaptureDiscoveryGeneration: Equatable {
+    let serial: UInt64
+    let onScreenOnly: Bool
+}
+
 struct CaptureDiscovery<Value, Surface> {
     private struct Scan {
         let covered: Set<CaptureDiscoveryKey>
@@ -184,7 +189,7 @@ struct CaptureDiscovery<Value, Surface> {
     private var scan: Scan?
     private(set) var windows = [UInt32: Surface]()
     private(set) var revision = CaptureCatalogRevision()
-    private(set) var generation: UInt64 = 0
+    private(set) var generation = CaptureDiscoveryGeneration(serial: 0, onScreenOnly: false)
 
     init(capacity: Int) {
         self.capacity = capacity
@@ -233,25 +238,37 @@ struct CaptureDiscovery<Value, Surface> {
         }
     }
 
-    mutating func begin() -> UInt64? {
-        guard scan == nil, !pending.isEmpty else { return nil }
-        generation += 1
+    mutating func begin(isCurrent: (Value) -> Bool = { _ in true },
+                        isOnScreen: (Value) -> Bool = { _ in false }) -> CaptureDiscoveryGeneration? {
+        guard scan == nil else { return nil }
+        pending = pending.filter { isCurrent($0.value.value) }
+        guard !pending.isEmpty else { return nil }
+        // A cold list of all windows can stall unrelated screenshots for seconds.
+        let onScreenOnly = windows.isEmpty && pending.values.allSatisfy { isOnScreen($0.value) }
+        generation = CaptureDiscoveryGeneration(serial: generation.serial + 1, onScreenOnly: onScreenOnly)
         scan = Scan(covered: Set(pending.keys))
         return generation
     }
 
-    mutating func finish(generation: UInt64, windows snapshot: [UInt32: Surface]?) -> [CaptureDiscoveryKey: Value]? {
+    mutating func finish(generation: CaptureDiscoveryGeneration, windows snapshot: [UInt32: Surface]?) -> [CaptureDiscoveryKey: Value]? {
         guard generation == self.generation, let scan else { return nil }
         self.scan = nil
+        let partial = snapshot != nil && generation.onScreenOnly
         if let snapshot {
             revision.serial += 1
-            windows = snapshot
+            if partial {
+                // A concurrent permission check may already have supplied off-screen windows.
+                windows.merge(snapshot) { _, latest in latest }
+            } else {
+                windows = snapshot
+            }
             for id in scan.retired { windows[id] = nil }
         }
         var drained = [CaptureDiscoveryKey: Value]()
         for (key, entry) in pending {
             guard !scan.retired.contains(key.wid) else { continue }
-            if scan.covered.contains(key) || (snapshot != nil && windows[key.wid] != nil) {
+            // A successful partial list cannot establish absence. Leave misses for one full scan.
+            if (!partial && scan.covered.contains(key)) || (snapshot != nil && windows[key.wid] != nil) {
                 drained[key] = entry.value
             }
         }
@@ -347,6 +364,10 @@ struct CaptureSlots<Job> {
 }
 
 struct CaptureDeadline {
+    // Listing windows took up to 62.377 s in #6143. Expiring the request cannot cancel macOS’s work.
+    static let discoveryNanoseconds: UInt64 = 70_000_000_000
+    static let frameNanoseconds: UInt64 = 5_000_000_000
+
     // ScreenCaptureKit may keep the completion after the slot is reused. Quitting before
     // it replies or releases the callback can trigger another permission prompt (#5106).
     private final class LateReply {
@@ -368,7 +389,7 @@ struct CaptureDeadline {
 
     private let state: Locked<State>
 
-    init(nanoseconds: UInt64 = 5_000_000_000, drain: DispatchGroup? = nil, expired: @escaping () -> Void) {
+    init(nanoseconds: UInt64 = Self.frameNanoseconds, drain: DispatchGroup? = nil, expired: @escaping () -> Void) {
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
         let state = Locked(State.waiting(timer))
         self.state = state

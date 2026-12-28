@@ -443,7 +443,7 @@ class Windows {
         }
     }
 
-    private static func isShowing(_ window: Window) -> Bool {
+    static func isShowing(_ window: Window) -> Bool {
         !window.isMinimized && !window.isHidden && window.spaceIds.contains { Spaces.visibleSpaces.contains($0) }
     }
 

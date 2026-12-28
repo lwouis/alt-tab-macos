@@ -6,6 +6,10 @@ final class PreferenceStore {
         case string(String?), integer(Int), flag(Bool), shortcut(Shortcut?), exceptions(ExceptionMatcher.Rules)
     }
 
+    // Capture workers recheck the switch before starting queued work. The general cache belongs to main.
+    private let backgroundCapture = Locked(false)
+    var captureWindowsInBackground: Bool { backgroundCapture.snapshot }
+
     private let defaults: UserDefaults
     private let domain: String
     private let registered: [String: Any]
@@ -19,6 +23,7 @@ final class PreferenceStore {
         self.defaults = defaults
         self.domain = domain
         self.registered = registered
+        updateBackgroundCapture()
     }
 
     var stored: [String: Any] {
@@ -31,6 +36,7 @@ final class PreferenceStore {
     func write(_ value: Any?, for key: String) {
         defaults.set(value, forKey: key)
         cache[key] = nil
+        if key == "captureWindowsInBackground" { updateBackgroundCapture() }
         overrides[key] = nil
         snapshot = nil
         recording = nil
@@ -95,9 +101,14 @@ final class PreferenceStore {
 
     func invalidate() {
         cache.removeAll(keepingCapacity: true)
+        updateBackgroundCapture()
         overrides.removeAll(keepingCapacity: true)
         snapshot = nil
         recording = nil
+    }
+
+    private func updateBackgroundCapture() {
+        backgroundCapture.snapshot = bool("captureWindowsInBackground")
     }
 
     func overrideIndex(_ field: AppearanceOverride, _ index: Int) -> Lookup<Int> {

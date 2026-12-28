@@ -40,9 +40,9 @@ enum WindowThumbnails {
 
     // A tab can no longer be captured once it moves behind a sibling. Keep its last frontmost image through discovery.
     static func captureFocusedInBackground(_ window: Window) {
-        guard !SwitcherSession.isActive, let wid = window.cgWindowId, wid != CGWindowID(bitPattern: -1) else { return }
+        guard Preferences.captureWindowsInBackground, !SwitcherSession.isActive, let wid = window.cgWindowId, wid != CGWindowID(bitPattern: -1) else { return }
         focusedCaptureThrottler.run(wid) {
-            refreshAsync([window], force: true)
+            refreshAsync([window])
         }
     }
 
@@ -92,7 +92,7 @@ enum WindowThumbnails {
 
         init?(_ window: Window, _ use: CaptureUse) {
             guard let id = window.cgWindowId, WindowNumber.isValid(id), Windows.byWindowId[id] === window,
-                  use.isCurrent(for: id, session: SwitcherSession.activeId), let ticket = window.captureRecovery.ticket() else { return nil }
+                  use.isCurrent(for: id), let ticket = window.captureRecovery.ticket() else { return nil }
             self.window = window
             self.id = id
             self.ticket = ticket
@@ -100,9 +100,9 @@ enum WindowThumbnails {
         }
     }
 
-    static func refreshAsync(_ windows: [Window], force: Bool = false) {
+    static func refreshAsync(_ windows: [Window]) {
         guard !windows.isEmpty, ScreenRecordingPermission.permit != nil, !ScreenLockEvents.isScreenLocked,
-              Preferences.captureWindowsInBackground || SwitcherSession.isActive || force else { return }
+              Preferences.captureWindowsInBackground || SwitcherSession.isActive else { return }
         let use = CaptureUse.thumbnail(limit: TilesPanel.maxPossibleThumbnailSize)
         send(windows.compactMap { Request($0, use) })
     }

@@ -105,7 +105,7 @@ class Preferences {
     static var startAtLogin: Bool { store.bool("startAtLogin") }
     static var exceptions: [ExceptionEntry] { store.exceptions }
     static var previewSelectedWindow: Bool { store.bool("previewFocusedWindow") }
-    static var captureWindowsInBackground: Bool { store.bool("captureWindowsInBackground") }
+    static var captureWindowsInBackground: Bool { store.captureWindowsInBackground }
     static var screenRecordingPermissionSkipped: Bool { store.bool("screenRecordingPermissionSkipped") }
     static var settingsWindowShownOnFirstLaunch: Bool { store.bool("settingsWindowShownOnFirstLaunch") }
 
