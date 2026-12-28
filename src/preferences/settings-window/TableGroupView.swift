@@ -353,23 +353,9 @@ class TableGroupView: ClickHoverStackView {
                 onClick: EventClosure? = nil,
                 onMouseEntered: EventClosure? = nil,
                 onMouseExited: EventClosure? = nil) -> RowInfo {
-        let rowView = createRowView()
-        let leftViews = [TableGroupView.makeText(leftText)]
-        let mainRow = createMainRow(leftViews: leftViews, rightViews: rightViews)
-        setMainRow(mainRow, in: rowView)
-        if let subText {
-            let subLabel = createSubLabel(with: subText)
-            setSecondaryRow([subLabel], rowView: rowView, mainRow: mainRow)
-        } else {
-            mainRow.bottomAnchor.constraint(equalTo: rowView.bottomAnchor, constant: -TableGroupView.padding).isActive = true
-        }
-        let rowInfo = RowInfo(view: rowView)
-        rowInfo.leftViews = leftViews
-        finalizeRow(rowInfo: rowInfo, rowView: rowView, isAddSeparator: isAddSeparator,
+        addRow(leftViews: [TableGroupView.makeText(leftText)], rightViews: rightViews,
+            secondaryViews: subText.map { [createSubLabel(with: $0)] }, isAddSeparator: isAddSeparator,
             onClick: onClick, onMouseEntered: onMouseEntered, onMouseExited: onMouseExited)
-        rowInfoTables[rowInfoTables.count - 1].append(rowInfo)
-        updateRowCornerRadius()
-        return rowInfo
     }
 
     @discardableResult
@@ -502,17 +488,14 @@ class TableGroupView: ClickHoverStackView {
         return subLabel
     }
 
-    private func setSecondaryRow(_ secondaryRows: [NSView]?, rowView: ClickHoverStackView, mainRow: NSStackView,
-                                 orientation: NSUserInterfaceLayoutOrientation = .horizontal,
-                                 alignment: NSLayoutConstraint.Attribute = .leading,
-                                 topGap: CGFloat = 2) {
+    private func setSecondaryRow(_ secondaryRows: [NSView], rowView: ClickHoverStackView, mainRow: NSStackView,
+                                 orientation: NSUserInterfaceLayoutOrientation, alignment: NSLayoutConstraint.Attribute,
+                                 topGap: CGFloat) {
         let secondaryRow = NSStackView()
         secondaryRow.orientation = orientation
         secondaryRow.alignment = alignment
         secondaryRow.spacing = TableGroupView.rowIntraSpacing
-        if let secondaryRows {
-            secondaryRow.setViews(secondaryRows, in: .leading)
-        }
+        secondaryRow.setViews(secondaryRows, in: .leading)
         rowView.addSubview(secondaryRow)
         secondaryRow.translatesAutoresizingMaskIntoConstraints = false
         secondaryRow.topAnchor.constraint(equalTo: mainRow.bottomAnchor, constant: topGap).isActive = true
