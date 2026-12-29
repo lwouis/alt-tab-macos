@@ -253,6 +253,34 @@ enum UpdatePolicyPreference: CaseIterable {
     }
 }
 
+// Sparkle can write its defaults before the updater has refreshed both of these properties.
+final class UpdatePolicyObservation {
+    private var observations = [NSKeyValueObservation]()
+    private var pending = false
+    private let didChange: () -> Void
+
+    init<Updater: NSObject>(_ updater: Updater, checks: KeyPath<Updater, Bool>, downloads: KeyPath<Updater, Bool>,
+                            didChange: @escaping () -> Void) {
+        self.didChange = didChange
+        observations = [checks, downloads].map { key in
+            updater.observe(key) { [weak self] _, _ in
+                deliverOnMain { [weak self] in self?.scheduleRefresh() }
+            }
+        }
+    }
+
+    private func scheduleRefresh() {
+        guard !pending else { return }
+        pending = true
+        // Changing the scheduling preference can change downloads in the same notification.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pending = false
+            self.didChange()
+        }
+    }
+}
+
 enum CrashPolicyPreference: CaseIterable {
     case never, ask, always
 
