@@ -403,6 +403,9 @@
 /* No comment provided by engineer. */
 "Focus selected window" = "Focus selected window";
 
+/* Caption below Get Pro in Settings. The user can purchase personally or ask their employer. */
+"For yourself or through work" = "For yourself or through work";
+
 /* No comment provided by engineer. */
 "Free" = "Free";
 

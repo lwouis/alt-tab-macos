@@ -254,7 +254,8 @@ final class ProJourneyView: NSStackView {
     }
 
     private func makePurchaseTerms() -> NSTextField {
-        let terms = NSTextField(wrappingLabelWithString: ProFeatureCopy.purchaseTerms)
+        let terms = NSTextField(wrappingLabelWithString:
+            NSLocalizedString("For yourself or through work", comment: "Caption below Get Pro in Settings. The user can purchase personally or ask their employer."))
         terms.font = .systemFont(ofSize: 11)
         terms.textColor = .secondaryLabelColor
         terms.isSelectable = false
