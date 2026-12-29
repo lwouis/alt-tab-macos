@@ -3,9 +3,9 @@ import Cocoa
 enum TrackedWindowStateBridge {
     static var carried = TrackedWindowState.Carried()
 
-    static func dispatch(_ input: ReducerInput) {
+    static func dispatch(_ input: ReducerInput, confirming selection: FocusGeneration? = nil) {
         Applications.invalidateWindowStateReads(for: input)
-        let decision = AttentionEngine.dispatched(input)
+        let decision = AttentionEngine.dispatched(input, confirming: selection)
         let effects = reduce { state in
             var effects = WindowEventReducer.reduce(&state, input)
             if let pid = decision.readPid { effects.append(.readFocusedWindowOnActivation(pid: pid)) }

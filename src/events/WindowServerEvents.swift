@@ -271,7 +271,8 @@ class WindowServerEvents {
         if pid == getpid() {
             guard FocusIntents.shared.heardBack(pid: pid, for: generation) else { return }
             if let wid = NativeAppWindows.source.focusedWid() {
-                TrackedWindowStateBridge.dispatch(.axFocusedWindowRead(pid: pid, wid: wid, viaActivationRead: false))
+                TrackedWindowStateBridge.dispatch(.axFocusedWindowRead(pid: pid, wid: wid, viaActivationRead: false),
+                    confirming: generation)
             }
             return
         }
@@ -288,7 +289,8 @@ class WindowServerEvents {
                 if becameFront { confirmActivation(pid, replacing: previousFront) }
                 guard FocusIntents.shared.heardBack(pid: pid, for: generation) else { return }
                 if let wid {
-                    TrackedWindowStateBridge.dispatch(.axFocusedWindowRead(pid: pid, wid: wid, viaActivationRead: false))
+                    TrackedWindowStateBridge.dispatch(.axFocusedWindowRead(pid: pid, wid: wid, viaActivationRead: false),
+                        confirming: generation)
                 }
             }
         }

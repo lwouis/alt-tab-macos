@@ -17,7 +17,7 @@ class AttentionEngine {
     }
 
     @discardableResult
-    static func dispatched(_ input: ReducerInput) -> DispatchOutcome {
+    static func dispatched(_ input: ReducerInput, confirming selection: FocusGeneration? = nil) -> DispatchOutcome {
         if case .attentionCommitted = input { return DispatchOutcome() }
         if case let .axFocusedWindowRead(pid, wid, viaActivationRead) = input,
            Windows.byWindowId[WindowSurfaceInventory.representativeWid(wid)] == nil {
@@ -29,7 +29,7 @@ class AttentionEngine {
             return DispatchOutcome()
         }
         let context = context()
-        let outcome = driver.decide(input, context: context)
+        let outcome = driver.decide(input, context: context, confirming: selection)
         guard let target = outcome.wid else { return DispatchOutcome(attention: nil, readPid: outcome.readPid) }
         PromptActivity.focusChanged()
         Windows.promoteAttentionEvidence(outcome.observedWid ?? target)
@@ -242,6 +242,11 @@ class AttentionEngine {
                       let ids = window.tracked.spaceMembershipObservation.spaceIds,
                       !ids.isEmpty, !Spaces.visibleSpaces.isEmpty else { return false }
                 return !ids.contains(where: Spaces.visibleSpaces.contains)
+            },
+            isDisplaced: { target in
+                guard let window = Windows.byWindowId[target.wid],
+                      window.application.process == target.process else { return false }
+                return window.lastFocusOrder > 0
             })
     }
 }

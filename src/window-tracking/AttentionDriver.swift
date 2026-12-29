@@ -18,6 +18,7 @@ struct AttentionDriver {
         var hasOtherWindow: (WindowIdentity) -> Bool = { _ in false }
         var isFinder: (ProcessGeneration) -> Bool = { _ in false }
         var onOtherSpace: (CGWindowID) -> Bool = { _ in false }
+        var isDisplaced: (WindowIdentity) -> Bool = { _ in false }
         var now: () -> DispatchTime = { .now() }
 
         func answerPending(_ pid: pid_t) -> Bool { awaitedGeneration(pid, nil) != nil }
@@ -67,8 +68,12 @@ struct AttentionDriver {
     private var awaitingSpace: WindowIdentity?
     private var readIssuedAt = [ProcessGeneration: IngressSequence]()
 
-    mutating func decide(_ input: ReducerInput, context: Context) -> Outcome {
-        let result = reduceAttention(translate(input, context))
+    mutating func decide(_ input: ReducerInput, context: Context, confirming selection: FocusGeneration? = nil) -> Outcome {
+        var restore: WindowIdentity?
+        if let selection, case let .axFocusedWindowRead(pid, wid, false) = input {
+            restore = Self.displacedSelection(selection, pid, wid, context)
+        }
+        let result = reduceAttention(translate(input, context), restoring: restore)
         return Outcome(wid: result.wid, reason: result.reason,
             observedWid: Self.namedWindow(in: input) ?? result.observedWid, readPid: result.readProcess?.pid)
     }
@@ -210,8 +215,12 @@ struct AttentionDriver {
                 return Outcome(reason: "awaitingOverview", observedWid: offer.wid, readPid: requestConfirmation(offer.process, context))
             }
         }
+        var restore: WindowIdentity?
+        if let request = offer.requestedBy, context.awaitedGeneration(offer.process.pid, offer.wid) == request {
+            restore = Self.displacedSelection(request, offer.process.pid, offer.wid, context)
+        }
         let result = reduceAttention([.named(.app, observed: identity.observed,
-            representative: identity.representative, offer.sequence)])
+            representative: identity.representative, offer.sequence)], restoring: restore)
         return Outcome(wid: result.wid, reason: result.reason, observedWid: offer.wid, readPid: nil)
     }
 
@@ -404,7 +413,17 @@ struct AttentionDriver {
         return [.named(.activationRead, observed: identity.observed, representative: identity.representative, issued)]
     }
 
-    private mutating func reduceAttention(_ inputs: [AttentionModelInput])
+    // A tab handover can move the other window to the front of the list without the app ever
+    // naming it. A fresh confirmation of the user's return then looks like a duplicate.
+    private static func displacedSelection(_ request: FocusGeneration, _ pid: pid_t, _ wid: CGWindowID,
+                                           _ context: Context) -> WindowIdentity? {
+        let target = request.target
+        guard target.process.pid == pid, target.wid == wid, context.frontmostPid() == pid,
+              context.isDisplaced(target), !context.selectionSnapshot().isVisible, !context.onOtherSpace(wid) else { return nil }
+        return target
+    }
+
+    private mutating func reduceAttention(_ inputs: [AttentionModelInput], restoring: WindowIdentity? = nil)
         -> (wid: CGWindowID?, observedWid: CGWindowID?, reason: String,
             readProcess: ProcessGeneration?) {
         var last: AttentionModelDecision?
@@ -419,6 +438,9 @@ struct AttentionDriver {
                 }
             }
             if case .front(let target) = decision { front = target }
+            if case .recorded(let target) = decision, target == restoring, attention.visibleFront == target {
+                front = target
+            }
             last = decision
         }
         let observed = front.flatMap { attention.focusedWindow[$0.process]?.observed.wid }
