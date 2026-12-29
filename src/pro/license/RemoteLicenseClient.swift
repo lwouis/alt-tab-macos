@@ -3,17 +3,18 @@ import SystemConfiguration
 
 struct RemoteLicenseClient: LicenseAPI {
     let baseUrl: String
-    let keychain: Keychain
     let session: URLSession
+    let fingerprint: () throws -> String
     let machineName: () -> String?
     let trialStartDate: () -> Date?
 
     init(baseUrl: String, keychain: Keychain, session: URLSession = .shared,
+         fingerprint: (() throws -> String)? = nil,
          machineName: @escaping () -> String? = { SCDynamicStoreCopyComputerName(nil, nil) as String? },
          trialStartDate: @escaping () -> Date? = { LicenseManager.shared.trialStartDate }) {
         self.baseUrl = baseUrl
-        self.keychain = keychain
         self.session = session
+        self.fingerprint = fingerprint ?? { try MachineFingerprint.get(keychain: keychain) }
         self.machineName = machineName
         self.trialStartDate = trialStartDate
     }
@@ -45,7 +46,7 @@ struct RemoteLicenseClient: LicenseAPI {
 
     func activate(_ licenseKey: String, completion: @escaping (Result<ActivateResult, Error>) -> Void) {
         do {
-            let fingerprint = try MachineFingerprint.get(keychain: keychain)
+            let fingerprint = try fingerprint()
             let start = trialStartDate().flatMap { Int(exactly: $0.timeIntervalSince1970.rounded(.towardZero)) }
             let body = Activation(license_key: licenseKey, fingerprint: fingerprint, machine_name: displayName, trial_started_at: start)
             post("activate", body) { (result: Result<ActivateResponse, Error>) in

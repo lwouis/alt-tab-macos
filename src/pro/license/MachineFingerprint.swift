@@ -4,9 +4,10 @@ import IOKit
 enum MachineFingerprint {
     private static let keychainAccount = "machineFingerprint"
 
-    static func get(keychain: Keychain, hardware: () -> String? = platformUUID) throws -> String {
+    static func get(keychain: Keychain, create: Bool = true, hardware: () -> String? = platformUUID) throws -> String {
         if let identifier = hardware(), !identifier.isEmpty { return identifier }
         if let stored = try keychain.read(account: keychainAccount) { return stored }
+        guard create else { throw LicenseOutcome.machineChanged }
         let generated = UUID().uuidString
         let status = keychain.insertValue(generated, account: keychainAccount)
         if status == errSecDuplicateItem, let existing = try keychain.read(account: keychainAccount) { return existing }
@@ -16,7 +17,7 @@ enum MachineFingerprint {
         return generated
     }
 
-    private static func platformUUID() -> String? {
+    static func platformUUID() -> String? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
         guard service != 0 else { return nil }
         defer { IOObjectRelease(service) }

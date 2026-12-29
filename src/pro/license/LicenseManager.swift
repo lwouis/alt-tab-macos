@@ -45,6 +45,7 @@ final class LicenseManager {
         case committing
     }
 
+    private var recoveryPending = false
     private var request = Request.idle
     private var appIsUsable = false
     private(set) var state = LicenseState.trialNotStarted
@@ -114,6 +115,8 @@ final class LicenseManager {
     }
 
     func initialize() {
+        // Never allow GUI changes or automatic validation against a half-written pair.
+        recoveryPending = !isMocked && ((try? LicenseJournal.read(keychain).pending) ?? true)
         refresh(notify: true)
         scheduleAsyncRevalidationIfNeeded()
     }
@@ -122,6 +125,7 @@ final class LicenseManager {
 
     func retryUnavailableLicense() {
         guard state == .unavailable else { return }
+        recoveryPending = !isMocked && ((try? LicenseJournal.read(keychain).pending) ?? true)
         refresh()
         scheduleAsyncRevalidationIfNeeded()
     }
@@ -176,6 +180,13 @@ final class LicenseManager {
         }
         #endif
         do {
+            if recoveryPending {
+                // Any refresh can be the first successful read after login. Keep the
+                // write barrier only if a managed operation still needs recovery.
+                let journal = try LicenseJournal.read(keychain)
+                guard try journal.canRead(keychain) else { return .unavailable }
+                recoveryPending = journal.pending
+            }
             guard let key = try keychain.read(account: Self.keychainKeyAccount) else {
                 lastKnownVariant = nil
                 return trialState()
@@ -213,12 +224,12 @@ final class LicenseManager {
         }
     }
 
-    private struct Instance: Equatable {
+    struct Instance: Equatable, Codable {
         let key: String
         let id: String
     }
 
-    private struct SavedFields: Equatable {
+    struct SavedFields: Equatable {
         let key: String?
         let id: String?
         let variant: String?
@@ -273,7 +284,7 @@ final class LicenseManager {
         var errorDescription: String? { NSLocalizedString("Try again", comment: "") }
     }
 
-    private enum Change {
+    enum Change {
         case activate(String, ActivateResult)
         case deactivate
         case releasedOtherInstance
@@ -312,7 +323,7 @@ final class LicenseManager {
     private func change(_ completion: @escaping Completion,
                         start: (SavedFields, @escaping (Result<Change, Error>) -> Void) -> Void) {
         precondition(Thread.isMainThread)
-        guard !isMocked, !isChangingLicense else { completion(.failure(ChangeInterruption.notStarted)); return }
+        guard !recoveryPending, !isMocked, !isChangingLicense else { completion(.failure(ChangeInterruption.notStarted)); return }
         let fields: SavedFields
         do {
             fields = try SavedFields(from: keychain)
@@ -336,7 +347,7 @@ final class LicenseManager {
         }
     }
 
-    private func commit(_ change: Change, replacing fields: SavedFields) throws {
+    func commit(_ change: Change, replacing fields: SavedFields) throws {
         switch change {
         case .releasedOtherInstance: return
         case .activate(let key, let response):
@@ -371,7 +382,7 @@ final class LicenseManager {
         }
     }
 
-    private func clearValidation() {
+    func clearValidation() {
         lastKnownVariant = nil
         for key in ["lastValidation", "lastValidationResult", Self.customerEmailKey] { defaults.removeObject(forKey: key) }
     }
@@ -383,6 +394,17 @@ final class LicenseManager {
         defaults.set(valid, forKey: "lastValidationResult")
     }
 
+    func applyValidation(_ response: ValidateResult, to saved: SavedFields) throws {
+        if response.valid, let variant = response.variantId, variant != saved.variant {
+            let status = keychain.setValue(variant, account: Self.keychainVariantAccount)
+            guard status == errSecSuccess else {
+                throw LicenseAPIError.keychainWriteFailed(account: Self.keychainVariantAccount, status: status)
+            }
+        }
+        recordValidation(response.valid)
+        refresh()
+    }
+
     func scheduleAsyncRevalidationIfNeeded() {
         guard !isMocked else { return }
         if let last = Lookup<Date>(unixSeconds: defaults.object(forKey: "lastValidation")).value,
@@ -392,7 +414,7 @@ final class LicenseManager {
 
     func revalidateWithServer() {
         precondition(Thread.isMainThread)
-        guard !isMocked, request == .idle, let saved = try? SavedFields(from: keychain),
+        guard !recoveryPending, !isMocked, request == .idle, let saved = try? SavedFields(from: keychain),
               let instance = saved.instance else { return }
         let id = UUID()
         request = .validating(id)
@@ -402,11 +424,7 @@ final class LicenseManager {
             self.request = .idle
             guard !self.isMocked, case .success(let response) = result,
                   let current = try? SavedFields(from: self.keychain), current == saved else { return }
-            if response.valid, let variant = response.variantId, variant != saved.variant {
-                guard self.keychain.setValue(variant, account: Self.keychainVariantAccount) == errSecSuccess else { return }
-            }
-            self.recordValidation(response.valid)
-            self.refresh()
+            try? self.applyValidation(response, to: saved)
         }
     }
 

@@ -67,6 +67,8 @@
 		5E2A571E000000000000A202 /* ApplicationState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E2A571E000000000000A201 /* ApplicationState.swift */; };
 		5F04852E2F09AC9700235D4A /* WindowCaptureEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F04852D2F09AC9700235D4A /* WindowCaptureEvents.swift */; };
 		5F0A63032F82D97C00AE4C38 /* LicenseManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F0A63012F82D97C00AE4C38 /* LicenseManager.swift */; };
+		D97D254C9D688A41C66D1171 /* LicenseCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6552436C4D94E90E8218751 /* LicenseCLI.swift */; };
+		D97D254C9D688A41C66D1170 /* LicenseCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6552436C4D94E90E8218750 /* LicenseCommand.swift */; };
 		5F0A63042F82D97C00AE4C38 /* LicenseState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F0A63022F82D97C00AE4C38 /* LicenseState.swift */; };
 		5F0A63052F82D97C00AE4C38 /* RemoteLicenseClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F0A63002F82D97C00AE4C38 /* RemoteLicenseClient.swift */; };
 		5F0A63062F82D97C00AE4C39 /* ProBadgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F0A63072F82D97C00AE4C3A /* ProBadgeView.swift */; };
@@ -405,6 +407,8 @@
 		5F04852D2F09AC9700235D4A /* WindowCaptureEvents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowCaptureEvents.swift; sourceTree = "<group>"; };
 		5F0A63002F82D97C00AE4C38 /* RemoteLicenseClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLicenseClient.swift; sourceTree = "<group>"; };
 		5F0A63012F82D97C00AE4C38 /* LicenseManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LicenseManager.swift; sourceTree = "<group>"; };
+		B6552436C4D94E90E8218751 /* LicenseCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LicenseCLI.swift; sourceTree = "<group>"; };
+		B6552436C4D94E90E8218750 /* LicenseCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LicenseCommand.swift; sourceTree = "<group>"; };
 		5F0A63022F82D97C00AE4C38 /* LicenseState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LicenseState.swift; sourceTree = "<group>"; };
 		5F0A63062F82D99200AE4C38 /* UpgradeTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpgradeTab.swift; sourceTree = "<group>"; };
 		5F0A63072F82D97C00AE4C3A /* ProBadgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProBadgeView.swift; sourceTree = "<group>"; };
@@ -846,6 +850,8 @@
 				5F0A63002F82D97C00AE4C38 /* RemoteLicenseClient.swift */,
 				5F1CE0000000000000000006 /* MachineFingerprint.swift */,
 				5F0A63012F82D97C00AE4C38 /* LicenseManager.swift */,
+				B6552436C4D94E90E8218751 /* LicenseCLI.swift */,
+				B6552436C4D94E90E8218750 /* LicenseCommand.swift */,
 				5F0A63022F82D97C00AE4C38 /* LicenseState.swift */,
 			);
 			path = license;
@@ -1854,6 +1860,8 @@
 				5F1CE0010000000000000005 /* LicenseAPI.swift in Sources */,
 				5F1CE0010000000000000007 /* LicenseCookie.swift in Sources */,
 				5F0A63032F82D97C00AE4C38 /* LicenseManager.swift in Sources */,
+				D97D254C9D688A41C66D1171 /* LicenseCLI.swift in Sources */,
+				D97D254C9D688A41C66D1170 /* LicenseCommand.swift in Sources */,
 				5F0A63042F82D97C00AE4C38 /* LicenseState.swift in Sources */,
 				5F0A63052F82D97C00AE4C38 /* RemoteLicenseClient.swift in Sources */,
 				5F1CE001000000000000000D /* MachineFingerprint.swift in Sources */,

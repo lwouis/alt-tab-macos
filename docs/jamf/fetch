@@ -1,0 +1,12 @@
+#!/bin/bash
+# Example contract only. Replace the reserved origin with your own broker.
+# Provision a unique client certificate and private key per managed Mac.
+set +x
+set -eu
+ulimit -c 0
+dir=/Library/AltTabAdmin
+case "$1" in activate|validate|rotate|deactivate|resume|reassign) ;; *) exit 1 ;; esac
+[[ $EUID == 0 && "$2" =~ ^[0-9]+$ ]] || exit 1
+exec /usr/bin/curl -q --silent --fail --proto '=https' --max-time 8 \
+    --connect-timeout 4 --max-filesize 80 --cert "$dir/device.pem" --key "$dir/device.key" \
+    --data "operation=$1&uid=$2" 'https://licenses.example.invalid/alttab'

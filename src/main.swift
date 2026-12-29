@@ -1,6 +1,10 @@
 import AppKit
 import Darwin
 
+if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--license") }) {
+    LicenseCLI.start()
+}
+
 #if DEBUG
 if let cleanup = CommandLine.arguments.first(where: { $0.hasPrefix("--qa-lifecycle-cleanup=") }) {
     exit(QaLifecycle.cleanup(String(cleanup.dropFirst("--qa-lifecycle-cleanup=".count))))
@@ -42,6 +46,7 @@ NSSetUncaughtExceptionHandler { exception in
     emergencyExit("Exiting after receiving uncaught NSException", exception)
 }
 
+LicenseCLI.enterApplication()
 App.shared.run()
 
 func printStackTrace() {
