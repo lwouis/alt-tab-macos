@@ -354,10 +354,16 @@ enum WindowEventReducer {
                                                inSpaceTransition: Bool) -> [ReducerEffect] {
         var effects = [ReducerEffect]()
         guard spaceId != 0, spaceId != .max else { return [] }
+        // Moving to a new Space can report the old departure last. It cannot replace a tab on either Space.
+        if !added, case .joined(let destination) = state.carried.untrackedMembership[wid],
+           destination != spaceId, state.window(wid) == nil {
+            return [.log("removed untracked#\(wid) space=\(spaceId) (moved, kept pending)")]
+        }
         recordHandover(&state, wid: wid, spaceId: spaceId, added: added, now: now,
                        inSpaceTransition: inSpaceTransition, into: &effects)
         guard let window = state.window(wid) else {
             if added {
+                if case .left = state.carried.pendingHandoverEdge[wid] { state.carried.pendingHandoverEdge[wid] = nil }
                 state.carried.untrackedMembership[wid] = .joined(spaceId)
                 if inSpaceTransition { state.carried.deferredSpaceJoins?.insert(wid) }
                 state.carried.lastUntrackedJoin = .init(wid: wid, at: now)
@@ -371,13 +377,10 @@ enum WindowEventReducer {
                     }
                 }
             } else {
-                if case .joined(let destination) = state.carried.untrackedMembership[wid], destination != spaceId {
-                    effects.append(.log("removed untracked#\(wid) space=\(spaceId) (moved, kept pending)"))
-                    return effects
-                }
                 state.carried.untrackedMembership[wid] = .departed(spaceId)
                 state.carried.recentlyCreated.remove(wid)
-                state.carried.pendingHandoverEdge.removeValue(forKey: wid)
+                // The departure itself may have completed a handover. Only a pending arrival is stale.
+                if case .joined = state.carried.pendingHandoverEdge[wid] { state.carried.pendingHandoverEdge[wid] = nil }
                 state.carried.pendingFocusPromotion.removeValue(forKey: wid)
                 // During a Space animation a tab can leave and return. Keep its membership until an actual successor appears.
                 if let carried = state.carried.pendingGroupInheritance[wid] {
@@ -640,6 +643,11 @@ enum WindowEventReducer {
            state.groups.admitInactive(wid, to: group) {
             effects.append(.log("late inactive tab #\(wid) joined g\(group)"))
         }
+        if newlyTracked, adoptedAsInactiveTab, let owner = stackedTabOwner(state, wid) {
+            let matched = updateTabState(&state, activeWid: owner.wid, siblingTitles: owner.tabGroupObservation.titles,
+                                         tabGroupToken: owner.tabGroupObservation.token)
+            effects.append(contentsOf: matched.effects)
+        }
         // A new tab has no focus history. Record it before reconciliation elects the visible member by recency.
         if justCreated, !adoptedAsInactiveTab, let gid = state.groups.groupId(of: wid),
            state.window(wid)?.spaceIds.isEmpty == false {
@@ -659,6 +667,27 @@ enum WindowEventReducer {
             effects.append(.refreshUi(wids: [wid], onlyWhileSwitcherOpen: true))
         }
         return effects
+    }
+
+    // Two tab bars can share a frame. Let a unique pending title claim a newly found
+    // tab before geometry assigns it to the other bar and consumes an unrelated title.
+    private static func stackedTabOwner(_ state: TrackedWindowState, _ wid: CGWindowID) -> TrackedWindow? {
+        guard let tab = state.window(wid), !tab.title.isEmpty, !tab.isFullscreen, !tab.isMinimized,
+              !tab.isOrderedIn, tab.tabGroupObservation == .unknown,
+              tab.replacedByWid == nil, state.groups.groupId(of: wid) == nil,
+              let origin = tab.position, let size = tab.size, size.width > 0, size.height > 0 else { return nil }
+        let visible = state.windows.filter { other in
+            other.pid == tab.pid && other.isOrderedIn && !other.isFullscreen && !other.isMinimized &&
+                !other.spaceIsBorrowed && other.spaceIds.count == 1 && other.size == size &&
+                other.tabGroupObservation.token != nil && !state.isTabbed(other) &&
+                other.position.map { TabWindowOrigin.same($0, origin) } == true
+        }
+        guard visible.count > 1, let owner = visible.first(where: { $0.untrackedTabTitles.contains(tab.title) }),
+              tab.lastLeftSpaceId.map({ owner.spaceIds.contains($0) }) != false,
+              visible.allSatisfy({ $0.wid == owner.wid || ($0.spaceIds == owner.spaceIds &&
+                  $0.tabGroupObservation.token != owner.tabGroupObservation.token &&
+                  $0.tabGroupObservation.titles?.contains(tab.title) == false) }) else { return nil }
+        return owner
     }
 
     private static func titleAndTabsRead(_ state: inout TrackedWindowState, wid: CGWindowID,
