@@ -90,17 +90,18 @@ struct RemoteLicenseClient: LicenseAPI {
             let result: Result<T, Error> = Result {
                 if let error { throw error }
                 guard let data else { throw LicenseAPIError.noData }
-                do {
-                    return try JSONDecoder().decode(T.self, from: data)
-                } catch {
-                    if let message = try? JSONDecoder().decode(ServerError.self, from: data) {
-                        throw LicenseAPIError.apiError(message.error)
-                    }
-                    let status = (response as? HTTPURLResponse)?.statusCode
-                    let info = "\(endpoint), statusCode=\(status.map(String.init) ?? "nil"), bytes=\(data.count)"
-                    Logger.error { "alt-tab-backend invalid response: \(info)" }
-                    throw LicenseAPIError.invalidResponse(debugInfo: info)
+                let status = (response as? HTTPURLResponse)?.statusCode
+                // An error response can still have the shape of a license decision.
+                if let status, (200..<300).contains(status),
+                   let decision = try? JSONDecoder().decode(T.self, from: data) {
+                    return decision
                 }
+                if let message = try? JSONDecoder().decode(ServerError.self, from: data) {
+                    throw LicenseAPIError.apiError(message.error)
+                }
+                let info = "\(endpoint), statusCode=\(status.map(String.init) ?? "nil"), bytes=\(data.count)"
+                Logger.error { "alt-tab-backend invalid response: \(info)" }
+                throw LicenseAPIError.invalidResponse(debugInfo: info)
             }
             DispatchQueue.main.async { completion(result) }
         }.resume()
