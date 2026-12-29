@@ -16,6 +16,7 @@ struct AttentionDriver {
         var awaitedGeneration: (pid_t, CGWindowID?) -> FocusGeneration? = { _, _ in nil }
         var selectionSnapshot: () -> (episode: UInt64, isVisible: Bool) = { (0, false) }
         var hasOtherWindow: (WindowIdentity) -> Bool = { _ in false }
+        var isFinder: (ProcessGeneration) -> Bool = { _ in false }
         var onOtherSpace: (CGWindowID) -> Bool = { _ in false }
         var now: () -> DispatchTime = { .now() }
 
@@ -334,7 +335,8 @@ struct AttentionDriver {
             // An activation can precede the app naming a different window (WL-35).
             // A fresh answer delivered before activation already identifies the destination.
             let ambiguous = !postFocusRead && fact.map {
-                $0.sequence < visitStarted && context.hasOtherWindow($0.observed)
+                // Finder can activate before the new window requested from the Dock exists.
+                $0.sequence < visitStarted && (context.hasOtherWindow($0.observed) || context.isFinder(process))
             } == true
             let returningBeforeSettle = pendingOffers[process]?.left == true
             observeActivation(process, selection, postFocusRead, ambiguous: ambiguous)

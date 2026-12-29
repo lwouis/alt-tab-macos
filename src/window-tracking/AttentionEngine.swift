@@ -233,6 +233,10 @@ class AttentionEngine {
                 guard let owner = Applications.tracked(known.process.pid), owner.process == known.process else { return false }
                 return owner.windows.hasWindow(otherThan: known.wid)
             },
+            isFinder: { process in
+                guard let owner = Applications.tracked(process.pid), owner.process == process else { return false }
+                return owner.isFinder
+            },
             onOtherSpace: { wid in
                 guard let window = Windows.byWindowId[wid], !window.tracked.spaceIsBorrowed,
                       let ids = window.tracked.spaceMembershipObservation.spaceIds,
