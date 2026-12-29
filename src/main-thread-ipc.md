@@ -28,7 +28,7 @@ whitelist it treats as genuinely thread-safe: `postEvent:atStart:`,
 safe, in that its properties are returned atomically"; `NSWorkspace.runningApplications` says "This property
 is thread safe, in that it may be called from background threads". Neither class is `NS_SWIFT_UI_ACTOR`, and
 the Main Thread Checker does not swizzle them. So the LaunchServices reads in this codebase — including
-`Application.fetchAppIcon`'s `runningApplication.icon` on `screenshotsQueue` — are correct by contract, not
+`Application.fetchAppIcon`'s `NSRunningApplication.icon` on `screenshotsQueue` — are correct by contract, not
 by luck. Moving them back onto main would be the mistake.
 
 ### Verified by probe, macOS 26.6.2

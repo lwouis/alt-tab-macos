@@ -167,9 +167,11 @@ class Application: NSObject {
 
     func fetchAppIcon() {
         guard icon == nil else { return }
+        let pid = self.pid
         BackgroundWork.screenshotsQueue.addOperation { [weak self] in
             guard let self, self.icon == nil else { return }
-            let r = Application.appIconWithoutPadding(self.runningApplication.icon)
+            // Read the icon from a temporary instance so the shared one never retains it.
+            let r = Application.appIconWithoutPadding(NSRunningApplication(processIdentifier: pid)?.icon)
             DispatchQueue.main.async { [weak self] in
                 self?.icon = r?.image
                 self?.iconSourcePixels = r?.sourcePixels

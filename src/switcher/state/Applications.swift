@@ -1328,9 +1328,10 @@ class Applications {
 
     static func updateAppIcons() {
         for app in list {
+            let pid = app.pid
             BackgroundWork.screenshotsQueue.addOperation { [weak app] in
                 guard let app else { return }
-                let r = Application.appIconWithoutPadding(app.runningApplication.icon)
+                let r = Application.appIconWithoutPadding(NSRunningApplication(processIdentifier: pid)?.icon)
                 DispatchQueue.main.async { [weak app] in
                     app?.icon = r?.image
                     app?.iconSourcePixels = r?.sourcePixels
