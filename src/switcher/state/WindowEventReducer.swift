@@ -548,7 +548,7 @@ enum WindowEventReducer {
         let wasRemovedFromSpaceWhileUntracked = membership?.wasRemoved(before: spaceMembership) == true
         let tabTitles = tabGroup.titles
         let tabGroupToken = tabGroup.token
-        recordTabObservation(&state, wid: wid, observation: tabGroup)
+        recordTabObservation(&state, wid: wid, observation: tabGroup, discoveredInactive: adoptedAsInactiveTab)
         var effects = [ReducerEffect]()
         let justCreated = newlyTracked && state.carried.recentlyCreated.remove(wid) != nil
         var replacedOnArrival: CGWindowID?
@@ -1049,8 +1049,14 @@ enum WindowEventReducer {
 
     @discardableResult
     private static func recordTabObservation(_ state: inout TrackedWindowState, wid: CGWindowID,
-                                             observation: TabGroupObservation) -> Bool {
+                                             observation: TabGroupObservation, discoveredInactive: Bool = false) -> Bool {
         guard let i = state.windowIndex(wid) else { return false }
+        // Finder only exposes the bar on the active tab. A missing bar on an inactive tab
+        // must not veto a later handover that corrects its stale frame.
+        if observation == .standalone, discoveredInactive ||
+            (!state.windows[i].isOrderedIn && state.windows[i].spaceIsBorrowed && state.groups.isTabbed(wid)) {
+            return false
+        }
         let before = state.windows[i].tabCount
         if observation != .unknown { state.windows[i].tabGroupObservation = observation }
         if observation == .standalone { state.windows[i].untrackedTabTitles = [] }
