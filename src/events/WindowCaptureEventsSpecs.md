@@ -48,9 +48,10 @@ Fullscreen windows use `captureSampleBuffer` because the screenshot API fails wh
 
 ## Edge cases
 
-- **Stage Manager strip**: strip windows are drawn shrunk and tilted, and on macOS 27.2 no capture API tested
-  returns them undistorted. A window whose CGWindowList bounds are under 90% of its Accessibility size in both
-  dimensions is not captured: it keeps its previous thumbnail.
+- **Stage Manager strip**: windows are drawn shrunk and tilted while in the strip, and while they animate in or
+  out of it (~0.7s). On macOS 27.2 no capture API tested returns them undistorted. A capture is kept only if the
+  window's CGWindowList bounds match its undistorted WindowServer bounds both before and after it; otherwise the
+  window keeps its previous thumbnail.
 
 - **Lost discovery callback**: unit tests cover timeout recovery, late-callback rejection, late-watchdog
   rejection, and progress of requests arriving during a lost call. Live QA `CP-03` drops one real discovery

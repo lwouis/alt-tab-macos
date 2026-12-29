@@ -206,13 +206,15 @@ class WindowCaptureScreenshots {
         }
     }
 
-    /// Runs off main: a WindowServer round trip. Only CGWindowList reports the bounds as drawn in the strip;
+    /// Runs off main: two WindowServer round trips. Stage Manager shrinks and tilts a window while it is in the
+    /// strip, and for the ~0.7s it takes to enter or leave it. Only CGWindowList reports the bounds as drawn;
     /// `WindowServerQuery` reports the undistorted ones (measured on macOS 27.2).
-    private static func isInStageManagerStrip(_ wid: CGWindowID, _ size: CGSize) -> Bool {
+    private static func isDistortedByStageManager(_ wid: CGWindowID) -> Bool {
         guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, wid) as? [[CFString: Any]])?.first,
               let bounds = info[kCGWindowBounds] as? NSDictionary,
-              let drawn = CGRect(dictionaryRepresentation: bounds) else { return false }
-        return drawn.width < size.width * 0.9 && drawn.height < size.height * 0.9
+              let drawn = CGRect(dictionaryRepresentation: bounds),
+              let real = WindowServerQuery.query([wid]).first?.bounds else { return false }
+        return abs(drawn.width - real.width) >= 1 || abs(drawn.height - real.height) >= 1
     }
 
     private static func oneTimeCapture(_ scWindow: SCWindow, _ request: CaptureRequest, _ source: RefreshCausedBy, _ isPrioritized: Bool = false) {
@@ -223,9 +225,8 @@ class WindowCaptureScreenshots {
         // [weak window] avoids keeping a closed Window alive while the capture is queued or in-flight with the OS
         Applications.screenshotThrottler.throttleOrProceed(key: "\(keyPrefix)-wid-\(scWindow.windowID)", queue: BackgroundWork.screenshotsQueue, priority: isPrioritized ? .high : .normal) { [weak window = request.window] in
             guard !ActiveWindowCaptures.isTerminating, !ScreenLockEvents.isScreenLocked, let window else { return }
-            // Stage Manager draws strip windows shrunk and tilted, and no capture API we tested undoes it on
-            // macOS 27.2: keep the previous thumbnail
-            guard !isInStageManagerStrip(scWindow.windowID, request.size) else { return }
+            // no capture API we tested undoes the distortion on macOS 27.2: keep the previous thumbnail
+            guard !isDistortedByStageManager(scWindow.windowID) else { return }
             let area = captureArea(request, scWindow.windowID)
             let config = SCStreamConfiguration.forWindow(area?.size ?? request.size, scaleFactor, request.fullRes)
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
@@ -285,6 +286,8 @@ class WindowCaptureScreenshots {
 
     private static func deliver(_ window: Window, _ source: RefreshCausedBy, _ contents: CALayerContents, _ previewSession: UUID?, _ area: CGRect?) {
         guard source != .refreshOnlyThumbnailsAfterShowUi || SwitcherSession.isActive else { return }
+        // the window can start moving to the strip while the OS is capturing it
+        if let wid = window.cgWindowId, isDistortedByStageManager(wid) { return }
         DispatchQueue.main.async { [weak window] in
             guard let window, source != .refreshOnlyThumbnailsAfterShowUi || SwitcherSession.isActive else { return }
             if let previewSession {
