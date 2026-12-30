@@ -30,7 +30,7 @@ enum WindowEventReducer {
             state.carried.moveDiscoveryAt.removeValue(forKey: wid)
             // Space transitions create transient animation windows.
             guard !inSpaceTransition else { return [] }
-            state.carried.recentlyCreated.insert(wid)
+            state.carried.recentlyCreated[wid] = .created
             state.carried.lastCreation = .init(wid: wid, at: now)
             return [.discoverWindow(wid: wid)]
         case .windowDestroyed(let wid):
@@ -46,6 +46,9 @@ enum WindowEventReducer {
         case .windowMovedOrResized(let wid, let resized, let inSpaceTransition):
             if state.windowIndex(wid) != nil { return [.queryWindowServerState(wids: [wid])] }
             guard !inSpaceTransition, reserveGeometryDiscovery(&state, wid: wid, resized: resized) else { return [] }
+            if state.carried.recentlyCreated[wid] == .orderedIn {
+                state.carried.recentlyCreated[wid] = .geometryChanged
+            }
             return [.discoverWindow(wid: wid)]
         case .windowOrderedIn(let wid, let now, let inSpaceTransition):
             return windowOrderedIn(&state, wid: wid, now: now, inSpaceTransition: inSpaceTransition)
@@ -64,7 +67,7 @@ enum WindowEventReducer {
         case .windowFocused(let wid, _):
             state.carried.moveDiscoveryAt.removeValue(forKey: wid)
             guard state.window(wid) != nil else { return [.discoverWindow(wid: wid)] }
-            state.carried.recentlyCreated.remove(wid)
+            state.carried.recentlyCreated[wid] = nil
             return []
         case .spaceMembershipChanged(let wid, let spaceId, let added, let now, let inSpaceTransition):
             return spaceMembershipChanged(&state, wid: wid, spaceId: spaceId, added: added, now: now,
@@ -169,6 +172,9 @@ enum WindowEventReducer {
         state.carried.offScreen.remove(wid)
         guard let i = state.windowIndex(wid) else {
             guard !inSpaceTransition else { return [] }
+            if state.carried.recentlyCreated[wid] == .created {
+                state.carried.recentlyCreated[wid] = .orderedIn
+            }
             // Reopening WeChat from the tray reuses the same ID. The order-in can be the only event (#5785).
             if state.carried.pendingFocusPromotion[wid] == nil, let frontmostPid = state.frontmostPid {
                 state.carried.pendingFocusPromotion[wid] = .orderedIn(at: now, frontmostPid: frontmostPid)
@@ -378,7 +384,7 @@ enum WindowEventReducer {
                 }
             } else {
                 state.carried.untrackedMembership[wid] = .departed(spaceId)
-                state.carried.recentlyCreated.remove(wid)
+                state.carried.recentlyCreated[wid] = nil
                 // The departure itself may have completed a handover. Only a pending arrival is stale.
                 if case .joined = state.carried.pendingHandoverEdge[wid] { state.carried.pendingHandoverEdge[wid] = nil }
                 state.carried.pendingFocusPromotion.removeValue(forKey: wid)
@@ -534,7 +540,7 @@ enum WindowEventReducer {
                                         _ discovery: WindowDiscovery) -> [ReducerEffect] {
         guard case .admitted(let change, let presence, let tabGroup) = discovery else {
             // A custom AX root may lack geometry at creation and become admissible on its first move.
-            guard !state.carried.recentlyCreated.contains(wid) else { return [] }
+            guard state.carried.recentlyCreated[wid] == nil else { return [] }
             state.carried.untrackedMembership[wid] = nil
             state.carried.pendingFocusPromotion[wid] = nil
             state.carried.pendingHandoverEdge[wid] = nil
@@ -553,7 +559,8 @@ enum WindowEventReducer {
         let tabGroupToken = tabGroup.token
         recordTabObservation(&state, wid: wid, observation: tabGroup, discoveredInactive: adoptedAsInactiveTab)
         var effects = [ReducerEffect]()
-        let justCreated = newlyTracked && state.carried.recentlyCreated.remove(wid) != nil
+        let creation = newlyTracked ? state.carried.recentlyCreated.removeValue(forKey: wid) : nil
+        let justCreated = creation != nil
         var replacedOnArrival: CGWindowID?
         if newlyTracked {
             replacedOnArrival = applyPendingHandoverEdge(&state, wid: wid)
@@ -596,8 +603,10 @@ enum WindowEventReducer {
             effects.append(contentsOf: recordFirstSpaceMembership(&state, wid: wid, pid: window.pid,
                 spaceMembership: spaceMembership, isOrderedIn: isOrderedIn))
         }
-        // A resize can precede subscription and leave a newly discovered window at 0 × 0.
-        if let i = state.windowIndex(wid), !(state.windows[i].size.map { $0.width > 0 && $0.height > 0 } ?? false) {
+        // A move after order-in can race the first description, leaving even a nonempty frame stale.
+        // Recheck once on admission, without rereading every window's initial placement.
+        let movedAfterOrderIn = creation == .geometryChanged && !adoptedAsInactiveTab
+        if let i = state.windowIndex(wid), movedAfterOrderIn || !(state.windows[i].size.map { $0.width > 0 && $0.height > 0 } ?? false) {
             effects.append(.queryWindowServerState(wids: [wid]))
         }
         var tabStateChanged = false

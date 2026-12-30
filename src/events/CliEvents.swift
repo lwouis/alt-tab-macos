@@ -281,7 +281,7 @@ class CliServer {
             hoveredIndex: SwitcherSession.current?.hoveredIndex,
             windowControlsWid: windowControlsWid(),
             heldWids: Array(Windows.windowsHeldVisibleForTab),
-            recentlyCreatedWids: Array(TrackedWindowStateBridge.carried.recentlyCreated),
+            recentlyCreatedWids: Array(TrackedWindowStateBridge.carried.recentlyCreated.keys),
             // Looking up every running app name dominates the snapshot. Only the full request needs the roster.
             apps: includeApps ? Applications.list.map {
                 QaApp(pid: $0.pid, name: $0.runningApplication.localizedName, bundleId: $0.bundleIdentifier, hidden: $0.isHidden)

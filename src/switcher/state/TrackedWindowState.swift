@@ -616,7 +616,8 @@ struct TrackedWindowState: Equatable {
 
     // The bridge rebuilds all other state from the live model on every dispatch.
     struct Carried: Equatable {
-        var recentlyCreated = Set<CGWindowID>()
+        enum CreationPhase { case created, orderedIn, geometryChanged }
+        var recentlyCreated = [CGWindowID: CreationPhase]()
         var pendingFocusPromotion = [CGWindowID: FocusPromotion]()
         var moveDiscoveryAt = [CGWindowID: TimeInterval]()
         var standaloneSpaceDepartures = [CGWindowID: TimeInterval]()
@@ -657,7 +658,7 @@ struct TrackedWindowState: Equatable {
             transparentRereads[wid] = nil
             offScreen.remove(wid)
             untrackedMembership[wid] = nil
-            recentlyCreated.remove(wid)
+            recentlyCreated[wid] = nil
             pendingFocusPromotion[wid] = nil
             if lastCreation?.wid == wid { lastCreation = nil }
             if lastUntrackedJoin?.wid == wid { lastUntrackedJoin = nil }
