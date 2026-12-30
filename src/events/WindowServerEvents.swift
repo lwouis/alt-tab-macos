@@ -87,8 +87,9 @@ class WindowServerEvents {
     }
 
     private static func enqueue(_ event: WsEventIngress.Event) {
-        if ingress.withLock({ $0.append(event) }) {
-            DispatchQueue.main.async { drainIngress() }
+        ingress.withLock {
+            // Publish the pending flag only once the drain is ahead of any layout retry.
+            if $0.append(event) { DispatchQueue.main.async { drainIngress() } }
         }
     }
 

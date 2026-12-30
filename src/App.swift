@@ -351,17 +351,29 @@ class App: AppCenterApplication {
         if session.gridIsPresented { refreshUi(true, reconcileSelection: false) }
     }
 
-    private static func refreshUi(_ preserveScrollPosition: Bool = false, reconcileSelection: Bool = true) {
+    @discardableResult
+    private static func refreshUi(_ preserveScrollPosition: Bool = false, reconcileSelection: Bool = true,
+                                  opening: SwitcherSession.Opening? = nil) -> Bool {
         MainThreadStall.step()
-        guard let session = SwitcherSession.current else { return }
+        guard let session = SwitcherSession.current else { return false }
         if reconcileSelection { Windows.updateSelectedWindow() }
         let preservedScrollOrigin = preserveScrollPosition ? TilesView.currentScrollOrigin() : nil
-        Windows.logTileDump("refreshUi")
-        guard SwitcherSession.current === session else { return }
+        let dump = Windows.tileDump()
+        guard SwitcherSession.current === session else { return false }
         TilesPanel.shared.updateContents(preservedScrollOrigin)
-        guard SwitcherSession.current === session else { return }
+        guard SwitcherSession.current === session else { return false }
+        if let opening {
+            guard opening.session === session else { return false }
+            let stale = session.catalogueNeedsRefresh || WindowServerEvents.hasPendingDeparture
+            if opening.deferStaleLayout(stale, retry: { buildUiAndShowPanel($0, listChangedSincePress: true) }) {
+                if let dump { Logger.debug { "show[discardedLayout] \(dump)" } }
+                return false
+            }
+        }
+        if let dump { Logger.debug { "show[refreshUi] \(dump)" } }
         presentSelection(session, afterLayout: true)
         Applications.refreshBadgesAsync()
+        return true
     }
 
     private static func presentSelection(_ session: SwitcherSession, afterLayout: Bool = false) {
@@ -449,15 +461,17 @@ class App: AppCenterApplication {
         MainThreadStall.step()
         guard let session = opening.session, opening.beginPresentation() else { return }
         // Finder published three inactive tabs 28 ms before launch grace expired. Refilter before the first frame.
-        if listChangedSincePress, !Windows.updatesBeforeShowing() { hideUi(); return }
+        if listChangedSincePress || session.catalogueNeedsRefresh {
+            session.catalogueNeedsRefresh = false
+            guard Windows.updatesBeforeShowing() else { return hideUi() }
+        }
         guard opening.session != nil else { return }
         TilesView.prepareSearchFieldForPresentation(session)
         Appearance.update()
         guard opening.session != nil else { return }
         TilesView.swapBackgroundViewIfNeeded()
         guard opening.session != nil else { return }
-        refreshUi()
-        guard opening.session != nil else { return }
+        guard refreshUi(opening: opening), opening.session != nil else { return }
         TilesPanel.shared.show()
         guard opening.didPresent() else { return }
         TilesView.requestTileResponder(session.selectedTarget, session)

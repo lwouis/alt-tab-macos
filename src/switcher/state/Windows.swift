@@ -110,8 +110,8 @@ class Windows {
             contains: { window.contains($0) })
     }
 
-    static func logTileDump(_ context: String) {
-        guard Logger.debugEnabled else { return }
+    static func tileDump() -> String? {
+        guard Logger.debugEnabled else { return nil }
         let selected = SwitcherSession.current?.selectedIndex ?? -1
         let frontmostPid = Applications.frontmostPid
         let tiles = list.enumerated().map { (i, w) -> String in
@@ -124,8 +124,7 @@ class Windows {
             let ax = w.axUiElement.map { String(CFHash($0) % 100000) } ?? "-"
             return "\(i == selected ? "*" : "")\(shouldDisplay(w) ? "+" : "-")\(i):\(app)#\(w.cgWindowId ?? 0)ax\(ax)\(flags.isEmpty ? "" : "(\(flags))")\(frame)sp\(w.spaceIds)"
         }
-        Logger.debug { "show[\(context)] sel=\(selected) space=\(Spaces.currentSpaceId) "
-            + "tiles=\(tiles.joined(separator: " "))" }
+        return "sel=\(selected) space=\(Spaces.currentSpaceId) tiles=\(tiles.joined(separator: " "))"
     }
 
     static func index(of window: Window, hint: Int) -> Int? {

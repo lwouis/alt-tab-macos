@@ -206,7 +206,7 @@ struct WsEventIngress {
     mutating func append(_ event: Event) -> Bool {
         let first = events.isEmpty
         switch event.action {
-        case .orderedOut, .membership(_, _, false): hasPendingDeparture = true
+        case .destroyed, .orderedOut, .membership(_, _, false): hasPendingDeparture = true
         default: break
         }
         guard case .geometry(let wid, let resized) = event.action else {

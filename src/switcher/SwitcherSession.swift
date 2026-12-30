@@ -110,7 +110,7 @@ final class SwitcherSession {
     var gridIsPresented: Bool { opening.isPresented }
 
     final class Opening {
-        enum Wait { case delay, activation }
+        enum Wait { case delay, activation, departures }
         private enum Phase {
             case ready
             case waiting(Wait, MainQueueAction)
@@ -154,6 +154,18 @@ final class SwitcherSession {
         func beginPresentation() -> Bool {
             guard case .ready = phase else { return false }
             phase = .presenting
+            return true
+        }
+
+        private var retriedLayout = false
+
+        // A resize can deliver departures while the grid is still transparent. Rebuild once
+        // behind their batch, even if a stream of unrelated windows continues to disappear.
+        func deferStaleLayout(_ stale: Bool, retry: @escaping (Opening) -> Void) -> Bool {
+            guard stale, !retriedLayout, case .presenting = phase else { return false }
+            retriedLayout = true
+            phase = .ready
+            wait(.departures, until: .now(), then: retry)
             return true
         }
 
