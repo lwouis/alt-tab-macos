@@ -1,5 +1,16 @@
 import Foundation
 
+enum MenubarIconPreference: Int, CaseIterable {
+    case outlined = 0, filled = 1, colored = 2
+    case legacyOutlined = 3, legacyFilled = 4, legacyColored = 5
+
+    static let defaultIcon = Self.filled
+    static let displayOrder = [defaultIcon] + allCases.filter { $0 != defaultIcon }
+
+    var asset: String { "menubar-\(rawValue)" }
+    var isTemplate: Bool { self != .colored && self != .legacyColored }
+}
+
 protocol ProPreference {
     var key: String { get }
     var rememberedKey: String { get }

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AD70B0000000000000000005 /* StatusMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD70B0000000000000000003 /* StatusMenu.swift */; };
 		A11420261114000000000003 /* StatusItemLifecycle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11420261114000000000000 /* StatusItemLifecycle.swift */; };
 		AB2026122800000000000001 /* Announcement.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB2026122800000000000000 /* Announcement.swift */; };
 		A11320261113000000000021 /* LateReminderPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11320261113000000000001 /* LateReminderPopover.swift */; };
@@ -346,6 +347,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AD70B0000000000000000003 /* StatusMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenu.swift; sourceTree = "<group>"; };
 		A11420261114000000000000 /* StatusItemLifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusItemLifecycle.swift; sourceTree = "<group>"; };
 		AB2026122800000000000000 /* Announcement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Announcement.swift; sourceTree = "<group>"; };
 		A11320261113000000000001 /* LateReminderPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LateReminderPopover.swift; sourceTree = "<group>"; };
@@ -717,6 +719,7 @@
 			isa = PBXGroup;
 			children = (
 				A11420261114000000000000 /* StatusItemLifecycle.swift */,
+				AD70B0000000000000000003 /* StatusMenu.swift */,
 				AB2026122800000000000000 /* Announcement.swift */,
 			);
 			path = menubar;
@@ -1884,6 +1887,7 @@
 				5FA002000000000000000006 /* Day15HardGatePopover.swift in Sources */,
 				A11320261113000000000020 /* LateReminderExperiment.swift in Sources */,
 				A11420261114000000000003 /* StatusItemLifecycle.swift in Sources */,
+				AD70B0000000000000000005 /* StatusMenu.swift in Sources */,
 				AB2026122800000000000001 /* Announcement.swift in Sources */,
 				A11320261113000000000021 /* LateReminderPopover.swift in Sources */,
 				5FA002000000000000000008 /* Day35FinalWindow.swift in Sources */,

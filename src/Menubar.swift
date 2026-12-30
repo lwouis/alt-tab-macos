@@ -3,9 +3,7 @@ import Cocoa
 class Menubar {
     static var statusItem: NSStatusItem? { statusItemLifecycle.item }
     private struct Commands {
-        let upgrade: NSMenuItem
-        let support: NSMenuItem
-        let account: NSMenuItem
+        let status: StatusMenu
         let callout: PermissionCallout
         let permissionItems: [NSMenuItem]
     }
@@ -15,19 +13,19 @@ class Menubar {
     static let menu = NSMenu(title: App.name)
     private static let menuDelegate = MenubarMenuDelegate()
     private static let statusItemLifecycle = StatusItemLifecycle(
-        create: makeStatusItem, update: loadPreferredIcon, observeRemoval: observeRemovalFromMenubar,
+        create: makeStatusItem, update: loadPreferredIcon, observeRemoval: StatusMenu.observeRemoval,
         remove: removeStatusItem, onUserRemoval: {
             Preferences.set("menubarIconShown", "false")
         })
 
-    @discardableResult
-    private static func addMenuItem(_ title: String, _ action: Selector, _ keyEquivalent: String, _ target: AnyObject) -> NSMenuItem {
-        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: keyEquivalent)
-        item.target = target
-        if #available(macOS 27.0, *) {
-            item.preferredImageVisibility = .hidden
+    private static func subtitle(_ state: LicenseState) -> String {
+        if case .trial(let days) = state {
+            return String(format: NSLocalizedString("Trial: %d days remaining", comment: ""), days.remaining)
+        } else if case .proExpired = state {
+            return NSLocalizedString("License doesn't cover this version", comment: "")
+        } else {
+            return NSLocalizedString("Trial expired", comment: "")
         }
-        return item
     }
 
     static func initialize() {
@@ -36,22 +34,21 @@ class Menubar {
         let permissionCalloutMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         let callout = PermissionCallout()
         permissionCalloutMenuItem.view = callout
-        addMenuItem(NSLocalizedString("Show", comment: "Menubar option"), #selector(App.showUiFromShortcut0), "", App.self)
-        menu.addItem(NSMenuItem.separator())
-        addMenuItem(NSLocalizedString("Settings…", comment: "Menubar option"), #selector(App.showSettingsWindow), ",", App.self)
-        addMenuItem(NSLocalizedString("Check for updates…", comment: "Menubar option"), #selector(App.checkForUpdatesNow), "", App.self)
-        addMenuItem(NSLocalizedString("Check permissions…", comment: "Menubar option"), #selector(App.checkPermissions), "", App.self)
-        menu.addItem(NSMenuItem.separator())
-        addMenuItem(String(format: NSLocalizedString("About %@", comment: "Menubar option. %@ is AltTab"), App.name), #selector(presentApplicationInfo), "", self)
-        addMenuItem(NSLocalizedString("Debug Logs", comment: "Menubar option"), #selector(App.showDebugLogsWindow), "", App.self)
-        addMenuItem(NSLocalizedString("Send feedback", comment: "Menubar option") + "…", #selector(App.showFeedbackPanel), "", App.self)
-        let upgrade = addMenuItem(NSLocalizedString("Get Pro", comment: "Menubar option"), App.upgradeToProAction, "", App.self)
-        upgrade.view = UpgradeMenuItemView()
-        let account = addMenuItem(NSLocalizedString("My Account", comment: ""), App.openAccountAction, "", App.self)
-        let support = addMenuItem(NSLocalizedString("Support this project", comment: "Menubar option"), App.supportProjectAction, "", App.self)
-        menu.addItem(NSMenuItem.separator())
-        addMenuItem(String(format: NSLocalizedString("Quit %@", comment: "%@ is AltTab"), App.name), #selector(quit(_:)), "q", self)
-        commands = Commands(upgrade: upgrade, support: support, account: account, callout: callout,
+        let status = StatusMenu(
+            menu: menu,
+            show: .init(NSLocalizedString("Show", comment: "Menubar option"), #selector(App.showUiFromShortcut0), App.self),
+            settings: .init(NSLocalizedString("Settings…", comment: "Menubar option"), #selector(App.showSettingsWindow), App.self),
+            updates: .init(NSLocalizedString("Check for updates…", comment: "Menubar option"), #selector(App.checkForUpdatesNow), App.self),
+            permissions: .init(NSLocalizedString("Check permissions…", comment: "Menubar option"), #selector(App.checkPermissions), App.self),
+            about: .init(String(format: NSLocalizedString("About %@", comment: "Menubar option. %@ is AltTab"), App.name), #selector(presentApplicationInfo), self),
+            logs: .init(NSLocalizedString("Debug Logs", comment: "Menubar option"), #selector(App.showDebugLogsWindow), App.self),
+            feedback: .init(NSLocalizedString("Send feedback", comment: "Menubar option") + "…", #selector(App.showFeedbackPanel), App.self),
+            upgrade: .init(NSLocalizedString("Get Pro", comment: "Menubar option"), App.upgradeToProAction, App.self),
+            account: .init(NSLocalizedString("My Account", comment: ""), App.openAccountAction, App.self),
+            support: .init(NSLocalizedString("Support this project", comment: "Menubar option"), App.supportProjectAction, App.self),
+            quit: .init(String(format: NSLocalizedString("Quit %@", comment: "%@ is AltTab"), App.name), #selector(quit(_:)), self),
+            reinsertUpgradeAfterAccount: true, onUpgrade: { App.upgradeToPro() })
+        commands = Commands(status: status, callout: callout,
                             permissionItems: [permissionCalloutMenuItem, .separator()])
         refreshLicenseMenuItems()
         // Configure the icon during insertion. Changing the imageless button after the first layout can trigger _NSDetectedLayoutRecursion.
@@ -88,17 +85,7 @@ class Menubar {
     static func refreshLicenseMenuItems() {
         guard let commands else { return }
         let state = LicenseManager.shared.state
-        let visible = state.menuCommands
-        commands.support.isHidden = !visible.contains(.support)
-        commands.account.isHidden = !visible.contains(.account)
-        if visible.contains(.upgrade) {
-            if !menu.items.contains(commands.upgrade), let index = menu.items.firstIndex(of: commands.support) {
-                menu.insertItem(commands.upgrade, at: index)
-            }
-            (commands.upgrade.view as? UpgradeMenuItemView)?.updateContent(state)
-        } else if menu.items.contains(commands.upgrade) {
-            menu.removeItem(commands.upgrade)
-        }
+        commands.status.updateLicense(state, subtitle: subtitle(state))
     }
 
     static func refreshPermissionCallout() {
@@ -157,16 +144,6 @@ class Menubar {
         NSStatusBar.system.removeStatusItem(item)
     }
 
-    static private func observeRemovalFromMenubar(_ item: NSStatusItem, onRemoval: @escaping () -> Void) -> (() -> Void) {
-        item.behavior = .removalAllowed
-        let observation = item.observe(\.isVisible, options: [.old, .new]) { _, change in
-            if change.oldValue == true && change.newValue == false {
-                deliverOnMain(onRemoval)
-            }
-        }
-        return { observation.invalidate() }
-    }
-
     private(set) static var badgeDotLayer: CALayer?
 
     private static func loadPreferredIcon(_ statusItem: NSStatusItem) {
@@ -208,119 +185,6 @@ extension MenubarIconPreference {
         image.isTemplate = isTemplate
         image.size = NSSize(width: 22, height: 22)
         return image
-    }
-}
-
-final class UpgradeMenuItemView: NSView {
-    private static let backdropInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
-    private static let labelInsets = NSEdgeInsets(top: 3, left: 16, bottom: 3, right: 14)
-
-    private let label = NSTextField(labelWithString: "")
-    private let backdrop = NSView()
-    private var highlightObservation: NSKeyValueObservation?
-    private let gradientLayer = ProGradient.makeLayer()
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = false
-        backdrop.translatesAutoresizingMaskIntoConstraints = false
-        backdrop.wantsLayer = true
-        gradientLayer.cornerRadius = 7
-        gradientLayer.masksToBounds = true
-        backdrop.layer?.addSublayer(gradientLayer)
-        addSubview(backdrop)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.maximumNumberOfLines = 3
-        label.isEditable = false
-        label.isSelectable = false
-        label.drawsBackground = false
-        label.isBezeled = false
-        label.alignment = .left
-        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.labelInsets.left),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Self.labelInsets.right),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: Self.labelInsets.top),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.labelInsets.bottom),
-
-            backdrop.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.backdropInsets.left),
-            backdrop.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.backdropInsets.right),
-            backdrop.topAnchor.constraint(equalTo: topAnchor, constant: Self.backdropInsets.top),
-            backdrop.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.backdropInsets.bottom),
-        ])
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override var intrinsicContentSize: NSSize {
-        let labelSize = label.intrinsicContentSize
-        return NSSize(width: ceil(labelSize.width) + Self.labelInsets.left + Self.labelInsets.right,
-                      height: ceil(labelSize.height) + Self.labelInsets.top + Self.labelInsets.bottom)
-    }
-
-    override func layout() {
-        super.layout()
-        caTransaction { gradientLayer.frame = backdrop.bounds }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        highlightObservation = enclosingMenuItem?.observe(\.isHighlighted, options: [.new]) { [weak self] _, change in
-            if change.newValue == true { deliverOnMain { [weak self] in self?.playShineAnimation() } }
-        }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        for ta in trackingAreas { removeTrackingArea(ta) }
-        addTrackingArea(NSTrackingArea(rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        playShineAnimation()
-    }
-
-    private func playShineAnimation() {
-        ProGradient.playShine(over: gradientLayer)
-    }
-
-    func updateContent(_ state: LicenseState) {
-        let menuFontSize = NSFont.menuFont(ofSize: 0).pointSize
-        let mainAttrs: [NSAttributedString.Key: Any] = [
-            .foregroundColor: NSColor.white,
-            .font: NSFont.systemFont(ofSize: menuFontSize, weight: .regular),
-        ]
-        let secondaryAttrs: [NSAttributedString.Key: Any] = [
-            .foregroundColor: NSColor.white.withAlphaComponent(0.8),
-            .font: NSFont.systemFont(ofSize: 11, weight: .regular),
-        ]
-        let trialText: String
-        if case .trial(let days) = state {
-            trialText = String(format: NSLocalizedString("Trial: %d days remaining", comment: ""), days.remaining)
-        } else if case .proExpired = state {
-            trialText = NSLocalizedString("License doesn't cover this version", comment: "")
-        } else {
-            trialText = NSLocalizedString("Trial expired", comment: "")
-        }
-        let result = NSMutableAttributedString()
-        result.append(NSAttributedString(string: trialText, attributes: secondaryAttrs))
-        result.append(NSAttributedString(string: "\n", attributes: mainAttrs))
-        result.append(NSAttributedString(string: NSLocalizedString("Get Pro", comment: "Menubar option"), attributes: mainAttrs))
-        label.attributedStringValue = result
-        invalidateIntrinsicContentSize()
-        let height = intrinsicContentSize.height
-        if frame.height != height { frame.size.height = height }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let location = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(location) else { return }
-        enclosingMenuItem?.menu?.cancelTracking()
-        App.upgradeToPro()
     }
 }
 
