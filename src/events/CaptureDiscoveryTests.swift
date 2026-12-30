@@ -127,4 +127,28 @@ final class CaptureDiscoveryTests: XCTestCase {
         XCTAssertNil(buffer.finish(generation: successful) { _ in false })
         XCTAssertEqual(buffer.finish(generation: next) { _ in true }, [late: 1])
     }
+
+    func testExpireKeepsRequestsForLateSnapshotAndRetry() throws {
+        var buffer = CaptureDiscovery<Int>(capacity: 2)
+        insert(&buffer, first)
+        let expired = try XCTUnwrap(buffer.begin())
+        XCTAssertTrue(buffer.expire(generation: expired))
+        XCTAssertFalse(buffer.expire(generation: expired))
+        XCTAssertNil(buffer.finish(generation: expired) { _ in true })
+        let retry = try XCTUnwrap(buffer.begin())
+        XCTAssertNotEqual(retry, expired)
+        XCTAssertEqual(buffer.drain { $0 == first }, [first: 1])
+        XCTAssertEqual(buffer.finish(generation: retry) { _ in true }, [:])
+        XCTAssertNil(buffer.begin())
+    }
+
+    func testLateDrainLeavesAbsentWindowsPendingForTheActiveGeneration() throws {
+        var buffer = CaptureDiscovery<Int>(capacity: 2)
+        insert(&buffer, first)
+        insert(&buffer, late, value: 2)
+        let retry = try XCTUnwrap(buffer.begin())
+        XCTAssertEqual(buffer.drain { $0 == first }, [first: 1])
+        XCTAssertEqual(buffer.finish(generation: retry) { $0 == late }, [late: 2])
+        XCTAssertNil(buffer.begin())
+    }
 }

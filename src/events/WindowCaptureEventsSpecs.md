@@ -27,16 +27,26 @@ Fullscreen windows use `captureSampleBuffer` because the screenshot API fails wh
 
 ## Work bounds
 
-- Only one `SCShareableContent` refresh is in flight. Requests arriving while it runs are deduplicated by
-  `(wid, resolution)`. A request missing from a snapshot started before it arrived remains queued for the
-  next discovery. A request already present at discovery start is drained even if absent, so nonexistent
-  windows cannot trigger an endless retry. A late request present in the returned snapshot captures at once.
-  The cache and request generations are published under the discovery lock before another read can start.
-  Failed discovery uses the same generation rule, with no available windows. After five seconds without
-  a completion, the watchdog expires that generation by the same rule. It does not retry covered requests
-  indefinitely; late requests get their own generation, and a future ordinary refresh can retry expired
-  requests. A late callback cannot publish a stale cache or finish a newer generation. Successful callbacks
-  cancel their watchdog. The bound is one non-expired request; timed-out OS calls cannot be cancelled.
+- Only one `SCShareableContent` refresh is in flight until it answers or its watchdog fires. Requests
+  arriving while it runs are deduplicated by `(wid, resolution)` and wait in the pending set instead of
+  starting another expensive full-window enumeration. A request missing from a snapshot started before it
+  arrived remains queued for the next discovery. A request already present at discovery start is drained
+  even if absent, so nonexistent windows cannot trigger an endless retry. A late request present in the
+  returned snapshot captures at once. The cache and request generations are published under the discovery
+  lock before another read can start. Failed discovery uses the same generation rule, with no available
+  windows.
+- The watchdog is generous (30s) because a busy CPU can make a legitimate discovery take many seconds.
+  On the first timeout, the generation stops owning its requests but they stay pending for a late snapshot;
+  one retry starts immediately. If that retry also times out, its covered requests are dropped, bounding a
+  lost callback to two attempts instead of a retry loop. A late successful callback still publishes its
+  cache and drains the pending requests it contains, but cannot finish or replace a newer generation. A
+  second late callback cannot overwrite the cache with an older generation. Successful callbacks cancel
+  their watchdog.
+- While the switcher is closed, discovery asks only for on-screen windows and merges them into the cache.
+  Enumerating every offscreen window (some systems can have tens of thousands) on each background focus is
+  what saturates `replayd` and stalls system screenshots. If the switcher is open, discovery fetches the
+  full window list so minimized and other-Space thumbnails are available; a full snapshot replaces the
+  cache, while on-screen snapshots keep previously learned offscreen entries.
 - The pending discovery set and the asynchronous capture wait list each cap at 256 entries. A prioritized
   request can evict a non-prioritized pending discovery; excess work is logged and dropped, relying on the
   next ordinary refresh rather than allowing an exotic desktop to grow queues without limit.
@@ -48,10 +58,10 @@ Fullscreen windows use `captureSampleBuffer` because the screenshot API fails wh
 
 ## Edge cases
 
-- **Lost discovery callback**: unit tests cover timeout recovery, late-callback rejection, late-watchdog
-  rejection, and progress of requests arriving during a lost call. Live QA `CP-03` drops one real discovery
-  callback through a debug-only hook, then checks that a new window gets its capture on a later summon
-  without restarting AltTab.
+- **Lost discovery callback**: unit tests cover expiry while requests stay pending, a late snapshot draining
+  requests without finishing the active generation, late-watchdog rejection, and progress of requests
+  arriving during a lost call. Live QA `CP-03` drops one real discovery callback through a debug-only hook,
+  then checks that a new window gets its capture on a later summon without restarting AltTab.
 
 - **Stale fullscreen state**: `isFullscreen` is snapshotted on the main thread when the burst is built, so
   a window mid-transition can be routed to `captureScreenshot` and fail with -3811. Deliberately no

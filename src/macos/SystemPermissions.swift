@@ -357,11 +357,11 @@ class ScreenRecordingPermission {
     @available(macOS 12.3, *)
     private static func checkWithSCShareableContent() -> Bool? {
         return runWithTimeout { completion in
-            SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { shareableContent, error in
+            SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { shareableContent, error in
                 // this callback runs on a GCD queue, not on the thread that called getWithCompletionHandler
                 if #available(macOS 14.0, *), let shareableContent, error == nil {
                     BackgroundWork.screenshotsQueue.addOperation {
-                        WindowCaptureScreenshots.cachedSCWindows.withLock { $0 = shareableContent.windows }
+                        WindowCaptureScreenshots.mergeCachedSCWindows(shareableContent.windows)
                     }
                 }
                 completion(error != nil ? false : (shareableContent != nil))

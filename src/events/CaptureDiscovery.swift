@@ -47,6 +47,27 @@ struct CaptureDiscovery<Value> {
         return generation
     }
 
+    /// A discovery call that outlived the watchdog no longer owns the requests it started with. They stay
+    /// pending: a late successful snapshot can still satisfy them, and a retry can cover them again.
+    mutating func expire(generation: UInt64) -> Bool {
+        guard generation == self.generation, covered != nil else { return false }
+        covered = nil
+        return true
+    }
+
+    /// A late snapshot is still useful even when its generation expired: deliver the requests it can satisfy
+    /// without disturbing the active generation or treating absent windows as permanently gone.
+    mutating func drain(present: (CaptureDiscoveryKey) -> Bool) -> [CaptureDiscoveryKey: Value] {
+        var drained = [CaptureDiscoveryKey: Value]()
+        for (key, entry) in pending where present(key) {
+            drained[key] = entry.value
+        }
+        for key in drained.keys {
+            pending[key] = nil
+        }
+        return drained
+    }
+
     /// Drains ready requests and covered misses. A timeout finishes with no available windows. A stale
     /// completion returns nil and must not publish its snapshot or finish a newer request.
     mutating func finish(generation: UInt64, contains: (CaptureDiscoveryKey) -> Bool) -> [CaptureDiscoveryKey: Value]? {

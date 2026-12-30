@@ -3,14 +3,17 @@ import ScreenCaptureKit
 
 @available(macOS 14.0, *)
 class WindowCaptureScreenshots {
-    // SCShareableContent.getExcludingDesktopWindows is expensive for the OS; we cache as much as possible.
+    // SCShareableContent.getExcludingDesktopWindows is expensive for the OS; we cache as much as possible,
+    // keep only one discovery call in flight, and ask for on-screen windows only while the switcher is closed.
     // Wrapped in ConcurrentArray because reads and writes happen from different operations on
     // BackgroundWork.screenshotsQueue, which is concurrent (maxConcurrentOperationCount = 8).
     static let cachedSCWindows = ConcurrentArray<SCWindow>()
     private static let shareableContentLock = NSLock()
     private static let maxPendingShareableCaptures = 256
     private static var shareableCaptures = CaptureDiscovery<PendingCapture>(capacity: maxPendingShareableCaptures)
-    private static let discoveryTimeoutSeconds = 5.0
+    private static let discoveryTimeoutSeconds = 30.0
+    private static var inFlightDiscovery: InFlightDiscovery?
+    private static var lastPublishedDiscoveryGeneration: UInt64 = 0
     #if DEBUG
     private static var dropNextDiscovery = false
 
@@ -21,6 +24,12 @@ class WindowCaptureScreenshots {
         shareableContentLock.unlock()
     }
     #endif
+
+    private struct InFlightDiscovery {
+        let generation: UInt64
+        let onScreenOnly: Bool
+        let isRetry: Bool
+    }
 
     struct CaptureRequest {
         let window: Window
@@ -113,18 +122,28 @@ class WindowCaptureScreenshots {
             let next = PendingCapture(request: request, source: source, prioritized: prioritized.contains(wid))
             dropped += shareableCaptures.insert(key, next, prioritized: next.prioritized, merge: merge)
         }
-        let generation = shareableCaptures.begin()
+        let discovery = beginDiscoveryLocked(isRetry: false)
         shareableContentLock.unlock()
         if dropped > 0 { Logger.warning { "dropped \(dropped) queued shareable-content captures at the \(maxPendingShareableCaptures)-request cap" } }
-        guard let generation else { return }
-        refreshShareableContent(generation)
+        guard let discovery else { return }
+        refreshShareableContent(discovery.generation, onScreenOnly: discovery.onScreenOnly)
     }
 
-    private static func refreshShareableContent(_ generation: UInt64) {
+    /// At most one discovery call is outstanding until it answers or its generous watchdog fires. Requests
+    /// arriving meanwhile wait in `shareableCaptures` instead of piling more full-window enumerations onto
+    /// `replayd`, which a slow CPU already starves the system screenshot path with.
+    private static func beginDiscoveryLocked(isRetry: Bool) -> InFlightDiscovery? {
+        guard inFlightDiscovery == nil else { return nil }
+        let onScreenOnly = !SwitcherSession.isActive
+        guard let generation = shareableCaptures.begin() else { return nil }
+        let discovery = InFlightDiscovery(generation: generation, onScreenOnly: onScreenOnly, isRetry: isRetry)
+        inFlightDiscovery = discovery
+        return discovery
+    }
+
+    private static func refreshShareableContent(_ generation: UInt64, onScreenOnly: Bool) {
         let watchdog = DispatchWorkItem {
-            if finishShareableContent(generation, nil, nil) {
-                Logger.warning { "shareable-content discovery timed out after \(Int(discoveryTimeoutSeconds))s" }
-            }
+            expireShareableContent(generation)
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + discoveryTimeoutSeconds, execute: watchdog)
         #if DEBUG
@@ -133,7 +152,7 @@ class WindowCaptureScreenshots {
         dropNextDiscovery = false
         shareableContentLock.unlock()
         #endif
-        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { shareableContent, error in
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: onScreenOnly) { shareableContent, error in
             #if DEBUG
             if drop {
                 Logger.info { "QA: dropping shareable-content discovery callback generation=\(generation)" }
@@ -141,32 +160,65 @@ class WindowCaptureScreenshots {
             }
             #endif
             BackgroundWork.screenshotsQueue.addOperation {
-                _ = finishShareableContent(generation, shareableContent, error)
+                finishShareableContent(generation, shareableContent, error, onScreenOnly: onScreenOnly)
                 watchdog.cancel()
             }
         }
     }
 
-    /// Timeout and callback race under the same lock. Only the winning generation can replace the cache
-    /// or release pending requests; a late OS response cannot interfere with recovery.
+    /// Timeout and callback race under the same lock. The first timeout expires the generation but keeps its
+    /// pending requests for a late snapshot and starts one retry; a second timeout drops what the retry
+    /// covered, so a lost OS callback cannot retry forever.
+    private static func expireShareableContent(_ generation: UInt64) {
+        var retry: InFlightDiscovery?
+        shareableContentLock.lock()
+        guard let inFlight = inFlightDiscovery, inFlight.generation == generation,
+              shareableCaptures.expire(generation: generation) else {
+            shareableContentLock.unlock()
+            return
+        }
+        inFlightDiscovery = nil
+        if inFlight.isRetry {
+            _ = shareableCaptures.finish(generation: generation) { _ in false }
+        } else {
+            retry = beginDiscoveryLocked(isRetry: true)
+        }
+        shareableContentLock.unlock()
+        Logger.warning { "shareable-content discovery timed out after \(Int(discoveryTimeoutSeconds))s" }
+        if let retry { refreshShareableContent(retry.generation, onScreenOnly: retry.onScreenOnly) }
+    }
+
     private static func finishShareableContent(_ generation: UInt64, _ content: SCShareableContent?,
-                                              _ error: Error?) -> Bool {
+                                              _ error: Error?, onScreenOnly: Bool) {
         var windowsById = [CGWindowID: SCWindow]()
-        if let content, error == nil {
+        let succeeded = content != nil && error == nil
+        if let content, succeeded {
             for window in content.windows { windowsById[window.windowID] = window }
         }
+        var pending = [CaptureDiscoveryKey: PendingCapture]()
         shareableContentLock.lock()
-        guard let pending = shareableCaptures.finish(generation: generation, contains: { windowsById[$0.wid] != nil }) else {
-            shareableContentLock.unlock()
-            return false
+        let isActive = inFlightDiscovery?.generation == generation
+        if isActive {
+            inFlightDiscovery = nil
+            if let finished = shareableCaptures.finish(generation: generation, contains: { windowsById[$0.wid] != nil }) {
+                pending = finished
+            }
         }
-        if let content, error == nil { cachedSCWindows.withLock { $0 = content.windows } }
-        let next = shareableCaptures.begin()
+        if succeeded, !isActive {
+            // A late callback after the watchdog still has a valid snapshot. Publish its cache and satisfy
+            // whatever requests it contains; it must not finish or replace the newer generation.
+            pending = shareableCaptures.drain { windowsById[$0.wid] != nil }
+        }
+        if let content, succeeded, generation > lastPublishedDiscoveryGeneration {
+            lastPublishedDiscoveryGeneration = generation
+            publishCache(content, onScreenOnly: onScreenOnly)
+        }
+        let next = isActive ? beginDiscoveryLocked(isRetry: false) : nil
         shareableContentLock.unlock()
-        if let next { refreshShareableContent(next) }
-        guard content != nil, error == nil else {
+        if let next { refreshShareableContent(next.generation, onScreenOnly: next.onScreenOnly) }
+        guard succeeded else {
             if let error { Logger.error { error } }
-            return true
+            return
         }
         for (key, capture) in pending.sorted(by: { $0.value.prioritized && !$1.value.prioritized }) {
             guard capture.source != .refreshOnlyThumbnailsAfterShowUi || SwitcherSession.isActive else { continue }
@@ -176,7 +228,29 @@ class WindowCaptureScreenshots {
                 Logger.debug { "wid:\(key.wid) was not found in SCShareableContent windows" }
             }
         }
-        return true
+    }
+
+    /// While the switcher is closed, only currently shown windows can be captured into the background cache.
+    /// Enumerating every offscreen window there makes an idle machine pay for a full desktop scan whenever a
+    /// window focuses; keeping the previously learned entries lets a later full scan fill offscreen windows.
+    private static func publishCache(_ content: SCShareableContent, onScreenOnly: Bool) {
+        guard onScreenOnly else {
+            cachedSCWindows.withLock { $0 = content.windows }
+            return
+        }
+        mergeCachedSCWindows(content.windows)
+    }
+
+    /// Merge instead of replacing: an on-screen snapshot must not discard offscreen windows learned from a
+    /// previous full discovery.
+    static func mergeCachedSCWindows(_ windows: [SCWindow]) {
+        cachedSCWindows.withLock { cache in
+            var byId = [CGWindowID: SCWindow]()
+            byId.reserveCapacity(cache.count + windows.count)
+            for window in cache { byId[window.windowID] = window }
+            for window in windows { byId[window.windowID] = window }
+            cache = Array(byId.values)
+        }
     }
 
     private static func merge(_ previous: PendingCapture, _ next: PendingCapture) -> PendingCapture {
@@ -384,8 +458,9 @@ class ActiveWindowCaptures {
     /// A capture the OS never answers must not hold its slot for the life of the session: #5861 has replayd
     /// wedging machine-wide under bursts, which is exactly when a lost callback is likeliest and exactly when
     /// the remaining slots matter most. Generous, because a slow capture is not a lost one — this is the
-    /// pathological case only, and it matches the drain budget `makeSureAllCapturesAreFinished` allows.
-    private static let watchdogSeconds = 5.0
+    /// pathological case only; a CPU-busy queue must not make releasing a slot look like a recovery when the
+    /// OS is merely slow to answer.
+    private static let watchdogSeconds = 30.0
 
     private static let lock = NSLock()
     private static var terminating = false
