@@ -42,7 +42,7 @@ enum ModifierReleaseLog {
 
     private struct WindowCommand {
         let sequence: UInt64
-        let timestamp: UInt64
+        var timestamp: UInt64
         let chord: Chord
         enum Destination {
             case selection(String?)
@@ -120,15 +120,18 @@ enum ModifierReleaseLog {
         var switchingChords = Set<Chord>()
 
         func switchPrecedes(_ press: WindowCommand, _ config: WindowCommands) -> Bool {
-            if press.precedingModifierSequence > config.handledModifier.sequence { return true }
+            press.precedingModifierSequence > config.handledModifier.sequence || lastSwitch(before: press, config)?.claimed == false
+        }
+
+        func lastSwitch(before press: WindowCommand, _ config: WindowCommands) -> (sequence: UInt64, timestamp: UInt64, claimed: Bool)? {
             for input in inputs.reversed() where input.sequence < press.sequence {
                 switch input {
-                case let .flags(_, modifiers) where modifiers & config.hold != config.hold: return false
-                case let .keyDown(_, _, _, claimed): return !claimed
+                case let .flags(_, modifiers) where modifiers & config.hold != config.hold: return nil
+                case let .keyDown(sequence, _, timestamp, claimed): return (sequence, timestamp, claimed)
                 default: continue
                 }
             }
-            return false
+            return nil
         }
 
         mutating func recordWindowCommand(_ chord: Chord, _ timestamp: UInt64) {
@@ -231,9 +234,30 @@ enum ModifierReleaseLog {
             }
             guard timestamp >= config.opened, !config.released, timestamp > config.deliveredThrough else { return .stale }
             config.deliveredThrough = timestamp
-            let press = WindowCommand(sequence: history.nextSequence(), timestamp: timestamp, chord: chord, destination: .selection(config.target), precedingModifierSequence: config.observedModifierSequence)
-            guard config.handledModifier.timestamp <= timestamp, !history.switchPrecedes(press, config) else { return .stale }
-            return .command(target: config.target, released: false)
+            guard config.handledModifier.timestamp <= timestamp,
+                  config.observedModifierSequence <= config.handledModifier.sequence else { return .stale }
+            var press = WindowCommand(sequence: history.nextSequence(), timestamp: timestamp, chord: chord,
+                destination: .selection(config.target), precedingModifierSequence: config.observedModifierSequence)
+            let previous = history.lastSwitch(before: press, config)
+            if let previous, previous.timestamp >= timestamp { return .stale }
+            // The same press can reach the tap and AppKit with different timestamps. Never
+            // guess by proximity or move a destructive command across a change of target.
+            if let observed = config.pending.first {
+                guard config.pending.count == 1, !observed.received, observed.chord == chord,
+                      observed.sequence > (previous?.sequence ?? 0),
+                      observed.precedingModifierSequence == config.observedModifierSequence,
+                      case let .selection(target) = observed.destination, target == config.target else { return .stale }
+                config.deliveredThrough = max(config.deliveredThrough, observed.timestamp)
+                press = config.pending.removeLast()
+                press.timestamp = timestamp
+            }
+            guard let previous, !previous.claimed else { return .command(target: config.target, released: false) }
+            // AppKit can also beat the tap. Keep the delivery until the earlier Tab is
+            // claimed or expires. The watermark consumes either copy of this command.
+            guard previous.timestamp >= config.opened else { return .stale }
+            press.received = true
+            config.pending.append(press)
+            return .awaitingSwitch
         }
     }
 
