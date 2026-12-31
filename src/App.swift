@@ -487,10 +487,11 @@ class App: AppCenterApplication {
     private static func refreshCapturesAfterPresenting(_ opening: SwitcherSession.Opening) {
         // Capture requests also send work to WindowServer. Let the panel commit its first frame.
         DispatchQueue.main.async { [weak opening] in
-            guard opening?.isPresented == true else { return }
+            guard let opening, opening.isPresented else { return }
             #if DEBUG
             Logger.debug { "show[firstFrameReady]" }
             #endif
+            Applications.refreshWindowServerTitles(opening)
             WindowThumbnails.fetchPreviewFrames()
             WindowThumbnails.refreshViewport()
         }

@@ -760,6 +760,37 @@ class Applications {
         }
     }
 
+    // Web apps can rename all their windows without posting AXTitleChanged. Read those names
+    // together after the first frame, independently of tab scans and slow AX replies.
+    static func refreshWindowServerTitles(_ opening: SwitcherSession.Opening) {
+        guard let permit = ScreenRecordingPermission.permit, !ScreenLockEvents.isScreenLocked else { return }
+        var pending = [CGWindowID: (owner: ObservedWindow, revision: UInt64)]()
+        for window in Windows.list where window.shouldShowTheUser && window.titleEvidence.needsServerTitle {
+            guard let wid = window.cgWindowId, window.axUiElement != nil, let owner = ObservedWindow(wid) else { continue }
+            pending[wid] = (owner, window.titleEvidence.revision)
+        }
+        guard !pending.isEmpty else { return }
+        CGSCallScheduler.read { [weak opening, pending] reader in
+            guard permit == ScreenRecordingPermission.permit, let rows = reader.snapshot(Array(pending.keys)) else { return }
+            DispatchQueue.main.async { [weak opening] in
+                guard let opening, opening.session != nil, opening.isPresented,
+                      permit == ScreenRecordingPermission.permit, !ScreenLockEvents.isScreenLocked else { return }
+                var changed = false
+                for row in rows {
+                    guard let query = pending[row.wid], query.owner.isCurrent, let window = Windows.byWindowId[row.wid],
+                          window.application.pid == row.pid, isCurrent(window.application.process), window.lifecycle == .alive,
+                          let current = window.semanticSurface,
+                          let name = window.titleEvidence.serverTitle(row.title, since: query.revision),
+                          name != window.title else { continue }
+                    let semantic = SemanticSurface(title: name, subrole: current.subrole, role: current.role, isMain: current.isMain)
+                    guard Windows.reevaluateAdmission(window, semantic) else { continue }
+                    if window.commitTitle(name) { changed = true }
+                }
+                if changed { App.refreshOpenUiAfterExternalEvent([]) }
+            }
+        }
+    }
+
     static func refreshWindowTitleAndTabs(_ axWindow: AXUIElement, _ wid: CGWindowID, _ app: Application, _ reconcileTabs: Bool = true) {
         guard app.pid != getpid(), let requested = Windows.byWindowId[wid], requested.application === app else { return }
         guard reconcileTabs || !requested.titleEvidence.coveredByPush(AxObserverRegistry.deliversTitles(app.process)) else { return }
@@ -770,6 +801,7 @@ class Applications {
             && !TrackedWindowStateBridge.carried.standaloneSpaceDepartures.isEmpty
         let requestedAt = mayMerge ? ProcessInfo.processInfo.systemUptime : nil
         let titleRevision = requested.titleEvidence.revision
+        let serverRevision = requested.titleEvidence.serverRevision
         AXCallScheduler.shared.schedule(key: .window(wid, .titleAndTabs), context: app.debugId, pid: app.pid) { [weak app, weak requested, reference = AxReference(axWindow)] in
             guard let app, let requested else { return }
             guard WindowNumber.isValid(wid) else { return }
@@ -792,7 +824,7 @@ class Applications {
                 guard let window = Windows.byWindowId[wid], window === requested, window.axUiElement == reference.value else { return }
                 let tabsAreCurrent = reconcileTabs && window.lastTabRead == previousRead
                 if tabsAreCurrent { noteTabRead(window, tabObservation, version: appWindowSetVersionAtRead) }
-                let acceptTitle = window.titleEvidence.record(reading.title, since: titleRevision)
+                let acceptTitle = window.titleEvidence.record(reading.title, since: titleRevision, serverAtRead: serverRevision)
                 let newTitle = acceptTitle ? window.bestEffortTitle(title) : window.title
                 let facts = reading.applying(to: window.semanticSurface)
                 let semantic = SemanticSurface(title: newTitle, subrole: facts.subrole, role: facts.role, isMain: facts.isMain)
