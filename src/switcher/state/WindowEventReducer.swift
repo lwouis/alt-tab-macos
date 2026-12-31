@@ -23,6 +23,7 @@ enum WindowEventReducer {
     static let recentPairingWindow: TimeInterval = 0.5
     // The native tab count and the burst of Space departures can reach the reducer in either order.
     private static let mergeDepartureWindow: TimeInterval = 2
+    private static let maximumMergeReadAge: TimeInterval = 4
 
     static func reduce(_ state: inout TrackedWindowState, _ input: ReducerInput) -> [ReducerEffect] {
         switch input {
@@ -85,9 +86,9 @@ enum WindowEventReducer {
             return appActivated(&state, pid: pid)
         case .discoveryLanded(let wid, let discovery):
             return discoveryLanded(&state, wid: wid, discovery)
-        case .titleAndTabsRead(let wid, let tabGroup, let reconcileTabs, let changedSoFar):
+        case .titleAndTabsRead(let wid, let tabGroup, let reconcileTabs, let changedSoFar, let requestedAt):
             return titleAndTabsRead(&state, wid: wid, tabGroup: tabGroup,
-                reconcileTabs: reconcileTabs, changedSoFar: changedSoFar)
+                reconcileTabs: reconcileTabs, changedSoFar: changedSoFar, requestedAt: requestedAt)
         case .axFocusedWindowRead:
             return []
         case .axFocusedWindowReadFailed:
@@ -701,7 +702,7 @@ enum WindowEventReducer {
 
     private static func titleAndTabsRead(_ state: inout TrackedWindowState, wid: CGWindowID,
                                          tabGroup: TabGroupObservation, reconcileTabs: Bool,
-                                         changedSoFar: Bool) -> [ReducerEffect] {
+                                         changedSoFar: Bool, requestedAt: TimeInterval?) -> [ReducerEffect] {
         guard state.window(wid) != nil else { return [] }
         var effects = [ReducerEffect]()
         var changed = changedSoFar
@@ -710,7 +711,8 @@ enum WindowEventReducer {
         let tabTitles = tabGroup.titles
         let tabGroupToken = tabGroup.token
         if reconcileTabs, tabTitles != nil || state.groups.siblingWids(of: wid) != nil {
-            let r = updateTabState(&state, activeWid: wid, siblingTitles: tabTitles, tabGroupToken: tabGroupToken)
+            let r = updateTabState(&state, activeWid: wid, siblingTitles: tabTitles, tabGroupToken: tabGroupToken,
+                                   requestedAt: tabCountMoved ? requestedAt : nil)
             effects.append(contentsOf: r.effects)
             if r.changed || tabCountMoved {
                 changed = true
@@ -1115,7 +1117,8 @@ enum WindowEventReducer {
 
     static func updateTabState(_ state: inout TrackedWindowState, activeWid: CGWindowID?, siblingTitles: [String]?,
                                tabGroupToken: TabGroupToken? = nil,
-                               activeIsNewlyDiscovered: Bool = false) -> (changed: Bool, effects: [ReducerEffect]) {
+                               activeIsNewlyDiscovered: Bool = false,
+                               requestedAt: TimeInterval? = nil) -> (changed: Bool, effects: [ReducerEffect]) {
         var effects = [ReducerEffect]()
         var changed = false
         guard let titles = siblingTitles else {
@@ -1129,7 +1132,7 @@ enum WindowEventReducer {
         let pid = active.pid
         state.groups.recordToken(tabGroupToken, for: activeWid)
         let sameApp = state.windows.filter { $0.pid == pid && $0.wid != nil }
-        if tabGroupToken != nil, let merged = mergedStandaloneWindows(state, active, sameApp, titles.count) {
+        if tabGroupToken != nil, let merged = mergedStandaloneWindows(state, active, sameApp, titles.count, requestedAt) {
             state.windows[index].untrackedTabTitles = []
             state.carried.newTabBarObservedAt[activeWid] = nil
             let formed = state.formGroup([activeWid] + merged, representative: activeWid, reason: "mergeDepartures")
@@ -1172,23 +1175,33 @@ enum WindowEventReducer {
 
     // Merge All Windows preserves the old frames until tabs settle.
     private static func mergedStandaloneWindows(_ state: TrackedWindowState, _ active: TrackedWindow,
-                                                 _ sameApp: [TrackedWindow], _ count: Int) -> [CGWindowID]? {
+                                                 _ sameApp: [TrackedWindow], _ count: Int,
+                                                 _ requestedAt: TimeInterval?) -> [CGWindowID]? {
         guard count >= 3, let activeWid = active.wid, let observedAt = state.carried.newTabBarObservedAt[activeWid],
               state.now - observedAt < mergeDepartureWindow, state.frontmostPid == active.pid,
               state.groups.groupId(of: activeWid) == nil, active.isOrderedIn, !active.isFullscreen,
               !active.isMinimized, !active.spaceIsBorrowed, active.spaceIds.count == 1, let space = active.spaceIds.first,
               sameApp.allSatisfy({ $0.wid == activeWid || !$0.isOrderedIn || !$0.spaceIds.contains(space) }) else { return nil }
+        // Only the first reply can describe a delayed merge, and only if the
+        // native bar accounts for every tracked window of this app.
+        let firstRead = requestedAt != nil && observedAt == state.now && sameApp.count == count
         let departures: [(wid: CGWindowID, at: TimeInterval)] = sameApp.compactMap { window in
             guard let wid = window.wid, wid != activeWid, !window.isOrderedIn, window.spaceIds.isEmpty,
                   window.lastLeftSpaceId == space, window.tabCount == 0, state.groups.groupId(of: wid) == nil,
                   !window.isMinimized, !window.isFullscreen, window.size != nil,
                   let at = state.carried.standaloneSpaceDepartures[wid],
-                  abs(at - observedAt) < mergeDepartureWindow else { return nil }
+                  abs(at - observedAt) < mergeDepartureWindow || (firstRead && at <= observedAt) else { return nil }
             return (wid, at)
         }
         let times = departures.map(\.at)
         guard departures.count == count - 1, let first = times.min(), let last = times.max(),
               last - first < recentPairingWindow, departures.contains(where: { state.window($0.wid)?.size != active.size }) else { return nil }
+        if observedAt - first >= mergeDepartureWindow {
+            // The entire burst must precede the request. Mixing fresh and stale
+            // departures can pick up an unrelated window while the read is in flight.
+            guard let start = requestedAt, last <= start, start - first < mergeDepartureWindow,
+                  start <= observedAt, observedAt - start < maximumMergeReadAge else { return nil }
+        }
         return departures.map(\.wid)
     }
 }

@@ -765,6 +765,10 @@ class Applications {
         guard reconcileTabs || !requested.titleEvidence.coveredByPush(AxObserverRegistry.deliversTitles(app.process)) else { return }
         let appWindowSetVersionAtRead = app.acquisitions.version
         let previousRead = requested.lastTabRead
+        // A single event in the departure batch can start the read for all of them.
+        let mayMerge = reconcileTabs && requested.tabCount == 0
+            && !TrackedWindowStateBridge.carried.standaloneSpaceDepartures.isEmpty
+        let requestedAt = mayMerge ? ProcessInfo.processInfo.systemUptime : nil
         let titleRevision = requested.titleEvidence.revision
         AXCallScheduler.shared.schedule(key: .window(wid, .titleAndTabs), context: app.debugId, pid: app.pid) { [weak app, weak requested, reference = AxReference(axWindow)] in
             guard let app, let requested else { return }
@@ -796,7 +800,8 @@ class Applications {
                 let changed = window.commitTitle(newTitle)
                 if reading.main.isKnown { window.recordMainAttribute(facts.isMain) }
                 TrackedWindowStateBridge.dispatch(.titleAndTabsRead(wid: wid, tabGroup: tabsAreCurrent ? tabObservation : .unknown,
-                    reconcileTabs: tabsAreCurrent, changedSoFar: changed))
+                    reconcileTabs: tabsAreCurrent, changedSoFar: changed,
+                    requestedAt: app.acquisitions.version == appWindowSetVersionAtRead ? requestedAt : nil))
             }
         }
     }

@@ -987,7 +987,7 @@ enum ReducerInput: Equatable {
 
     case discoveryLanded(wid: CGWindowID, _ discovery: WindowDiscovery)
     case titleAndTabsRead(wid: CGWindowID, tabGroup: TabGroupObservation,
-                          reconcileTabs: Bool, changedSoFar: Bool)
+                          reconcileTabs: Bool, changedSoFar: Bool, requestedAt: TimeInterval? = nil)
     case windowServerStateRead([WsWindowSnapshot])
     case spacesSynced(SpaceReadings, topologyChanged: Bool)
     case axFocusedWindowRead(pid: pid_t, wid: CGWindowID, viaActivationRead: Bool)
