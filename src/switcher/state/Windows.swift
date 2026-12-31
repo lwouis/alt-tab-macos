@@ -171,7 +171,16 @@ class Windows {
         let count = session.visibleCountAtSummon(list.count(where: { shouldDisplay($0) }))
         return SelectionResolver.initialPickIndex(selectionRows(session),
             useLastFocusedRule: Applications.frontmostPid != nil && Preferences.windowOrder(session.shortcutIndex) != .recentlyFocused,
-            visibleCountAtSummon: count, currentWindowIsDrawn: currentWindowIsDrawn(), returnTarget: returnTarget(session))
+            visibleCountAtSummon: count, currentWindowIsDrawn: currentWindowIsDrawn(), returnTarget: returnTarget(session)
+        ) { front, outgoing in
+            guard !windowsHeldVisibleForTab.isEmpty, session.gridIsPresented,
+                  session.selectionRequest == .automatic else { return nil }
+            let tab = list[outgoing]
+            guard let wid = tab.cgWindowId, windowsHeldVisibleForTab.contains(wid),
+                  tab.spaceIds.isEmpty, tab.tabCount > 1, tab.application === list[front].application,
+                  Preferences.groupTabs(session.shortcutIndex) == .singleWindow else { return nil }
+            return session.selectedTarget
+        }
     }
 
     static var firstRankedWindow: WindowIdentity? {

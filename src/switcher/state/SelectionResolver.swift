@@ -104,7 +104,8 @@ enum SelectionResolver {
 
     static func initialPickIndex<Rows: RandomAccessCollection<SelectionWindow>>(
         _ list: Rows, useLastFocusedRule: Bool, visibleCountAtSummon: Int,
-        currentWindowIsDrawn: @autoclosure () -> Bool, returnTarget: @autoclosure () -> SelectionReturnTarget?
+        currentWindowIsDrawn: @autoclosure () -> Bool, returnTarget: @autoclosure () -> SelectionReturnTarget?,
+        targetDuringTabSwitch: (_ front: Int, _ outgoing: Int) -> String? = { _, _ in nil }
     ) -> Int? where Rows.Index == Int {
         guard let first = list.first else { return nil }
         if useLastFocusedRule, let index = getLastFocusedOrderWindowIndex(list) { return index }
@@ -130,7 +131,17 @@ enum SelectionResolver {
                 arrivals = max(0, extra - 1)
                 if extra > 0 { continue }
             }
-            if !skipCurrent || front != nil { return index }
+            if !skipCurrent { return index }
+            if let front {
+                // Both tabs can briefly occupy the first two places. Keep the displayed
+                // choice only while the extra tile is present, without committing it.
+                if visibleCountAtSummon < list.count, let id = targetDuringTabSwitch(front, index),
+                   let prior = findTarget(list, id), prior > index, !list[prior].appearedAfterSummon,
+                   list.count(where: { $0.visible }) > visibleCountAtSummon {
+                    return prior
+                }
+                return index
+            }
             front = index
         }
         if let front { return front }
