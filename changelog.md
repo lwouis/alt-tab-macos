@@ -1,3 +1,51 @@
+# [11.13.0](https://github.com/lwouis/alt-tab-macos/compare/v11.12.0...v11.13.0) (2026-12-31)
+
+
+### Features
+
+* manage AltTab Teams licenses from Jamf without opening the app ([cb864ff](https://github.com/lwouis/alt-tab-macos/commit/cb864ff))
+* refined the application icons ([5f42e10](https://github.com/lwouis/alt-tab-macos/commit/5f42e10))
+
+
+### Performance Improvements
+
+* reduce CPU and memory use when opening and closing many windows ([63c3da8](https://github.com/lwouis/alt-tab-macos/commit/63c3da8))
+* reduce the size of the AltTab icon and rabbit artwork ([ccc880e](https://github.com/lwouis/alt-tab-macos/commit/ccc880e))
+* shrink the app by trimming unused shortcut recording resources ([daaf2af](https://github.com/lwouis/alt-tab-macos/commit/daaf2af))
+* skip measuring the hidden search field when opening the switcher ([4ad6a10](https://github.com/lwouis/alt-tab-macos/commit/4ad6a10))
+
+
+### Bug Fixes
+
+* alternate between Finder windows after clicking a tab ([e34179d](https://github.com/lwouis/alt-tab-macos/commit/e34179d))
+* avoid showing separate windows immediately after merging tabs ([8738111](https://github.com/lwouis/alt-tab-macos/commit/8738111))
+* finish switching when macOS misses the Option key release ([23d8044](https://github.com/lwouis/alt-tab-macos/commit/23d8044))
+* keep arrow and Vim navigation with compatible shortcuts ([bf90b52](https://github.com/lwouis/alt-tab-macos/commit/bf90b52))
+* keep merged Terminal tabs together when the tab list arrives late ([539f851](https://github.com/lwouis/alt-tab-macos/commit/539f851))
+* keep Pro status when a server error includes a license decision ([f605aed](https://github.com/lwouis/alt-tab-macos/commit/f605aed))
+* keep stacked windows separate when AltTab finds an inactive tab ([35d88c8](https://github.com/lwouis/alt-tab-macos/commit/35d88c8))
+* keep the other Finder window visible during tab changes ([3658309](https://github.com/lwouis/alt-tab-macos/commit/3658309))
+* keep the selection steady just after a Finder tab click ([bdb2f91](https://github.com/lwouis/alt-tab-macos/commit/bdb2f91))
+* keep thumbnails current after scrolling or permission changes ([b47785e](https://github.com/lwouis/alt-tab-macos/commit/b47785e))
+* keep window discovery reliable when apps close or respond late ([96fd9d9](https://github.com/lwouis/alt-tab-macos/commit/96fd9d9))
+* keep window switching responsive when apps are busy ([febbde7](https://github.com/lwouis/alt-tab-macos/commit/febbde7))
+* let W close the selected window when another app intercepts Tab ([c7ac48e](https://github.com/lwouis/alt-tab-macos/commit/c7ac48e))
+* only offer Cancel when a new shortcut would trigger Force Quit ([cb8cfb8](https://github.com/lwouis/alt-tab-macos/commit/cb8cfb8))
+* prevent double actions when three shortcuts overlap ([d13f2fe](https://github.com/lwouis/alt-tab-macos/commit/d13f2fe))
+* protect local settings and crash report choices during import ([b04a892](https://github.com/lwouis/alt-tab-macos/commit/b04a892))
+* reduce screenshot delays when macOS is slow to list windows ([ca28b76](https://github.com/lwouis/alt-tab-macos/commit/ca28b76)), related to [#6143](https://github.com/lwouis/alt-tab-macos/issues/6143)
+* refresh the list when windows close as the switcher opens ([f898697](https://github.com/lwouis/alt-tab-macos/commit/f898697))
+* refresh web app window titles when the app is busy ([62b9945](https://github.com/lwouis/alt-tab-macos/commit/62b9945))
+* restore missing Finder tabs when Finder starts slowly ([f5f858e](https://github.com/lwouis/alt-tab-macos/commit/f5f858e))
+* restore missing tabs from minimized windows when AltTab starts ([8a5f193](https://github.com/lwouis/alt-tab-macos/commit/8a5f193))
+* return to the right desktop after two quick switches via Finder ([0a36ee8](https://github.com/lwouis/alt-tab-macos/commit/0a36ee8))
+* show Adobe Bridge documents even when minimized ([da81879](https://github.com/lwouis/alt-tab-macos/commit/da81879))
+* show the download choice from the update window in Settings ([1353d73](https://github.com/lwouis/alt-tab-macos/commit/1353d73))
+* switch back after opening a second Finder window from the Dock ([4856ade](https://github.com/lwouis/alt-tab-macos/commit/4856ade)), related to [#6228](https://github.com/lwouis/alt-tab-macos/issues/6228)
+* switch sooner with mouse macros that send Command-Tab ([3197b86](https://github.com/lwouis/alt-tab-macos/commit/3197b86))
+* track windows moved or resized just after they open ([287ceb1](https://github.com/lwouis/alt-tab-macos/commit/287ceb1))
+* verify update details and downloads before opening them ([92b2847](https://github.com/lwouis/alt-tab-macos/commit/92b2847))
+
 # [11.12.0](https://github.com/lwouis/alt-tab-macos/compare/v11.11.0...v11.12.0) (2026-12-15)
 
 

@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="robots" content="noindex">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Release notes - AltTab</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --ink: #202127;
+            --muted: #656771;
+            --link: #0866c6;
+            --line: #dedfe4;
+            --new: #7040c7;
+            --performance: #087762;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --ink: #f3f3f6;
+                --muted: #b0b1bc;
+                --link: #77baff;
+                --line: #414146;
+                --new: #be9bff;
+                --performance: #64d9be;
+            }
+        }
+        body {
+            margin: 0;
+            color: var(--ink);
+            font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
+            overflow-wrap: anywhere;
+        }
+        main { max-width: 700px; margin: auto; padding: 12px 16px 16px; }
+        a[href] { text-decoration: none; color: var(--link); }
+        a:hover { text-decoration: underline; }
+        h1, h2, h3, p, ul { margin: 0; }
+        h1, h2 { font-size: 17px; line-height: 1.25; }
+        h3 { font-size: 13px; margin: 11px 0 3px; }
+        ul { padding-left: 19px; }
+        li + li { margin-top: 3px; }
+        li::marker { color: var(--muted); }
+        .intro { display: flex; align-items: center; padding-bottom: 12px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+        .app-icon { flex: none; margin-right: 12px; }
+        .intro span { color: var(--new); }
+        .intro p { margin-top: 3px; }
+        article + article { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
+        header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+        time { color: var(--muted); font-size: 12px; }
+        .history { margin-left: auto; font-size: 12px; }
+        article h3 { display: flex; align-items: center; gap: 6px; }
+        @media (max-height: 205px) {
+            main { padding-top: 9px; }
+            article h3 { margin-top: 8px; }
+        }
+        svg { color: var(--link); }
+        .features { color: var(--new); }
+        .performance { color: var(--performance); }
+        article li::first-letter { text-transform: uppercase; }
+        /* Sparkle marks the installed build after loading the HTML. */
+        article + article.sparkle-installed-version, article.sparkle-installed-version ~ article { display: none; }
+        .archive { font-size: 15px; }
+        .archive h1, .archive h2 { margin: 1.4em 0 .4em; }
+        .archive h1:first-child, .archive h2:first-child { margin-top: 0; }
+        .archive h3 { font-size: 15px; }
+    </style>
+</head>
+<body>
+<main id="changelog">
+    
+    
+    
+    <article data-sparkle-version="11.13.0">
+        <header>
+            <h2><a href="https://github.com/lwouis/alt-tab-macos/compare/v11.12.0...v11.13.0">11.13.0</a></h2>
+            <time datetime="2026-12-31">Dec 31, 2026</time>
+            <a class="history" href="https://alt-tab.app/changelog">Full history ↗</a>
+        </header>
+        <p class="download-choice" style="margin-top: 8px">In AltTab 11.12.0, the download checkbox may not save your choice. Set automatic downloads in <strong>Settings → General → Updates policy</strong>.</p>
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <path class="features" d="M6.5 2Q7 7.5 12 8.5Q7 9 6.5 15Q6 9 1 8.5Q6 7.5 6.5 2ZM12.5 1v4M10.5 3h4"/>
+                
+            </svg>
+            2 new features
+        </h3>
+        
+        <ul>
+  <li>manage AltTab Teams licenses from Jamf without opening the app</li>
+  <li>refined the application icons</li>
+</ul>
+
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <path class="performance" d="M2 12a6.5 6.5 0 1 1 12 0H2ZM8 10l3-4"/>
+                
+            </svg>
+            4 performance improvements
+        </h3>
+        
+        <ul>
+  <li>reduce CPU and memory use when opening and closing many windows</li>
+  <li>reduce the size of the AltTab icon and rabbit artwork</li>
+  <li>shrink the app by trimming unused shortcut recording resources</li>
+  <li>skip measuring the hidden search field when opening the switcher</li>
+</ul>
+
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <circle cx="8" cy="8" r="6.25"/><path d="m5 8 2 2 4-4"/>
+                
+            </svg>
+            28 bug fixes
+        </h3>
+        
+        <ul>
+  <li>alternate between Finder windows after clicking a tab</li>
+  <li>avoid showing separate windows immediately after merging tabs</li>
+  <li>finish switching when macOS misses the Option key release</li>
+  <li>keep arrow and Vim navigation with compatible shortcuts</li>
+  <li>keep merged Terminal tabs together when the tab list arrives late</li>
+  <li>keep Pro status when a server error includes a license decision</li>
+  <li>keep stacked windows separate when AltTab finds an inactive tab</li>
+  <li>keep the other Finder window visible during tab changes</li>
+  <li>keep the selection steady just after a Finder tab click</li>
+  <li>keep thumbnails current after scrolling or permission changes</li>
+  <li>keep window discovery reliable when apps close or respond late</li>
+  <li>keep window switching responsive when apps are busy</li>
+  <li>let W close the selected window when another app intercepts Tab</li>
+  <li>only offer Cancel when a new shortcut would trigger Force Quit</li>
+  <li>prevent double actions when three shortcuts overlap</li>
+  <li>protect local settings and crash report choices during import</li>
+  <li>reduce screenshot delays when macOS is slow to list windows, related to <a href="https://github.com/lwouis/alt-tab-macos/issues/6143">#6143</a></li>
+  <li>refresh the list when windows close as the switcher opens</li>
+  <li>refresh web app window titles when the app is busy</li>
+  <li>restore missing Finder tabs when Finder starts slowly</li>
+  <li>restore missing tabs from minimized windows when AltTab starts</li>
+  <li>return to the right desktop after two quick switches via Finder</li>
+  <li>show Adobe Bridge documents even when minimized</li>
+  <li>show the download choice from the update window in Settings</li>
+  <li>switch back after opening a second Finder window from the Dock, related to <a href="https://github.com/lwouis/alt-tab-macos/issues/6228">#6228</a></li>
+  <li>switch sooner with mouse macros that send Command-Tab</li>
+  <li>track windows moved or resized just after they open</li>
+  <li>verify update details and downloads before opening them</li>
+</ul>
+
+        
+    </article>
+    
+    <article data-sparkle-version="11.12.0">
+        <header>
+            <h2><a href="https://github.com/lwouis/alt-tab-macos/compare/v11.11.0...v11.12.0">11.12.0</a></h2>
+            <time datetime="2026-12-15">Dec 15, 2026</time>
+            
+        </header>
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <path class="features" d="M6.5 2Q7 7.5 12 8.5Q7 9 6.5 15Q6 9 1 8.5Q6 7.5 6.5 2ZM12.5 1v4M10.5 3h4"/>
+                
+            </svg>
+            2 new features
+        </h3>
+        
+        <ul>
+  <li>guide permission setup in System Settings on macOS 27.3 and later</li>
+  <li>make the filled rabbit the default menu bar icon</li>
+</ul>
+
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <path class="performance" d="M2 12a6.5 6.5 0 1 1 12 0H2ZM8 10l3-4"/>
+                
+            </svg>
+            2 performance improvements
+        </h3>
+        
+        <ul>
+  <li>let the switcher appear before refreshing thumbnails</li>
+  <li>speed up window search as you type</li>
+</ul>
+
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <circle cx="8" cy="8" r="6.25"/><path d="m5 8 2 2 4-4"/>
+                
+            </svg>
+            26 bug fixes
+        </h3>
+        
+        <ul>
+  <li>align Get Pro with other menu commands on macOS 26 and later</li>
+  <li>avoid a delayed first repeat when holding Tab on a busy Mac</li>
+  <li>avoid an occasional blank preview when opening the switcher</li>
+  <li>avoid missing a quick Tab press as the switcher closes</li>
+  <li>avoid showing a delayed welcome alongside the trial badge</li>
+  <li>avoid stepping back when holding Shift to open AltTab</li>
+  <li>dismiss the Pro reminder with Escape, an outside click or Settings</li>
+  <li>finish switching when macOS misses key releases</li>
+  <li>follow window changes in apps open during permission setup</li>
+  <li>group Terminal windows of different sizes after Merge All Windows</li>
+  <li>keep active app filters in sync when switching apps quickly</li>
+  <li>keep both Finder windows listed when tabs share a name</li>
+  <li>keep cycling when reopening AltTab right after Escape (<a href="https://github.com/lwouis/alt-tab-macos/issues/6210">#6210</a>)</li>
+  <li>keep dragging files between windows of one app (closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6214">#6214</a>)</li>
+  <li>keep same-sized windows separate when leaving full screen</li>
+  <li>keep tabs grouped when moving the selected tab to a new window</li>
+  <li>keep the focused window first when apps open during a Space switch</li>
+  <li>keep the full-screen icon in sync when focus changes mid-switch</li>
+  <li>keep the trial-end message available if its window fails to open</li>
+  <li>keep tracking other windows when one app denies access</li>
+  <li>list windows opened while leaving full screen or switching desktops</li>
+  <li>return to the right window when switching back quickly</li>
+  <li>show all conflicts before changing a shortcut (<a href="https://github.com/lwouis/alt-tab-macos/issues/5924">#5924</a>)</li>
+  <li>show Finder windows and tabs on a quick first switch after launch</li>
+  <li>show the chosen style at trial end even if usage counts are late</li>
+  <li>update window order after clicking a busy app on macOS 27.3</li>
+</ul>
+
+        
+    </article>
+    
+    <article data-sparkle-version="11.11.0">
+        <header>
+            <h2><a href="https://github.com/lwouis/alt-tab-macos/compare/v11.10.2...v11.11.0">11.11.0</a></h2>
+            <time datetime="2026-12-03">Dec 3, 2026</time>
+            
+        </header>
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <path class="features" d="M6.5 2Q7 7.5 12 8.5Q7 9 6.5 15Q6 9 1 8.5Q6 7.5 6.5 2ZM12.5 1v4M10.5 3h4"/>
+                
+            </svg>
+            1 new feature
+        </h3>
+        
+        <ul>
+  <li>show only windows whose titles match keywords for a chosen app</li>
+</ul>
+
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <path class="performance" d="M2 12a6.5 6.5 0 1 1 12 0H2ZM8 10l3-4"/>
+                
+            </svg>
+            4 performance improvements
+        </h3>
+        
+        <ul>
+  <li>honor the display delay when the Mac handles a shortcut late</li>
+  <li>show large window grids sooner</li>
+  <li>use less CPU at startup and when finding new windows</li>
+  <li>use less CPU when laying out and reopening window grids</li>
+</ul>
+
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <circle cx="8" cy="8" r="6.25"/><path d="m5 8 2 2 4-4"/>
+                
+            </svg>
+            14 bug fixes
+        </h3>
+        
+        <ul>
+  <li>close the selected window or quit its app after a quick release</li>
+  <li>count rapid Tab presses together while the Mac is busy</li>
+  <li>find Finder tabs with shared titles after restarting AltTab</li>
+  <li>include AltTab Settings and About in the window switcher</li>
+  <li>keep app icons in recent order after a full-screen preview, closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6197">#6197</a></li>
+  <li>keep long titles inside the switcher when icon rows change</li>
+  <li>keep newly opened Finder tabs with their own window</li>
+  <li>keep the selected window when other windows change</li>
+  <li>keep window buttons under the pointer on busy thumbnail grids</li>
+  <li>refresh the right thumbnail after filtering windows</li>
+  <li>remove the search hint toggle from settings</li>
+  <li>return to the right window after a quick Mission Control switch, closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6205">#6205</a></li>
+  <li>show the right update message on Intel Macs, closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6184">#6184</a></li>
+  <li>switch back correctly when an app focuses a different window</li>
+</ul>
+
+        
+    </article>
+    
+    <article data-sparkle-version="11.10.2">
+        <header>
+            <h2><a href="https://github.com/lwouis/alt-tab-macos/compare/v11.10.1...v11.10.2">11.10.2</a></h2>
+            <time datetime="2026-11-16">Nov 16, 2026</time>
+            
+        </header>
+        
+        
+        <h3>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                
+                <circle cx="8" cy="8" r="6.25"/><path d="m5 8 2 2 4-4"/>
+                
+            </svg>
+            10 bug fixes
+        </h3>
+        
+        <ul>
+  <li>avoid a rare extra permission prompt after setup (closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6116">#6116</a>)</li>
+  <li>avoid an occasional brief flicker on the first switch after launch</li>
+  <li>avoid Apple menu interference when icon is hidden (closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6142">#6142</a>)</li>
+  <li>avoid intermittent command-line failures during restarts</li>
+  <li>preserve recent order for apps with no windows (closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6154">#6154</a>)</li>
+  <li>prevent rare tab mix-ups across Spaces (closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6146">#6146</a>)</li>
+  <li>recover the trial welcome message if its display is interrupted</li>
+  <li>reduce CPU usage with certain animated popups (closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6147">#6147</a>)</li>
+  <li>restore Minecraft mouse capture after switching (closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6148">#6148</a>), closes <a href="https://github.com/lwouis/alt-tab-macos/issues/6150">#6150</a></li>
+  <li>stop restart loops after rare keyboard or mouse access failures</li>
+</ul>
+
+        
+    </article>
+    
+    
+</main>
+</body>
+</html>
